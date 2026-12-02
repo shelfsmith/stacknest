@@ -584,6 +584,34 @@ struct ViewerRelayTests {
         #expect(RelayRemoteStub.seen.map(\.url.query) == [nil, nil, nil, nil, nil, "maxw=640"])
     }
 
+    /// 中継先が古い（`pageNames` を返さない）とき: ビューアの `?pageNames=1` はリモートへ渡すが、応答は中継先の
+    /// manifest をそのまま返す。`pageNames` のキーは無く、`bookIdentity` は中継先の値のまま。
+    @Test func relayedManifestKeepsIdentityWithoutPageNamesFromOldRemote() async throws {
+        let fx = makeFixture(); defer { fx.done() }
+        let remoteIdentity = ViewerBookIdentity.value(libraryUUID: "LIB-R", bookID: 42,
+                                                      dateAdded: Date(timeIntervalSince1970: 1_800_000_000))
+        let remoteBody = #"{"pageCount":20,"direction":"rtl","format":"archive","etag":"m1","bookIdentity":"\#(remoteIdentity)"}"#
+        RelayRemoteStub.responses = [
+            "\(remoteBook)/manifest": .init(status: 200, headers: ["Content-Type": "application/json", "ETag": "\"m1\""],
+                                            body: Data(remoteBody.utf8)),
+        ]
+        try await makeApp(fx).test(.router) { client in
+            try await client.execute(uri: "/api/v1/relay/\(fx.relayID)/manifest?pageNames=1", method: .get,
+                                     headers: [.authorization: "Bearer \(fx.token)"]) { r in
+                #expect(r.status == .ok)
+                let data = Data(buffer: r.body)
+                let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+                #expect(object["pageNames"] == nil)
+                #expect(object["bookIdentity"] as? String == remoteIdentity)
+                let dto = try JSONDecoder().decode(ManifestDTO.self, from: data)
+                #expect(dto.pageNames == nil)
+                #expect(dto.bookIdentity == remoteIdentity)
+                #expect(dto.pageCount == 20)
+            }
+        }
+        #expect(RelayRemoteStub.seen.map(\.url.absoluteString) == ["\(remoteOrigin)\(remoteBook)/manifest?pageNames=1"])
+    }
+
     /// 許可リストに無いヘッダは通さない: 要求の Cookie・X-Library-Token・Range はリモートへ届かず、
     /// 応答の Set-Cookie・Content-Length 以外のほかのヘッダはビューアへ返らない。Authorization は付け替える。
     @Test func headersOutsideTheAllowListAreNotCopied() async throws {

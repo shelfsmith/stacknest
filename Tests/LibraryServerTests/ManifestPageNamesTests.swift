@@ -142,6 +142,26 @@ struct ManifestPageNamesTests {
         #expect(try outgoing("cover", "/api/v1/relay/R/cover?pageNames=1") == "\(book)/cover")
     }
 
+    @Test("書庫の本の ?pageNames=1 の manifest は、本の同一性とページの名前を両方持つ")
+    func manifestCarriesIdentityAndPageNamesTogether() async throws {
+        let fixture = try TestLibraryFixture(name: "PN4", bookCount: 0)
+        defer { fixture.cleanup() }
+        let zip = try Self.makeZip(entries: ["a/001.png", "a/002.png", "b/001.png"],
+                                   in: fixture.bundleURL, named: "both.zip")
+        let bookID = try fixture.db.insertBookReturningID(BookRecord(id: 0, title: "Both", path: zip.path, dateAdded: Date()))
+        let lib = fixture.servedLibrary()
+        let (dto, object) = try await manifest(app(lib), "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/manifest?pageNames=1")
+        let identity = try #require(dto.bookIdentity)
+        #expect(identity.hasPrefix("sn1-"))
+        let row = try #require(try lib.db.fetchBook(id: bookID))
+        #expect(identity == ViewerBookIdentity.value(libraryUUID: lib.uuid, bookID: bookID, dateAdded: row.dateAdded))
+        #expect(dto.pageCount == 3)
+        #expect(dto.pageNames == ["a/001.png", "a/002.png", "b/001.png"])
+        #expect(dto.pageNames?.count == dto.pageCount)
+        #expect(object["bookIdentity"] as? String == identity)
+        #expect((object["pageNames"] as? [String])?.count == 3)
+    }
+
     @Test("名前の無い manifest（古いサーバ）は今の DTO で読める")
     func oldManifestsDecode() throws {
         let old = Data(#"{"pageCount":1,"direction":"rtl","format":"archive","etag":"e"}"#.utf8)

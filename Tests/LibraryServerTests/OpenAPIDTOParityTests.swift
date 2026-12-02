@@ -173,13 +173,16 @@ struct OpenAPIDTOParityTests {
         expectKeys(try object(LibraryDTO(id: "u", name: "n", locked: true, bookCount: 1)).keys, in: "LibraryDTO", spec: spec)
     }
 
-    /// manifest は optional を 3 つ持つ（ページごとの上書き・破損の注意・EPUB の読書位置）。
+    /// manifest は optional を 5 つ持つ（ページごとの上書き・破損の注意・EPUB の読書位置・本の同一性・ページの名前）。
     @Test func manifestKeysAreInTheSpec() throws {
         let spec = try specText()
         let manifest = try object(ManifestDTO(
             pageCount: 2, direction: "rtl", format: "archive", etag: "e",
             pageOverrides: ["0": 1], damageNote: "d",
-            epubLocator: EPUBLocatorDTO(spine: 1, progress: 0.5, cfi: "c", engine: "washi")))
+            epubLocator: EPUBLocatorDTO(spine: 1, progress: 0.5, cfi: "c", engine: "washi"),
+            bookIdentity: "sn1-x", pageNames: ["a.png", "b.png"]))
+        #expect(manifest.keys.contains("bookIdentity"))
+        #expect(manifest.keys.contains("pageNames"))
         expectKeys(manifest.keys, in: "ManifestDTO", spec: spec)
         expectNestedKeys(manifest, "epubLocator", in: "EPUBLocatorDTO", spec: spec)
     }
