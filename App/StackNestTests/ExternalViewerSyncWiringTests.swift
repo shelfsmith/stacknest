@@ -1727,6 +1727,110 @@ struct ExternalViewerSyncWiringTests {
         try await waitUntil { state.watchNotice.notice == nil }
     }
 
+    // MARK: - 「読み込んでいません」のお知らせは、分けて渡しても選択 1 回につき 1 つ
+
+    /// 用意の時間の上限で、1 回の選択が何回かの `open` に分かれた。どれも読まれなかった: お知らせは 1 つで、
+    /// ボタンは選んだ順に全部を開く（お知らせは `open` 1 回ではなく、選択 1 回に結び付く）。
+    @Test func oneNoticePerSelectionAcrossTimedBatches() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let many = ManyLaunches()
+        let original = HelperLauncher.launch
+        let originalMany = HelperLauncher.launchMany
+        defer { HelperLauncher.launch = original; HelperLauncher.launchMany = originalMany }
+        HelperLauncher.launch = recording(launches)
+        HelperLauncher.launchMany = { files, viewer in many.entries.append((files, viewer)) }
+        let checks = Delays()
+        // 確認はすぐ走る（ビューアはどの鍵も使わない）。
+        let (state, rows, _) = try makeMultiBookState(env, handoff: handoff(env, sleep: { d in checks.append(d) }), count: 3)
+        // 上限 0: 用意できた本をそのたびに渡す（3 冊が別々の `open` になる）。
+        state.handoffBatchBudget = .zero
+        let selection = [rows[2], rows[0], rows[1]]
+
+        await state.openInExternalViewerSyncing(selection)
+
+        #expect(launches.entries.count + many.entries.count > 1, "1 回の選択が何回かの open に分かれている")
+        try await waitUntil { checks.values.count == 3 && state.watchNotice.notice?.text.contains("3 冊") == true }
+        let notice = try #require(state.watchNotice.notice)
+        #expect(notice.text == "FakeViewer が 3 冊の本を読み込んでいません")
+        let before = launches.entries.count
+        try #require(notice.action).perform()
+        #expect(launches.entries.dropFirst(before).map(\.file.path) == selection.compactMap(\.path),
+                "ボタンは読まれなかった本を選んだ順に全部開く")
+    }
+
+    /// 1 回の `open` の上限（本番は 200 冊）を超えて分かれても、お知らせは選択 1 回につき 1 つ。
+    @Test func oneNoticePerSelectionAcrossSizeSplit() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let many = ManyLaunches()
+        let original = HelperLauncher.launch
+        let originalMany = HelperLauncher.launchMany
+        let originalLimit = HelperLauncher.maxReferencesPerOpen
+        defer {
+            HelperLauncher.launch = original
+            HelperLauncher.launchMany = originalMany
+            HelperLauncher.maxReferencesPerOpen = originalLimit
+        }
+        HelperLauncher.launch = recording(launches)
+        HelperLauncher.launchMany = { files, viewer in many.entries.append((files, viewer)) }
+        HelperLauncher.maxReferencesPerOpen = 2
+        let checks = Delays()
+        let (state, rows, _) = try makeMultiBookState(env, handoff: handoff(env, sleep: { d in checks.append(d) }), count: 5)
+        // 時間では分けない（分けるのは冊数の上限だけ）。
+        state.handoffBatchBudget = .seconds(600)
+        let selection = [rows[4], rows[1], rows[3], rows[0], rows[2]]
+
+        await state.openInExternalViewerSyncing(selection)
+
+        #expect(launches.entries.isEmpty)
+        #expect(many.entries.map(\.files.count) == [2, 2, 1], "上限で 3 回の open に分かれる")
+        try await waitUntil { checks.values.count == 5 && state.watchNotice.notice?.text.contains("5 冊") == true }
+        let notice = try #require(state.watchNotice.notice)
+        #expect(notice.text == "FakeViewer が 5 冊の本を読み込んでいません")
+        let before = launches.entries.count
+        try #require(notice.action).perform()
+        #expect(launches.entries.dropFirst(before).map(\.file.path) == selection.compactMap(\.path),
+                "ボタンは読まれなかった本を選んだ順に全部開く")
+    }
+
+    /// 選択 1 の本が読まれず、後の選択 2 の（別の）本が読まれた: 選択 1 のお知らせは残る（後の選択が消すのは、
+    /// お知らせに載っている本が読まれたときだけ）。
+    @Test func laterSelectionClearsOnlyItsOwnNotice() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let many = ManyLaunches()
+        let original = HelperLauncher.launch
+        let originalMany = HelperLauncher.launchMany
+        defer { HelperLauncher.launch = original; HelperLauncher.launchMany = originalMany }
+        HelperLauncher.launch = recording(launches)
+        HelperLauncher.launchMany = { files, viewer in many.entries.append((files, viewer)) }
+        let tokens = env.tokens
+        let checks = Delays()
+        // ビューアは本 2 だけを読む。
+        let (state, rows, _) = try makeMultiBookState(env, handoff: handoff(env, sleep: { d in
+            for r in tokens.allRecords() where r.bookID == 2 {
+                tokens.recordFirstUse(id: r.id, viewer: "com.example.fakeviewer/1.80; format=1")
+            }
+            checks.append(d)
+        }), count: 2)
+
+        await state.openInExternalViewerSyncing([rows[0]])
+        try await waitUntil { checks.values.count == 1 && state.watchNotice.notice != nil }
+        let first = try #require(state.watchNotice.notice)
+        #expect(first.text == "FakeViewer が本を読み込んでいません")
+
+        await state.openInExternalViewerSyncing([rows[1]])
+        try await waitUntil { checks.values.count == 2 }
+        try await Task.sleep(for: .milliseconds(200))
+
+        let notice = try #require(state.watchNotice.notice, "別の本が後で読まれても、選択 1 のお知らせは残る")
+        #expect(notice.action?.id == first.action?.id)
+        let before = launches.entries.count
+        try #require(notice.action).perform()
+        #expect(launches.entries.dropFirst(before).map(\.file.path) == [try #require(rows[0].path)])
+    }
+
     /// 使用が確かめられても、同じ枠の別のお知らせ（監視フォルダなど）は消さない。
     @Test func usedCheckLeavesOtherNoticesAlone() async throws {
         let env = try makeEnv(sync: true); defer { env.cleanup() }

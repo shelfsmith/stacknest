@@ -1684,7 +1684,7 @@ final class AppState {
             onNotUsed: { [weak self] name in
                 self?.presentViewerDidNotLoad(book, viewerName: name, handoff: handoff, position: position)
             },
-            onUsed: { [weak self] in self?.dismissViewerDidNotLoad(unlessFrom: handoff) })
+            onUsed: { [weak self] in self?.dismissViewerDidNotLoad(unlessFrom: handoff, readBookID: book.id) })
     }
 
     /// G60 v3: 出している「読み込んでいません」のお知らせ: ボタンの id（`watchNotice` は監視フォルダなどと共用なので、
@@ -1722,9 +1722,11 @@ final class AppState {
     /// G60 v3: 後の確認でビューアがトークンを使ったと分かった。出ている「読み込んでいません」だけを消す
     /// （同じ枠の別のお知らせは消さない）。**同じ受け渡しのお知らせは消さない**: 複数の本を選んで開いたとき、ほかの本が
     /// 読まれたことは、読まれなかった本があることを打ち消さない（以前は、先に確かめた本のお知らせを、後の本の成功が消していた）。
-    /// 消すのは前の受け渡しのお知らせ（開き直した本が今度は読まれた、など）。
-    private func dismissViewerDidNotLoad(unlessFrom handoff: UUID) {
+    /// 消すのは前の受け渡しのお知らせで、読まれた本がそのお知らせに載っているときだけ（開き直した本が今度は読まれた、など）。
+    /// 後の選択で別の本が読まれても、前の選択の読まれなかった本は読まれていないので消さない。
+    private func dismissViewerDidNotLoad(unlessFrom handoff: UUID, readBookID: Int) {
         guard let shown = viewerDidNotLoad, shown.handoff != handoff,
+              shown.books.contains(where: { $0.book.id == readBookID }),
               watchNotice.notice?.action?.id == shown.noticeID else { return }
         watchNotice.dismiss()
         viewerDidNotLoad = nil

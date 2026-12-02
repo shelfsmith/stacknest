@@ -140,6 +140,7 @@ public enum HelperLauncher {
         return nil
     }
 
-    /// 1 回の `open` で渡す参照ファイルの上限（`openReferences`）。
-    public static let maxReferencesPerOpen = 200
+    /// 1 回の `open` で渡す参照ファイルの上限（`openReferences`）。試験の継ぎ目（`launch` と同じく、試験は小さくして戻す）。
+    @MainActor
+    public static var maxReferencesPerOpen = 200
 }
