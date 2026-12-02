@@ -180,7 +180,7 @@ struct SequentialArchiveExtractorTests {
         #expect(await ext.extractedCountForTesting == 30)
     }
 
-    @Test("読み飛ばしたページを頼んだときの読み直しでも、壊れていない限りページを返す（再試行の道は通常と同じ）")
+    @Test("読み飛ばしたページを頼んだときの読み直しでも、壊れていない限りページを返す（頭から開き直して読む）")
     func skippedPageReadAfterFarJump() async throws {
         let dir = try Self.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -426,5 +426,54 @@ struct SequentialArchiveExtractorTests {
         #expect(await ext.skippedCountForTesting == 14 - SequentialArchiveExtractor.skipWindow)
         #expect(try await ext.data(forName: "003.png") == Self.page("003.png"))
         #expect(await ext.skippedCountForTesting == 0)
+    }
+
+    @Test("ARCHIVE_FATAL が上限を超えると、その要求は失敗するが、次の要求でページを読める（頭から開き直した要求は 4 回まで越える）")
+    func skippedPageReadableOnNextRequestAfterCapExceeded() async throws {
+        let dir = try Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ext = Self.extractor(try Self.makeZipWithBadEntries(pages: 30, corrupt: [], in: dir))
+        let fatal = Set((2...6).map { String(format: "%03d.png", $0) })
+        #expect(fatal.count == SequentialArchiveExtractor.maxBadEntryReopens + 1)
+        await ext.setFatalEntriesForTesting(fatal)
+        #expect(try await ext.data(forName: "030.png") == Self.page("030.png"))
+        // 読み飛ばしたページの要求: 読み飛ばしのための開き直し 1 回 ＋ FATAL による開き直し 4 回の後、5 つ目の FATAL で失敗。
+        await #expect(throws: ArchiveAdapterError.self) { _ = try await ext.data(forName: "009.png") }
+        #expect(await ext.resetCountForTesting == 1 + SequentialArchiveExtractor.maxBadEntryReopens)
+        #expect(await ext.unreadableCountForTesting == fatal.count)
+        // 次の要求: FATAL のエントリは記録から読み飛ばすので、開き直さずに読める。
+        #expect(try await ext.data(forName: "009.png") == Self.page("009.png"))
+        #expect(await ext.resetCountForTesting == 1 + SequentialArchiveExtractor.maxBadEntryReopens)
+    }
+
+    @Test("前へ読む要求は FATAL のエントリを 5 つまで越える（上限の 4 回 ＋ 再試行）。6 つ目で失敗し、次の要求で読める",
+          arguments: [5, 6])
+    func forwardRequestSurvivesFiveFatalEntries(fatalCount: Int) async throws {
+        let dir = try Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ext = Self.extractor(try Self.makeZipWithBadEntries(pages: 12, corrupt: [], in: dir))
+        await ext.setFatalEntriesForTesting(Set((2..<(2 + fatalCount)).map { String(format: "%03d.png", $0) }))
+        if fatalCount <= SequentialArchiveExtractor.maxBadEntryReopens + 1 {
+            #expect(try await ext.data(forName: "010.png") == Self.page("010.png"))
+        } else {
+            await #expect(throws: ArchiveAdapterError.self) { _ = try await ext.data(forName: "010.png") }
+            #expect(try await ext.data(forName: "010.png") == Self.page("010.png"))
+        }
+        // どちらも開き直しは上限の 4 回 ＋ 再試行の 1 回。
+        #expect(await ext.resetCountForTesting == SequentialArchiveExtractor.maxBadEntryReopens + 1)
+        #expect(await ext.unreadableCountForTesting == fatalCount)
+    }
+
+    @Test("まだ見ていない壊れたエントリの後ろにある、読み飛ばした読めるページは、開き直し 1 回で読める", arguments: ["zip", "tar"])
+    func skippedGoodPageBehindUnseenCorruptEntry(kind: String) async throws {
+        let dir = try Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ext = Self.extractor(try Self.makeBookWithBadPage(kind, pages: 20, bad: 5, in: dir))
+        #expect(try await ext.data(forName: "018.png") == Self.page("018.png"))
+        #expect(await ext.unreadableCountForTesting == 0, "読み飛ばしたので、005 が壊れているとはまだ分からない")
+        #expect(try await ext.data(forName: "007.png") == Self.page("007.png"))
+        #expect(await ext.resetCountForTesting == 1)
+        #expect(await ext.unreadableCountForTesting == 1, "005 は通るときに読まれて記録される")
+        await #expect(throws: ArchiveAdapterError.self) { _ = try await ext.data(forName: "005.png") }
     }
 }
