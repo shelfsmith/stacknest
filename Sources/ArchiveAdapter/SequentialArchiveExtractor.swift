@@ -126,13 +126,17 @@ public actor SequentialArchiveExtractor {
             return try Data(contentsOf: fileURL)
         }
         // 読み飛ばしたページ: カーソルはもう先にある。頭から開き直し、従来どおり通過するページを全部取り出す
-        // （戻る読み方で開き直しを繰り返さない ―― 型コメント）。読み取りエラーの再試行・EOF の再走査は下の通常の道と同じ。
+        // （戻る読み方で開き直しを繰り返さない ―― 型コメント）。
         // 前に中身を読めなかったページ: カーソルはもうその先にあるので、先に頭から開き直す（そのままだと EOF まで残りを
-        // 全部取り出してから開き直していた）。開き直して読んでも失敗なら、もう一度は開き直さない（同じ失敗を繰り返すだけ）。
+        // 全部取り出してから開き直していた）。
+        // どちらも、頭から開き直して読んでも失敗なら（読み取りエラーでも EOF まで見つからなくても）、この要求ではもう
+        // 開き直さない（頭からの同じ読みを繰り返すだけ）。読み飛ばした範囲の壊れたエントリは、ここで初めて読まれて
+        // `unreadable` に載る。ARCHIVE_FATAL を越えるための開き直し（`badEntryReopens`）は別に数え、この開き直しは数えない
+        // （数えると、FATAL のエントリが上限の数だけ手前にある本で、読み飛ばしたページが読めなくなる）。
         var badEntryReopens = 0
         let wasSkipped = skipped.contains(name)
-        let reopenedFirst = unreadable.contains(name)
-        if wasSkipped || reopenedFirst { resetHandle() }
+        let reopenedFirst = wasSkipped || unreadable.contains(name)
+        if reopenedFirst { resetHandle() }
         do {
             if let data = try streamForwardPastBadEntries(to: name, extractsAll: wasSkipped, reopens: &badEntryReopens) {
                 return data
@@ -153,7 +157,8 @@ public actor SequentialArchiveExtractor {
             }
             throw error
         }
-        // EOF まで見つからず: ファイル差し替え等を想定して 1 回だけ再オープン再走査。
+        // EOF まで見つからず: ファイル差し替え等を想定して 1 回だけ再オープン再走査（頭から読んだ後なら、繰り返しになるのでしない）。
+        if reopenedFirst { throw ArchiveAdapterError.noImageEntry(url) }
         resetHandle()
         if let data = try streamForwardPastBadEntries(to: name, extractsAll: wasSkipped, reopens: &badEntryReopens) {
             return data
@@ -161,10 +166,14 @@ public actor SequentialArchiveExtractor {
         throw ArchiveAdapterError.noImageEntry(url)
     }
 
-    /// 試験用: 取り出して temp に置いたページの数、読み飛ばしたページの数、ハンドルを開き直した回数。
+    /// 試験用: 取り出して temp に置いたページの数、読み飛ばしたページの数、中身を読めなかったエントリの数、ハンドルを開き直した回数。
     var extractedCountForTesting: Int { extracted.count }
     var skippedCountForTesting: Int { skipped.count }
+    var unreadableCountForTesting: Int { unreadable.count }
     private(set) var resetCountForTesting = 0
+    /// 試験用: ここに入れた名前のエントリは、中身を読むとハンドルが使えなくなる失敗（`ARCHIVE_FATAL`）になったものとして扱う。
+    private var fatalEntriesForTesting = Set<String>()
+    func setFatalEntriesForTesting(_ names: Set<String>) { fatalEntriesForTesting = names }
 
     // MARK: - private
 
@@ -235,6 +244,10 @@ public actor SequentialArchiveExtractor {
             }
             let data: Data
             do {
+                if fatalEntriesForTesting.contains(entryName) {
+                    lastDataStatus = Int(ARCHIVE_FATAL)
+                    throw ArchiveAdapterError.archiveUnreadable(url, reason: "forced ARCHIVE_FATAL (test)")
+                }
                 data = try readCurrentEntryData(entry: entry)
             } catch ArchiveAdapterError.archiveUnreadable(let u, let reason)
                         where reason == TarWalkBudget.exceededReason || reason == TarWalkBudget.overrunReason {
