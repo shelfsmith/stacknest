@@ -41,7 +41,7 @@ struct LibraryBrowserView: View {
                     // G41: 2 つのお知らせは同じ型・同じ表示・同じ寿命の規則で出る。
                     // **どちらも × で閉じられる**（監視フォルダ側には無かった）。
                     if let notice = appState.watchNotice.notice {
-                        NoticeBanner(notice: notice) { appState.watchNotice.dismiss() }
+                        NoticeBanner(notice: notice) { appState.closeWatchNotice() }
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
                     // Phase G39: Finder タグ同期の結果。**黙って同期されないのが最悪**なので、

@@ -1831,6 +1831,138 @@ struct ExternalViewerSyncWiringTests {
         #expect(launches.entries.dropFirst(before).map(\.file.path) == [try #require(rows[0].path)])
     }
 
+    /// 確認の待ちを止めておく門。最初に来た確認だけを通し、残りは `open()` まで待たせる（待つのは条件で、時間の長さではない）。
+    final class CheckGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var arrived = 0
+        private var opened = false
+        var isOpen: Bool { lock.withLock { opened } }
+        func open() { lock.withLock { opened = true } }
+        /// 来た順の番号（0 から）。
+        func arrive() -> Int { lock.withLock { defer { arrived += 1 }; return arrived } }
+    }
+
+    /// 1 回の選択の確認が時間をずらして終わる（2 秒の分割で後から渡った本の確認は後になる）。最初の確認で出たお知らせを
+    /// `settle` で片付けた後、残りの確認が出すお知らせには、片付けた本を載せない（ボタンが同じ本をもう一度開かない）。
+    private func staggeredChecksDoNotRelistSettledBooks(settle: (AppState, Notice) throws -> Void) async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let many = ManyLaunches()
+        let original = HelperLauncher.launch
+        let originalMany = HelperLauncher.launchMany
+        defer { HelperLauncher.launch = original; HelperLauncher.launchMany = originalMany }
+        HelperLauncher.launch = recording(launches)
+        HelperLauncher.launchMany = { files, viewer in many.entries.append((files, viewer)) }
+        let gate = CheckGate()
+        let checks = Delays()
+        // 最初の確認だけがすぐ終わり、残りは門が開くまで終わらない。ビューアはどの鍵も使わない。
+        let (state, rows, _) = try makeMultiBookState(env, handoff: handoff(env, sleep: { d in
+            if gate.arrive() > 0 {
+                while !gate.isOpen { try await Task.sleep(for: .milliseconds(5)) }
+            }
+            checks.append(d)
+        }), count: 3)
+        state.handoffBatchBudget = .seconds(600)
+        let selection = [rows[2], rows[0], rows[1]]
+
+        await state.openInExternalViewerSyncing(selection)
+        try await waitUntil { checks.values.count == 1 && state.watchNotice.notice != nil }
+        let first = try #require(state.watchNotice.notice)
+        #expect(first.text == "FakeViewer が本を読み込んでいません")
+        let before = launches.entries.count
+        try settle(state, first)
+        let settled = launches.entries.dropFirst(before).map(\.file.path)
+
+        gate.open()
+        try await waitUntil {
+            checks.values.count == 3 && state.watchNotice.notice != nil
+                && state.watchNotice.notice?.action?.id != first.action?.id
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        let second = try #require(state.watchNotice.notice)
+        #expect(second.text == "FakeViewer が 2 冊の本を読み込んでいません", "片付けた本は載せ直さない")
+        let afterSecond = launches.entries.count
+        try #require(second.action).perform()
+        let reopened = launches.entries.dropFirst(afterSecond).map(\.file.path)
+        #expect(reopened.count == 2, "片付けた本をもう一度開かない")
+        let order = selection.compactMap(\.path)
+        #expect(reopened == order.filter { reopened.contains($0) }, "残りの本は選んだ順")
+        for path in settled { #expect(!reopened.contains(path), "ボタンで開いた本をもう一度開かない") }
+    }
+
+    /// 最初のお知らせのボタンを押した: その本はファイルで開いたので、同じ選択の後の確認は載せ直さない。
+    @Test func pressingTheButtonSettlesItsBooksForLaterChecksOfTheSameSelection() async throws {
+        try await staggeredChecksDoNotRelistSettledBooks { state, notice in
+            // バナーと同じ: 操作してから閉じる。
+            try #require(notice.action).perform()
+            state.closeWatchNotice()
+        }
+    }
+
+    /// 最初のお知らせを閉じた（×）: 利用者は見て片付けたので、同じ選択の後の確認は載せ直さない。
+    @Test func closingTheNoticeSettlesItsBooksForLaterChecksOfTheSameSelection() async throws {
+        try await staggeredChecksDoNotRelistSettledBooks { state, _ in
+            state.closeWatchNotice()
+        }
+    }
+
+    /// 用意の時間の上限（タイマー）で先に渡す道: 1 冊目を渡した後、2 冊目の用意を待っている間にタイマーが割り込んで渡し、
+    /// 残りの 2 冊は最後にまとめて渡す（ちょうど 2 回の `open`）。お知らせは選択 1 回につき 1 つ。
+    @Test func timerFlushHandsOverTheFirstBookWhileTheNextIsStillPreparing() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let many = ManyLaunches()
+        let original = HelperLauncher.launch
+        let originalMany = HelperLauncher.launchMany
+        defer { HelperLauncher.launch = original; HelperLauncher.launchMany = originalMany }
+        HelperLauncher.launch = recording(launches)
+        HelperLauncher.launchMany = { files, viewer in many.entries.append((files, viewer)) }
+        let checks = Delays()
+        let (state, rows, _) = try makeMultiBookState(env, handoff: handoff(env, sleep: { d in checks.append(d) }), count: 1)
+        // 2 冊目・3 冊目は足した拡張子の書庫（渡す前に `canServePages` で読めるかを確かめる＝ここで止められる）。
+        let tar = try tarData(gzip: false)
+        var added: [BookRow] = []
+        for id in 2...3 {
+            let url = env.base.appendingPathComponent("book-\(id).g67tar")
+            try tar.write(to: url)
+            try state.database?.insertBook(BookRecord(
+                id: id, title: "Book \(id)", author: nil, genre: nil,
+                path: url.path, dateAdded: Date(timeIntervalSince1970: 100), playDate: nil,
+                bookType: 0, fileType: 2, pages: nil, myRate: 0, unseen: true,
+                keywordA: nil, keywordB: nil, keywordC: nil, neta: nil))
+            added.append(try #require(try state.database?.fetchBook(id: id)))
+        }
+        let gate = CheckGate()
+        state.userExtensions = { ["g67tar": .archive] }
+        state.canServePages = { path, list in
+            while !gate.isOpen { try? await Task.sleep(for: .milliseconds(5)) }
+            return await BookReadability.canServePages(path: path, userExtensions: list)
+        }
+        state.handoffBatchBudget = .seconds(2)
+        let selection = [rows[0]] + added
+
+        let run = Task { await state.openInExternalViewerSyncing(selection) }
+        // 2 冊目の用意が止まっている間に、タイマーが 1 冊目を渡す。
+        try await waitUntil { launches.entries.count == 1 }
+        // 何が起きても門は開ける（タイマーが渡さなかったときに、用意の待ちを残さない）。
+        gate.open()
+        #expect(many.entries.isEmpty)
+        let firstLaunch = try #require(launches.entries.first, "タイマーが 1 冊目を先に渡す")
+        #expect(try StackNestBookReference.load(contentsOf: firstLaunch.file).title == "Book 1")
+        await run.value
+
+        #expect(launches.entries.count == 1, "1 冊目は 1 回だけ渡す")
+        #expect(many.entries.count == 1, "残りの 2 冊は最後にまとめて 1 回")
+        let titles = try (try #require(many.entries.first)).files.map { try StackNestBookReference.load(contentsOf: $0).title }
+        #expect(titles == ["Book 2", "Book 3"])
+        for row in selection { #expect(try state.database?.fetchBook(id: row.id)?.unseen == false) }
+        try await waitUntil { checks.values.count == 3 && state.watchNotice.notice?.text.contains("3 冊") == true }
+        let notice = try #require(state.watchNotice.notice)
+        let before = launches.entries.count
+        try #require(notice.action).perform()
+        #expect(launches.entries.dropFirst(before).map(\.file.path) == selection.compactMap(\.path))
+    }
+
     /// 使用が確かめられても、同じ枠の別のお知らせ（監視フォルダなど）は消さない。
     @Test func usedCheckLeavesOtherNoticesAlone() async throws {
         let env = try makeEnv(sync: true); defer { env.cleanup() }

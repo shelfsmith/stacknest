@@ -1690,6 +1690,9 @@ final class AppState {
     /// G60 v3: 出している「読み込んでいません」のお知らせ: ボタンの id（`watchNotice` は監視フォルダなどと共用なので、
     /// 後の確認で消すときはこの id と一致するお知らせだけを消す）と、どの受け渡しの、どの本のお知らせか（選んだ順の位置つき）。
     @ObservationIgnored private var viewerDidNotLoad: (noticeID: UUID, handoff: UUID, books: [(position: Int, book: BookRow)])?
+    /// 利用者が片付けた本（お知らせのボタンで従来の開き方で開いた・お知らせを閉じた）と、その選択の印。同じ選択の後の確認
+    /// （用意に時間がかかって後から渡った本の確認は後になる）は、これらをお知らせに載せ直さない（ボタンが同じ本をもう一度開かない）。
+    @ObservationIgnored private var viewerDidNotLoadSettled: (handoff: UUID, bookIDs: Set<Int>)?
 
     /// G60 v3: 外部ビューアが参照ファイルの本を読み込まなかった（spec §5.7）。お知らせに従来の開き方
     /// （ファイルのまま外部ビューア）のボタンを付ける。トークンは取り消さない。
@@ -1699,12 +1702,17 @@ final class AppState {
     /// 後の本のお知らせが前の本のものを置き換え、ボタンは最後の 1 冊しか開かなかった。
     /// ボタンが開く順は選んだ順（確認の終わる順ではない）。
     private func presentViewerDidNotLoad(_ book: BookRow, viewerName: String, handoff: UUID, position: Int) {
+        let settled = viewerDidNotLoadSettled?.handoff == handoff ? viewerDidNotLoadSettled?.bookIDs ?? [] : []
+        if settled.contains(book.id) { return }
         var entries = viewerDidNotLoad?.handoff == handoff ? viewerDidNotLoad?.books ?? [] : []
+        // 片付けた本は載せ直さない（記録は、後の選択で読まれたら消す判断のために残している）。
+        entries.removeAll { settled.contains($0.book.id) }
         if !entries.contains(where: { $0.book.id == book.id }) { entries.append((position, book)) }
         entries.sort { $0.position < $1.position }
         let books = entries.map(\.book)
         let action = NoticeAction(title: String(localized: "従来の開き方で開く")) { [weak self] in
             guard let self else { return }
+            self.settleViewerDidNotLoad(handoff: handoff, bookIDs: books.map(\.id))
             for book in books {
                 if let err = HelperLauncher.open(book: book, settings: self.viewerSettings) {
                     self.error = err
@@ -1717,6 +1725,22 @@ final class AppState {
             ? String(localized: "\(viewerName) が本を読み込んでいません")
             : String(localized: "\(viewerName) が \(books.count) 冊の本を読み込んでいません")
         watchNotice.present(Notice(kind: .warning, text: text, action: action))
+    }
+
+    /// 「読み込んでいません」のお知らせの本を片付けた（ボタンで開いた・閉じた）。同じ選択の後の確認は、これらを載せ直さない。
+    private func settleViewerDidNotLoad(handoff: UUID, bookIDs: [Int]) {
+        var ids = viewerDidNotLoadSettled?.handoff == handoff ? viewerDidNotLoadSettled?.bookIDs ?? [] : []
+        ids.formUnion(bookIDs)
+        viewerDidNotLoadSettled = (handoff, ids)
+    }
+
+    /// 書庫の窓のお知らせを手で閉じる（バナーの × と、ボタンを押した後）。「読み込んでいません」のお知らせなら、
+    /// 載っていた本を片付けたことにする（同じ選択の後の確認で載せ直さない）。
+    func closeWatchNotice() {
+        if let shown = viewerDidNotLoad, watchNotice.notice?.action?.id == shown.noticeID {
+            settleViewerDidNotLoad(handoff: shown.handoff, bookIDs: shown.books.map(\.book.id))
+        }
+        watchNotice.dismiss()
     }
 
     /// G60 v3: 後の確認でビューアがトークンを使ったと分かった。出ている「読み込んでいません」だけを消す
