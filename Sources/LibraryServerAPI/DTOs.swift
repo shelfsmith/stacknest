@@ -286,10 +286,15 @@ public struct ManifestDTO: Codable, Sendable {
     /// 外部ビューアに見せる本の同一性（`ViewerBookIdentity`）。同じライブラリの同じ本なら、改題・付け直し・再起動・
     /// 中継を通しても同じ値。**nil ならキー自体を省略する**（後方互換。古いサーバは付けない）。
     public let bookIdentity: String?
+    /// ページの名前（`pages/{n}` の番号の順。書庫は書庫の中のパス、フォルダはファイル名）。外部ビューアが
+    /// `?pageNames=1` で頼んだときだけ付ける（ページ数に比例して大きいので、Web やリモートの manifest には付けない）。
+    /// **nil ならキー自体を省略する**（後方互換。PDF・EPUB などページに名前の無い本も nil）。
+    public let pageNames: [String]?
 
     public init(pageCount: Int, direction: String, format: String, etag: String,
                 pageOverrides: [String: Int]? = nil, damageNote: String? = nil,
-                epubLocator: EPUBLocatorDTO? = nil, bookIdentity: String? = nil) {
+                epubLocator: EPUBLocatorDTO? = nil, bookIdentity: String? = nil,
+                pageNames: [String]? = nil) {
         self.pageCount = pageCount
         self.direction = direction
         self.format = format
@@ -298,6 +303,7 @@ public struct ManifestDTO: Codable, Sendable {
         self.damageNote = damageNote
         self.epubLocator = epubLocator
         self.bookIdentity = bookIdentity
+        self.pageNames = pageNames
     }
 }
 
