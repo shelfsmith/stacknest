@@ -193,12 +193,17 @@ final class RemoteLibraryState {
         }
     }
 
-    private func trackViewerUseCheck(_ task: Task<Void, Never>, cancelsOnClose: Bool) {
+    /// `handoff` は、その確認（確かめ直しを含む）が走っている間だけ「確かめ直している受け渡し」に載せる（片付けた記録は、
+    /// 確かめ直しが走っている受け渡しにだけ付け、終わったら外す。溜めない・最終レビュー F）。
+    private func trackViewerUseCheck(_ task: Task<Void, Never>, cancelsOnClose: Bool, handoff: UUID) {
         let id = UUID()
         viewerUseChecks[id] = (task, cancelsOnClose)
+        recheckingViewerHandoffs.insert(handoff)
         Task { [weak self] in
             await task.value
             self?.viewerUseChecks[id] = nil
+            self?.recheckingViewerHandoffs.remove(handoff)
+            self?.settledViewerHandoffs.remove(handoff)
         }
     }
     /// G60 テスト用: ダウンロード済みコピーの読書位置の問い合わせ（nil なら本物の `OfflineStore`）。
@@ -2301,7 +2306,7 @@ final class RemoteLibraryState {
             // 閉じるときに取り消す（`cancelViewerUseChecks`）。
             keepsChecking: { [weak self] in self?.keepsCheckingRemoteBook(handoff: handoff) ?? false },
             onCheckStarted: { [weak self] task, cancelsOnClose in
-                self?.trackViewerUseCheck(task, cancelsOnClose: cancelsOnClose)
+                self?.trackViewerUseCheck(task, cancelsOnClose: cancelsOnClose, handoff: handoff)
             })
         if failure == .libraryLocked {
             // 施錠ゲートの 403。他のリモート呼び出しと同じく失効として拾い（解錠フォームへ戻す）、
@@ -2331,13 +2336,23 @@ final class RemoteLibraryState {
     /// 読まれた・前の受け渡しの確かめ直しで読まれたと分かった。どちらもその本は読み込まれている）。
     @ObservationIgnored private var shownViewerNotice: (noticeID: UUID, handoff: UUID, bookID: Int)?
     /// 利用者が片付けた（ボタン・×）お知らせの受け渡し。その本の確かめ直し（直接つなぐ形では照会）をやめる。
-    /// 確かめ直しが止まるときに外す（溜めない）。
+    /// 確かめ直しが走っている受け渡しだけを載せ、確かめ直しが止まるとき・終わったときに外す（溜めない）。
     @ObservationIgnored private var settledViewerHandoffs: Set<UUID> = []
+    /// 確認（確かめ直しを含む）が走っている受け渡し（`trackViewerUseCheck`）。
+    @ObservationIgnored private var recheckingViewerHandoffs: Set<UUID> = []
+    /// 試験用: 片付けた受け渡しの記録の数と、確認が走っている受け渡しの数。
+    var settledViewerHandoffCountForTesting: Int { settledViewerHandoffs.count }
+    var activeViewerRecheckCountForTesting: Int { recheckingViewerHandoffs.count }
+
+    /// 受け渡しを片付けた（ボタン・×）。確かめ直しが走っているときだけ記録する（終わった後に記録すると、もう誰も外さない）。
+    private func settleViewerHandoff(_ handoff: UUID) {
+        if recheckingViewerHandoffs.contains(handoff) { settledViewerHandoffs.insert(handoff) }
+    }
 
     /// 「読み込んでいません」の枠を手で閉じる（バナーの ×・ボタンの後）。このお知らせなら、その本の確かめ直しをやめる。
     func closeViewerNotice() {
         if let shown = shownViewerNotice, viewerNotice.notice?.action?.id == shown.noticeID {
-            settledViewerHandoffs.insert(shown.handoff)
+            settleViewerHandoff(shown.handoff)
             shownViewerNotice = nil
         }
         viewerNotice.dismiss()
@@ -2361,7 +2376,7 @@ final class RemoteLibraryState {
                                          viewerName: String, handoff: UUID) {
         let action = NoticeAction(title: String(localized: "従来の開き方で開く")) { [weak self] in
             // 押したら片付けたことにする（その本の確かめ直しをやめる。バナーはこの後に閉じる）。
-            self?.settledViewerHandoffs.insert(handoff)
+            self?.settleViewerHandoff(handoff)
             // 押されるのは手渡しの何時間も後でありうるので、手渡しの時の manifest は使わず取り直す。
             self?.openInBuiltInViewer(book: book, resumeDirect: resumeDirect, handedManifest: nil)
         }

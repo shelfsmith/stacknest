@@ -359,6 +359,8 @@ struct ExternalViewerHandoff {
             case .notUsed:
                 continue
             case .used(let firstUsedAt, let viewer):
+                // 照会の最中に利用者が片付けた・窓を閉じたなら知らせない（最終レビュー E）。
+                guard !Task.isCancelled, keepsChecking() else { return }
                 report(.used(firstUsedAt: firstUsedAt, viewer: viewer))
                 return
             case .unknown:

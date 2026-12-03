@@ -1495,42 +1495,54 @@ final class AppState {
         // 200 冊ごとに別々の `open` で渡しうるが、印は選択 1 回につき 1 つなので、お知らせも選択 1 回につき 1 つになる。
         let handoff = UUID()
         // 用意できた本をビューアごとにまとめ、まとめて渡す係（`handoffBatchBudget` を過ぎたら、次の本の用意を待たずに渡す）。
+        // 渡した本は、渡したその場で既読にする（まとめて渡した本は 1 回の書き込みで）。全部の本を扱い終えるまで待つと、
+        // 待つ間に窓を閉じたとき、もう渡した本が未読のまま残る（統合ブランチの最終レビュー A）。
         let batcher = HandoffBatcher(budget: handoffBatchBudget) { [weak self] batches in
-            self?.deliverHandoffBatches(batches) ?? ([], false)
+            guard let self else { return ([], false) }
+            let result = self.deliverHandoffBatches(batches)
+            self.markAsRead(books: result.opened)
+            return result
         }
-        // ファイルで開けた本（既読にするのは最後にまとめて）。
-        var opened: [BookRow] = []
-        var stopped = false
-        for (position, book) in books.enumerated() {
+        bookLoop: for (position, book) in books.enumerated() {
             // 窓を閉じた（ライブラリの配信が止まった）・渡す途中で止まったら、残りの本は扱わない（2 回目のレビュー M-C）。
-            if isClosing || database == nil || batcher.stopped { break }
-            if let viewer = referenceViewer(for: book),
-               await servesPagesByReference(book, userExtensions: userExtensions) {
-                switch await prepareHandOffToExternalViewer(book, viewer: viewer, handoff: handoff, position: position,
-                                                            userExtensions: userExtensions) {
-                case .success(let prepared):
-                    batcher.add(book, prepared, viewer: viewer)
-                    continue   // 既読にするのは渡せた後
-                case .failure(let failure):
-                    if failure == .libraryLocked {
-                        presentLockedHandoff(failure)
-                        stopped = true
-                        break
+            // 本の用意を待つ間にもそうなりうるので、待つたびに見直す（最終レビュー C: 待っていた本を開かない）。
+            if handoffInterrupted(batcher) { break }
+            if let viewer = referenceViewer(for: book) {
+                let servesPages = await servesPagesByReference(book, userExtensions: userExtensions)
+                if handoffInterrupted(batcher) { break }
+                if servesPages {
+                    let result = await prepareHandOffToExternalViewer(book, viewer: viewer, handoff: handoff,
+                                                                      position: position, userExtensions: userExtensions)
+                    if handoffInterrupted(batcher) { break }
+                    switch result {
+                    case .success(let prepared):
+                        batcher.add(book, prepared, viewer: viewer)   // 既読にするのは渡せた後（上の閉包）
+                    case .failure(let failure):
+                        if failure == .libraryLocked {
+                            presentLockedHandoff(failure)
+                            break bookLoop
+                        }
+                        guard openFileAfterFailedHandoff(book, failure: failure) else { break bookLoop }
+                        markAsRead(book: book)
                     }
-                    if !openFileAfterFailedHandoff(book, failure: failure) { stopped = true }
+                    continue
                 }
-                if stopped { break }
-            } else if let err = HelperLauncher.open(book: book, settings: viewerSettings) {
+            }
+            if let err = HelperLauncher.open(book: book, settings: viewerSettings) {
                 self.error = err
                 break
             }
-            if stopped { break }
-            opened.append(book)
+            markAsRead(book: book)
         }
         // 止まる前に用意できた本は渡す（1 冊ずつ渡していたときも、止まる前の本は開いていた。窓を閉じていれば、渡す直前の
         // 確かめ直しが断る）。
         batcher.finish()
-        markAsRead(books: opened + batcher.opened)
+    }
+
+    /// 複数の本を渡す途中で、残りの本を扱わないか: 窓を閉じた（ライブラリの配信が止まった）・渡す途中で止まった（施錠に
+    /// 気づいた・ファイルを開けなかった）。
+    private func handoffInterrupted(_ batcher: HandoffBatcher) -> Bool {
+        isClosing || database == nil || batcher.stopped
     }
 
     /// 1 回の `open` にまとめて渡す、同じビューアへの本（選んだ順）。
@@ -1545,7 +1557,6 @@ final class AppState {
     @MainActor
     fileprivate final class HandoffBatcher {
         private(set) var stopped = false
-        private(set) var opened: [BookRow] = []
         private var batches: [HandoffBatch] = []
         private var startedAt: ContinuousClock.Instant?
         private var timer: Task<Void, Never>?
@@ -1557,7 +1568,9 @@ final class AppState {
             self.deliver = deliver
         }
 
+        /// 止まった後に来た本は加えない（渡さない）。
         func add(_ book: BookRow, _ prepared: ExternalViewerHandoff.PreparedHandoff, viewer: ReferenceViewer) {
+            guard !stopped else { return }
             if let index = batches.firstIndex(where: { $0.viewer.isSameApp(as: viewer) }) {
                 batches[index].items.append((book, prepared))
             } else {
@@ -1585,9 +1598,7 @@ final class AppState {
             guard !batches.isEmpty else { return }
             let ready = batches
             batches = []
-            let result = deliver(ready)
-            opened += result.opened
-            if !result.canContinue { stopped = true }
+            if !deliver(ready).canContinue { stopped = true }
         }
 
         /// 終わり: 残りを渡す（タイマーは止める）。
@@ -1595,12 +1606,14 @@ final class AppState {
     }
 
     /// 用意した本をビューアごとに渡す。渡せなかった本はファイルのまま開く。施錠に気づいたら（用意の後に施錠された）その本は
-    /// ファイルでも開かない。開けた本と、続けてよいか（施錠・ファイルを開けなかったら false）を返す。途中で止まっても、もう渡した
-    /// 本は既読にするため最後まで見る（ファイルで開き直すのは、止まるまでの本だけ）。
+    /// ファイルでも開かない。開けた本と、続けてよいか（施錠・ファイルを開けなかったら false）を返す。止まったビューアの組の中は、
+    /// もう渡した本を既読にするため最後まで見る（ファイルで開き直すのは、止まるまでの本だけ）。止まった後のビューアの組は
+    /// 渡さない（最終レビュー C）。
     fileprivate func deliverHandoffBatches(_ batches: [HandoffBatch]) -> (opened: [BookRow], canContinue: Bool) {
         var opened: [BookRow] = []
         var canContinue = true
         for batch in batches {
+            guard canContinue else { break }
             let failures = viewerHandoff.deliver(batch.items.map(\.prepared), viewer: batch.viewer, settings: viewerSettings)
             for (item, failure) in zip(batch.items, failures) {
                 guard let failure else {
@@ -1694,9 +1707,10 @@ final class AppState {
 
     /// G60 v3: 出している「読み込んでいません」のお知らせ: ボタンの id（`watchNotice` は監視フォルダなどと共用なので、
     /// 後の確認で消すときはこの id と一致するお知らせだけを消す）と、どの受け渡しの、どの本のお知らせか（選んだ順の位置つき）。
-    /// `viewerName` は、後から読まれた本を外して出し直すときに使う（Task 11）。
-    @ObservationIgnored private(set) var viewerDidNotLoad: (noticeID: UUID, handoff: UUID, viewerName: String,
-                                                           books: [(position: Int, book: BookRow)])?
+    /// 本ごとに、知らせてきたビューアの名前を持つ（1 回の選択が種類ごとのビューアで別々のビューアへ渡りうる。最終レビュー B）。
+    /// 名前は文言に使い、後から読まれた本を外して出し直すときにも残りの本の名前で書く（Task 11）。
+    @ObservationIgnored private(set) var viewerDidNotLoad: (noticeID: UUID, handoff: UUID,
+                                                           books: [(position: Int, viewerName: String, book: BookRow)])?
     /// 利用者が片付けた本（お知らせのボタンで従来の開き方で開いた・お知らせを閉じた）と、その選択の印。同じ選択の後の確認
     /// （用意に時間がかかって後から渡った本の確認は後になる）は、これらをお知らせに載せ直さない（ボタンが同じ本をもう一度開かない）。
     @ObservationIgnored private var viewerDidNotLoadSettled: (handoff: UUID, bookIDs: Set<Int>)?
@@ -1709,18 +1723,21 @@ final class AppState {
     /// 1 つのお知らせにまとめ（「n 冊の本を読み込んでいません」）、ボタンはそれらを全部従来の開き方で開く。以前は
     /// 後の本のお知らせが前の本のものを置き換え、ボタンは最後の 1 冊しか開かなかった。
     /// ボタンが開く順は選んだ順（確認の終わる順ではない）。
+    /// 窓を閉じた後は何もしない（閉じた窓にお知らせを出さない・最終レビュー E）。
     private func presentViewerDidNotLoad(_ book: BookRow, viewerName: String, handoff: UUID, position: Int) {
+        guard !isClosing else { return }
         let settled = settledViewerDidNotLoadBookIDs(handoff: handoff)
         if settled.contains(book.id) { return }
         var entries = viewerDidNotLoad?.handoff == handoff ? viewerDidNotLoad?.books ?? [] : []
         // 片付けた本は載せ直さない（記録は、後の選択で読まれたら消す判断のために残している）。
         entries.removeAll { settled.contains($0.book.id) }
-        if !entries.contains(where: { $0.book.id == book.id }) { entries.append((position, book)) }
-        showViewerDidNotLoad(entries, viewerName: viewerName, handoff: handoff)
+        if !entries.contains(where: { $0.book.id == book.id }) { entries.append((position, viewerName, book)) }
+        showViewerDidNotLoad(entries, handoff: handoff)
     }
 
-    /// 「読み込んでいません」のお知らせを、載せる本（選んだ順に並べ直す）で出す（出し直す）。
-    private func showViewerDidNotLoad(_ entries: [(position: Int, book: BookRow)], viewerName: String, handoff: UUID) {
+    /// 「読み込んでいません」のお知らせを、載せる本（選んだ順に並べ直す）で出す（出し直す）。載せる本がどれも同じビューアの
+    /// ものならその名前で書き、ビューアが混ざっていれば名指さない文言にする（最後に知らせたビューアの名前にしない）。
+    private func showViewerDidNotLoad(_ entries: [(position: Int, viewerName: String, book: BookRow)], handoff: UUID) {
         let entries = entries.sorted { $0.position < $1.position }
         let books = entries.map(\.book)
         let action = NoticeAction(title: String(localized: "従来の開き方で開く")) { [weak self] in
@@ -1733,10 +1750,16 @@ final class AppState {
                 }
             }
         }
-        viewerDidNotLoad = (action.id, handoff, viewerName, entries)
-        let text = books.count == 1
-            ? String(localized: "\(viewerName) が本を読み込んでいません")
-            : String(localized: "\(viewerName) が \(books.count) 冊の本を読み込んでいません")
+        viewerDidNotLoad = (action.id, handoff, entries)
+        let names = Set(entries.map(\.viewerName))
+        let text: String
+        if names.count == 1, let viewerName = names.first {
+            text = books.count == 1
+                ? String(localized: "\(viewerName) が本を読み込んでいません")
+                : String(localized: "\(viewerName) が \(books.count) 冊の本を読み込んでいません")
+        } else {
+            text = String(localized: "外部ビューアが \(books.count) 冊の本を読み込んでいません")
+        }
         watchNotice.present(Notice(kind: .warning, text: text, action: action))
     }
 
@@ -1771,6 +1794,8 @@ final class AppState {
     /// 外す（出し直し・消すのは、出ているのがこのお知らせのときだけ）。外さないと、同じ選択の後の確認が古い記録から
     /// 読まれた本を載せ直し、ボタンがそれを開いてしまう（その本の確かめ直しはもう終わっている）。
     private func viewerLoadedBookLater(_ bookID: Int) {
+        // 窓を閉じた後は何もしない（最終レビュー E）。
+        guard !isClosing else { return }
         guard var shown = viewerDidNotLoad,
               shown.books.contains(where: { $0.book.id == bookID }) else { return }
         guard watchNotice.notice?.action?.id == shown.noticeID else {
@@ -1784,7 +1809,7 @@ final class AppState {
             watchNotice.dismiss()
             viewerDidNotLoad = nil
         } else {
-            showViewerDidNotLoad(remaining, viewerName: shown.viewerName, handoff: shown.handoff)
+            showViewerDidNotLoad(remaining, handoff: shown.handoff)
         }
     }
 

@@ -481,7 +481,7 @@ struct ExternalViewerSyncWiringTests {
         #expect(many.entries.isEmpty)
     }
 
-    @Test func aClosedLibraryReadsAsLockedAndHandsNothingOver() async throws {
+    @Test func aLibraryClosedBeforeOpeningHandsNothingOver() async throws {
         let env = try makeEnv(sync: true); defer { env.cleanup() }
         let launches = Launches()
         let many = ManyLaunches()
@@ -491,7 +491,8 @@ struct ExternalViewerSyncWiringTests {
         HelperLauncher.launch = recording(launches)
         HelperLauncher.launchMany = { files, viewer in many.entries.append((files, viewer)) }
         let (state, rows, _) = try makeMultiBookState(env, handoff: handoff(env), count: 2)
-        // 窓を閉じた(配信が止まった)ライブラリ: 何も渡さない(施錠していない、には倒さない)。
+        // 開く前に窓を閉じた（配信が止まった）ライブラリ: 1 冊目に入る前に止まり、何も渡さない（鍵の値は読まない。
+        // 用意の途中で閉じたときに施錠として断ることは `aLibraryClosedWhilePreparingReadsAsLockedAndIssuesNothing`）。
         state.closeBundle()
 
         await state.openInExternalViewerSyncing(rows)
@@ -1711,9 +1712,13 @@ struct ExternalViewerSyncWiringTests {
     @Test func severalBooksKeepTheNoticeForTheUnreadBook() async throws {
         let env = try makeEnv(sync: true); defer { env.cleanup() }
         let launches = Launches()
+        let many = ManyLaunches()
         let original = HelperLauncher.launch
-        defer { HelperLauncher.launch = original }
+        let originalMany = HelperLauncher.launchMany
+        defer { HelperLauncher.launch = original; HelperLauncher.launchMany = originalMany }
         HelperLauncher.launch = recording(launches)
+        // 2 冊は 1 回の open（`launchMany`）で渡る。本物の `NSWorkspace` を呼ばない。
+        HelperLauncher.launchMany = { files, viewer in many.entries.append((files, viewer)) }
         let tokens = env.tokens
         let checks = Delays()
         // 確かめる前に、2 冊目（本 2）の鍵だけを使われたことにする（ビューアが 2 冊目だけ読んだ）。
@@ -1725,6 +1730,7 @@ struct ExternalViewerSyncWiringTests {
         }))
 
         await state.openInExternalViewerSyncing(rows)
+        #expect(many.entries.map(\.files.count) == [2], "2 冊を 1 回の open で渡す")
         try await waitUntil { checks.values.count == 2 && state.watchNotice.notice != nil }
         try await Task.sleep(for: .milliseconds(100))
 
@@ -1739,9 +1745,12 @@ struct ExternalViewerSyncWiringTests {
     @Test func severalUnreadBooksShareOneNotice() async throws {
         let env = try makeEnv(sync: true); defer { env.cleanup() }
         let launches = Launches()
+        let many = ManyLaunches()
         let original = HelperLauncher.launch
-        defer { HelperLauncher.launch = original }
+        let originalMany = HelperLauncher.launchMany
+        defer { HelperLauncher.launch = original; HelperLauncher.launchMany = originalMany }
         HelperLauncher.launch = recording(launches)
+        HelperLauncher.launchMany = { files, viewer in many.entries.append((files, viewer)) }
         let tokens = env.tokens
         let viewerReads = Flag()
         let checks = Delays()
@@ -1753,6 +1762,7 @@ struct ExternalViewerSyncWiringTests {
         }))
 
         await state.openInExternalViewerSyncing(rows)
+        #expect(many.entries.map(\.files.count) == [2], "2 冊を 1 回の open で渡す")
         try await waitUntil { checks.values.count == 2 && state.watchNotice.notice?.text.contains("2 冊") == true }
         let notice = try #require(state.watchNotice.notice)
         #expect(notice.text == "FakeViewer が 2 冊の本を読み込んでいません")
@@ -2646,5 +2656,314 @@ struct ExternalViewerSyncWiringTests {
         gate.open()
         try await waitUntil { s.viewerNotice.notice == nil }
         #expect(G60ViewerTokenStub.paths.filter { $0.hasPrefix("GET /api/v1/viewer-tokens/") }.count == 2)
+    }
+
+    // MARK: - Task 12（統合ブランチの最終レビュー A〜H）
+
+    /// 足した拡張子の書庫の本（`id`）を 1 冊足す。渡す前の「読めるか」の確かめ（`canServePages`）は `gate` が開くまで
+    /// 止まり、来たことを `reached` に記録する。`readable` が false なら読めないと答える（その本はファイルのまま開く道へ進む）。
+    private func addGatedAddedBook(_ state: AppState, _ env: Env, id: Int, gate: CheckGate, reached: ReadabilityCalls,
+                                   readable: Bool) throws -> BookRow {
+        let url = env.base.appendingPathComponent("book-\(id).g67tar")
+        try tarData(gzip: false).write(to: url)
+        try state.database?.insertBook(BookRecord(
+            id: id, title: "Book \(id)", author: nil, genre: nil,
+            path: url.path, dateAdded: Date(timeIntervalSince1970: 100), playDate: nil,
+            bookType: 0, fileType: 2, pages: nil, myRate: 0, unseen: true,
+            keywordA: nil, keywordB: nil, keywordC: nil, neta: nil))
+        state.userExtensions = { ["g67tar": .archive] }
+        state.canServePages = { path, list in
+            reached.record(path)
+            while !gate.isOpen { try? await Task.sleep(for: .milliseconds(5)) }
+            return readable ? await BookReadability.canServePages(path: path, userExtensions: list) : false
+        }
+        return try #require(try state.database?.fetchBook(id: id))
+    }
+
+    /// A: 渡した本は、その場で既読にする（選んだ本を全部扱い終えるまで待たない）。2 秒ごとに先に渡した本（ここでは時間の上限を
+    /// 縮めてタイマーで渡す）も、ファイルで開いた本（動画）も、次の本の用意を待っている間にもう既読。以前は最後にまとめて
+    /// 既読にしたので、待っている間に窓を閉じると、もう渡した本が未読のまま残った。
+    @Test func handedOverBooksAreReadBeforeTheRestArePrepared() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let many = ManyLaunches()
+        let original = HelperLauncher.launch
+        let originalMany = HelperLauncher.launchMany
+        defer { HelperLauncher.launch = original; HelperLauncher.launchMany = originalMany }
+        HelperLauncher.launch = recording(launches)
+        HelperLauncher.launchMany = { files, viewer in many.entries.append((files, viewer)) }
+        let (state, rows, video) = try makeMultiBookState(env, handoff: handoff(env), count: 1)
+        let gate = CheckGate()
+        let reached = ReadabilityCalls()
+        let added = try addGatedAddedBook(state, env, id: 2, gate: gate, reached: reached, readable: true)
+        state.handoffBatchBudget = .milliseconds(200)
+        let db = try #require(state.database)
+
+        let run = Task { await state.openInExternalViewerSyncing([rows[0], video, added]) }
+        // 3 冊目の用意が止まっている間に、動画はファイルで開き、1 冊目はタイマーで渡る。
+        try await waitUntil {
+            launches.entries.contains { $0.file.lastPathComponent == "clip.mp4" }
+                && launches.entries.contains { $0.file.pathExtension == "stacknestbook" }
+        }
+        let firstRead = try db.fetchBook(id: rows[0].id)?.unseen == false
+        let videoRead = try db.fetchBook(id: video.id)?.unseen == false
+        let addedUnread = try db.fetchBook(id: added.id)?.unseen == true
+        gate.open()
+        await run.value
+
+        #expect(firstRead, "先に渡した本は、残りの本の用意を待たずに既読")
+        #expect(videoRead, "ファイルで開いた本は、開いたらすぐ既読")
+        #expect(addedUnread, "まだ渡していない本は未読のまま")
+        #expect(try db.fetchBook(id: added.id)?.unseen == false, "最後に渡した本も既読")
+    }
+
+    /// C: 本の用意（読めるかの確かめ）を待っている間に窓を閉じた: その本はファイルでも開かない。
+    @Test func aBookStillPreparingWhenTheWindowClosesIsNotOpened() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let many = ManyLaunches()
+        let original = HelperLauncher.launch
+        let originalMany = HelperLauncher.launchMany
+        defer { HelperLauncher.launch = original; HelperLauncher.launchMany = originalMany }
+        HelperLauncher.launch = recording(launches)
+        HelperLauncher.launchMany = { files, viewer in many.entries.append((files, viewer)) }
+        let (state, rows, _) = try makeMultiBookState(env, handoff: handoff(env), count: 1)
+        let gate = CheckGate()
+        let reached = ReadabilityCalls()
+        // 読めないと答える＝そのまま進めばファイルで開く本。
+        let added = try addGatedAddedBook(state, env, id: 2, gate: gate, reached: reached, readable: false)
+        state.handoffBatchBudget = .seconds(600)
+
+        let run = Task { await state.openInExternalViewerSyncing([rows[0], added]) }
+        try await waitUntil { !reached.paths.isEmpty }
+        state.closeBundle()
+        gate.open()
+        await run.value
+
+        #expect(!launches.entries.contains { $0.file.path == added.path }, "閉じた後は、待っていた本をファイルでも開かない")
+        #expect(launches.entries.isEmpty)
+        #expect(many.entries.isEmpty)
+    }
+
+    /// C: 本の用意を待っている間に、先に渡した本で施錠に気づいて止まった: 待っていた本はファイルでも開かない。
+    @Test func aBookStillPreparingWhenTheHandOffStopsIsNotOpened() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let many = ManyLaunches()
+        let original = HelperLauncher.launch
+        let originalMany = HelperLauncher.launchMany
+        defer { HelperLauncher.launch = original; HelperLauncher.launchMany = originalMany }
+        HelperLauncher.launch = recording(launches)
+        HelperLauncher.launchMany = { files, viewer in many.entries.append((files, viewer)) }
+        let (state, rows, _) = try makeMultiBookState(env, handoff: handoff(env), count: 1)
+        let gate = CheckGate()
+        let reached = ReadabilityCalls()
+        let added = try addGatedAddedBook(state, env, id: 2, gate: gate, reached: reached, readable: false)
+        state.handoffBatchBudget = .seconds(1)
+
+        let run = Task { await state.openInExternalViewerSyncing([rows[0], added]) }
+        try await waitUntil { !reached.paths.isEmpty }
+        // 1 冊目を用意した後に施錠された: タイマーで渡すとき、渡す直前の確かめ直しが断り、受け渡しが止まる。
+        try setLock(state, "hash-after-preparation")
+        try await waitUntil { state.watchNotice.notice != nil }
+        gate.open()
+        await run.value
+
+        #expect(!launches.entries.contains { $0.file.path == added.path }, "止まった後は、待っていた本をファイルでも開かない")
+        #expect(launches.entries.isEmpty)
+        #expect(many.entries.isEmpty)
+    }
+
+    /// H-1: 本の用意（ページ数を数える）の途中で窓を閉じた: 鍵の値を読めないので「施錠している」として断り、
+    /// 鍵を出さず、何も渡さない（`unreadableLockCredential`）。窓を閉じるのは、用意の最初に口が動いているかを
+    /// 見る閉包の中（ページ数を数える前・鍵の値を読む前）。
+    @Test func aLibraryClosedWhilePreparingReadsAsLockedAndIssuesNothing() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let many = ManyLaunches()
+        let original = HelperLauncher.launch
+        let originalMany = HelperLauncher.launchMany
+        defer { HelperLauncher.launch = original; HelperLauncher.launchMany = originalMany }
+        HelperLauncher.launch = recording(launches)
+        HelperLauncher.launchMany = { files, viewer in many.entries.append((files, viewer)) }
+        let (state, rows, _) = try makeMultiBookState(env, handoff: handoff(env), count: 1)
+        final class Calls { var count = 0 }
+        let calls = Calls()
+        state.viewerHandoff.isLocalEndpointRunning = { [weak state] in
+            calls.count += 1
+            if calls.count == 1 { state?.closeBundle() }
+            return true
+        }
+
+        await state.openInExternalViewerSyncing(rows)
+
+        #expect(calls.count >= 1, "用意に入ってから閉じた")
+        #expect(env.tokens.allRecords().isEmpty, "閉じた後に読んだ鍵の値で、施錠していないことにしない（鍵を出さない）")
+        #expect(launches.entries.isEmpty)
+        #expect(many.entries.isEmpty)
+    }
+
+    /// 対応を宣言した、名前の違う 2 つめの偽ビューア。
+    private func makeNamedViewer(_ env: Env, name: String) throws -> URL {
+        let app = env.base.appendingPathComponent("\(name).app", isDirectory: true)
+        let contents = app.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let plist: [String: Any] = [
+            "CFBundleIdentifier": "com.example.\(name.lowercased())",
+            "CFBundleName": name,
+            StackNestViewerSupport.infoPlistKey: [StackNestViewerSupport.versionsKey: [1]],
+        ]
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            .write(to: contents.appendingPathComponent("Info.plist"))
+        return app
+    }
+
+    /// B: 1 回の選択が 2 つのビューアへ渡った（種類ごとのビューア: フォルダは OtherViewer、zip は既定の FakeViewer）。
+    /// どちらも読まれなかったら、お知らせはビューアを名指さない文言で「2 冊」。後で一方が読まれたら、残った本の
+    /// ビューアの名前で 1 冊の文言にする（最後に知らせたビューアの名前ではない）。
+    @Test func notLoadedNoticeNamesEachBooksOwnViewer() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let many = ManyLaunches()
+        let original = HelperLauncher.launch
+        let originalMany = HelperLauncher.launchMany
+        defer { HelperLauncher.launch = original; HelperLauncher.launchMany = originalMany }
+        HelperLauncher.launch = recording(launches)
+        HelperLauncher.launchMany = { files, viewer in many.entries.append((files, viewer)) }
+        let other = try makeNamedViewer(env, name: "OtherViewer")
+        env.settings.categoryViewerPaths[.folder] = other.path
+        let firstChecks = CheckGate()
+        let secondFirst = CheckGate()
+        let rechecks = CheckGate()
+        // 最初の確認は 1 冊目に来たものだけ通し、2 冊目は `secondFirst` まで待たせる（どちらが後に知らせたかを決める）。
+        // 確かめ直しは `rechecks` まで待たせる。
+        let (state, rows, _) = try makeMultiBookState(env, handoff: handoff(env, sleep: { d in
+            if d == .seconds(15) {
+                if firstChecks.arrive() >= 1 {
+                    while !secondFirst.isOpen { try await Task.sleep(for: .milliseconds(5)) }
+                }
+            } else {
+                while !rechecks.isOpen { try await Task.sleep(for: .milliseconds(5)) }
+            }
+        }, recheckLimit: .seconds(120)), count: 1)
+        // 2 冊目: zip の書庫（既定のビューア＝FakeViewer へ）。
+        let src = env.base.appendingPathComponent("zip-src", isDirectory: true)
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        for p in 0..<2 { try Data("p\(p)".utf8).write(to: src.appendingPathComponent("p\(p).jpg")) }
+        let zip = env.base.appendingPathComponent("book-2.zip")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        process.currentDirectoryURL = src
+        process.arguments = ["-q", "-0", zip.path, "p0.jpg", "p1.jpg"]
+        try process.run()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
+        try state.database?.insertBook(BookRecord(
+            id: 2, title: "Book 2", author: nil, genre: nil,
+            path: zip.path, dateAdded: Date(timeIntervalSince1970: 100), playDate: nil,
+            bookType: 0, fileType: 1, pages: 2, myRate: 0, unseen: true,
+            keywordA: nil, keywordB: nil, keywordC: nil, neta: nil))
+        let zipBook = try #require(try state.database?.fetchBook(id: 2))
+        let viewerName = [rows[0].id: "OtherViewer", zipBook.id: "FakeViewer"]
+        state.handoffBatchBudget = .seconds(600)
+
+        await state.openInExternalViewerSyncing([rows[0], zipBook])
+        #expect(launches.entries.map(\.viewer.lastPathComponent).sorted() == ["FakeViewer.app", "OtherViewer.app"],
+                "ビューアごとに 1 回ずつ渡す")
+        // 先に知らせた本は、その本のビューアの名前で 1 冊の文言。
+        try await waitUntil { state.watchNotice.notice?.text.hasSuffix("が本を読み込んでいません") == true }
+        let firstReported = try #require(state.viewerDidNotLoad?.books.first?.book.id)
+        let lastReported = firstReported == rows[0].id ? zipBook.id : rows[0].id
+        #expect(state.watchNotice.notice?.text == "\(try #require(viewerName[firstReported])) が本を読み込んでいません")
+
+        secondFirst.open()
+        try await waitUntil { state.watchNotice.notice?.text == "外部ビューアが 2 冊の本を読み込んでいません" }
+
+        // 後に知らせた本が読まれた: 残った本のビューアの名前で出し直す。
+        markUsed(env.tokens, bookIDs: [lastReported])
+        rechecks.open()
+        let expected = "\(try #require(viewerName[firstReported])) が本を読み込んでいません"
+        try await waitUntil { state.watchNotice.notice?.text == expected }
+        let notice = try #require(state.watchNotice.notice)
+        let before = launches.entries.count
+        try #require(notice.action).perform()
+        let remaining = try #require(firstReported == rows[0].id ? rows[0].path : zipBook.path)
+        #expect(launches.entries.dropFirst(before).map(\.file.path) == [remaining])
+    }
+
+    /// E: 確かめ直しの照会の最中に利用者がお知らせを片付けた: 照会が「読まれた」と返っても知らせない。
+    @Test func aLateUseIsNotReportedAfterTheUserSettlesDuringTheRead() async {
+        final class Box: @unchecked Sendable {
+            private let lock = NSLock()
+            private var reads = 0
+            private var isSettled = false
+            var settled: Bool { lock.withLock { isSettled } }
+            func read() -> ExternalViewerHandoff.UseOutcome {
+                lock.withLock {
+                    reads += 1
+                    if reads == 1 { return .notUsed }
+                    // 照会の最中に片付けた。
+                    isSettled = true
+                    return .used(firstUsedAt: Date(), viewer: "com.example.fakeviewer/1.80; format=1")
+                }
+            }
+        }
+        let box = Box()
+        var reports: [ExternalViewerHandoff.UseOutcome] = []
+        await ExternalViewerHandoff.watchUse(
+            delay: .seconds(15), interval: .seconds(5), limit: .seconds(120),
+            sleep: { _ in },
+            read: { box.read() },
+            keepsChecking: { !box.settled },
+            report: { reports.append($0) })
+        #expect(reports == [.notUsed], "片付けた後の「読まれた」は知らせない")
+    }
+
+    /// E: 最初の確認の待ちの間に窓を閉じた: 閉じた窓に「読み込んでいません」を出さない。
+    @Test func aClosedWindowShowsNoNotLoadedNotice() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let original = HelperLauncher.launch
+        defer { HelperLauncher.launch = original }
+        HelperLauncher.launch = recording(launches)
+        let gate = CheckGate()
+        let delays = Delays()
+        let (state, row, _) = try makeLocalState(env, handoff: handoff(env, sleep: { d in
+            delays.append(d)
+            while !gate.isOpen { try await Task.sleep(for: .milliseconds(5)) }
+        }))
+
+        state.openBooks([row])
+        try await waitUntil { !launches.entries.isEmpty && !delays.values.isEmpty }
+        state.closeBundle()
+        gate.open()
+        try await Task.sleep(for: .milliseconds(300))
+
+        #expect(state.watchNotice.notice == nil, "閉じた窓にお知らせを出さない")
+        #expect(state.viewerDidNotLoad == nil)
+    }
+
+    /// F: 確かめ直しが終わった後にお知らせを閉じた（×・ボタン）: 片付けた受け渡しの記録を溜めない（もう誰も外さない）。
+    @Test func remoteSettledHandoffsDoNotPileUpAfterTheRecheckEnded() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let original = HelperLauncher.launch
+        defer { HelperLauncher.launch = original }
+        HelperLauncher.launch = recording(launches)
+        // 確かめ直さない（上限 0）: 最初の確認でお知らせを出したら、確認は終わる。
+        let (s, _) = try makeRemoteState(env, issueStatus: 200, sleep: { _ in })
+
+        s.testPutManifestHandoff(bookID: 85, value: archiveManifest())
+        s.openViewer(book: remoteBook(id: 85, filename: "a.zip", lastPage: 0))
+        try await waitUntil { s.viewerNotice.notice != nil && s.activeViewerRecheckCountForTesting == 0 }
+        s.closeViewerNotice()
+        #expect(s.settledViewerHandoffCountForTesting == 0, "×: 確かめ直しの終わった受け渡しは記録しない")
+
+        s.testPutManifestHandoff(bookID: 86, value: archiveManifest())
+        s.openViewer(book: remoteBook(id: 86, filename: "b.zip", lastPage: 0))
+        try await waitUntil { s.viewerNotice.notice != nil && s.activeViewerRecheckCountForTesting == 0 }
+        try #require(s.viewerNotice.notice?.action).perform()
+        s.closeViewerNotice()
+        #expect(s.settledViewerHandoffCountForTesting == 0, "ボタン: 確かめ直しの終わった受け渡しは記録しない")
     }
 }
