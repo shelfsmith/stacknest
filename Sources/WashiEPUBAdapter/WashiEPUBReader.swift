@@ -25,7 +25,11 @@ public struct WashiEPUBReader: EPUBReading {
 
     public func coverImageData(url: URL, maxPixelSize: Int) async throws -> Data? {
         let pub = try await publication(url)
-        guard let cg = pub.coverImage(maxPixelSize: maxPixelSize) else { return nil }
+        guard let cg = pub.coverImage(maxPixelSize: maxPixelSize) else {
+            // G68: 取り消しで読めなかった nil を「表紙なし」として返さない。
+            try Task.checkCancellation()
+            return nil
+        }
         return Self.jpegData(cg)
     }
 
@@ -38,6 +42,9 @@ public struct WashiEPUBReader: EPUBReading {
         for index in pub.readingOrder.indices {
             guard let info = try? pub.fixedLayoutInfo(forSpineIndex: index),
                   let path = info.simpleImagePath else {
+                // G68: Washi 1.25.0 から取り消し中の読み取りは失敗する。その nil を「画像本でない」と
+                // 判定すると、EPUBImageBookContent の負のキャッシュに残る。
+                try Task.checkCancellation()
                 epubReaderLog.info("openImageBook: not an image book — spine index \(index, privacy: .public) is not a simple image page (containerPath=\(pub.readingOrder[index].containerPath, privacy: .private))")
                 return nil
             }
@@ -51,8 +58,16 @@ public struct WashiEPUBReader: EPUBReading {
     private func publication(_ url: URL) async throws -> EPUBPublication {
         // NAS 上のファイルを mmap すると切断時に SIGBUS で落ちる。EPUB は数 MB
         // なのでコピーの代償は無視できる（Washi 自身が headless/server 文脈で推奨）。
-        do { return try await EPUBPublication.open(url: url, readStrategy: .alwaysCopy) }
-        catch { throw EPUBAdapterError.cannotOpen("\(type(of: error)): \(error)") }
+        // G68: 取り消しは「開けない本」ではないので、cannotOpen に包まずそのまま投げる。
+        try Task.checkCancellation()
+        let pub: EPUBPublication
+        do { pub = try await EPUBPublication.open(url: url, readStrategy: .alwaysCopy) }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            try Task.checkCancellation()
+            throw EPUBAdapterError.cannotOpen("\(type(of: error)): \(error)")
+        }
+        return pub
     }
 
     /// Washi の enum 名に依存しないよう rawValue で写す（差し替え・更新で名前が変わっても壊れない）。
