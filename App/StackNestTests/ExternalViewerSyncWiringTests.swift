@@ -2041,13 +2041,14 @@ struct ExternalViewerSyncWiringTests {
 
         s.openViewer(book: remoteBook(id: 58, filename: "a.zip", lastPage: 0))
         try await waitUntil { s.viewerNotice.notice != nil }
+        // 開き直した同じ本が今度は読まれた（Task 11 修正 1 回目: 消すのはその本のお知らせだけ。別の本が読まれても
+        // 消さないことは `remoteLateUseLeavesAnotherBooksNotice`）。
         viewerReads.value = true
-        s.testPutManifestHandoff(bookID: 59, value: archiveManifest())
-        s.openViewer(book: remoteBook(id: 59, filename: "b.zip", lastPage: 0))
+        s.testPutManifestHandoff(bookID: 58, value: archiveManifest())
+        s.openViewer(book: remoteBook(id: 58, filename: "a.zip", lastPage: 0))
         try await waitUntil { s.viewerNotice.notice == nil }
 
-        try await waitUntil { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/58/progress") } }
-        try await waitUntil { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/59/progress") } }
+        try await waitUntil { G60ViewerTokenStub.paths.filter { $0.hasSuffix("/books/58/progress") }.count >= 2 }
     }
 
     // MARK: - G60 v3: レビューからの取り込み（Task 1 I-1・M-1）
@@ -2483,5 +2484,167 @@ struct ExternalViewerSyncWiringTests {
         #expect(seen.viewerVersion == "1.90")
         #expect(abs(seen.confirmedAt.timeIntervalSince(usedAt)) < 0.001)
         try await waitUntil { state.watchNotice.notice == nil }
+    }
+
+    // MARK: - Task 11 修正 1 回目（レビュー I-1・I-2・M-2）
+
+    /// I-1: 「読み込んでいません」が別のお知らせ（渡せなかった理由・監視フォルダの警告）に枠を取られている間に、載っていた本が
+    /// 後から読まれた。記録からは外す（出し直しはしない）ので、同じ選択の後の確認で出るお知らせには、読まれた本を載せない。
+    @Test func lateUseWhileAnotherNoticeIsShownStillDropsTheBook() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let many = ManyLaunches()
+        let original = HelperLauncher.launch
+        let originalMany = HelperLauncher.launchMany
+        defer { HelperLauncher.launch = original; HelperLauncher.launchMany = originalMany }
+        HelperLauncher.launch = recording(launches)
+        HelperLauncher.launchMany = { files, viewer in many.entries.append((files, viewer)) }
+        let firstChecks = CheckGate()
+        let lateFirst = CheckGate()
+        let rechecks = CheckGate()
+        // 最初の確認は 2 冊ぶんだけ通し、3 冊目の最初の確認は `lateFirst` まで待たせる（後の分割で渡った本の確認）。
+        // 確かめ直しの待ちは `rechecks` まで待たせる。
+        let (state, rows, _) = try makeMultiBookState(env, handoff: handoff(env, sleep: { d in
+            if d == .seconds(15) {
+                if firstChecks.arrive() >= 2 {
+                    while !lateFirst.isOpen { try await Task.sleep(for: .milliseconds(5)) }
+                }
+            } else {
+                while !rechecks.isOpen { try await Task.sleep(for: .milliseconds(5)) }
+            }
+        }, recheckLimit: .seconds(120)), count: 3)
+        state.handoffBatchBudget = .seconds(600)
+
+        await state.openInExternalViewerSyncing(rows)
+        try await waitUntil { state.watchNotice.notice?.text == "FakeViewer が 2 冊の本を読み込んでいません" }
+        let listed = Set(try #require(state.viewerDidNotLoad).books.map(\.book.id))
+        let held = try #require(rows.first { !listed.contains($0.id) })
+
+        state.watchNotice.present(Notice(kind: .warning, text: "取り込みに失敗しました"))
+        markUsed(env.tokens, bookIDs: listed)
+        rechecks.open()
+        try await waitUntil { state.viewerDidNotLoad == nil }
+        #expect(state.watchNotice.notice?.text == "取り込みに失敗しました", "ほかのお知らせは消さない")
+
+        lateFirst.open()
+        try await waitUntil { state.watchNotice.notice?.text == "FakeViewer が本を読み込んでいません" }
+        let notice = try #require(state.watchNotice.notice)
+        let before = launches.entries.count
+        try #require(notice.action).perform()
+        #expect(launches.entries.dropFirst(before).map(\.file.path) == [try #require(held.path)],
+                "読まれた本は載せ直さず、ボタンでも開かない")
+    }
+
+    /// M-2: 前の選択の 2 冊のお知らせ。後の選択で開き直した 1 冊が読まれた: その本だけが外れ、1 冊の文言になり、
+    /// ボタンは残りの 1 冊だけを開く。
+    @Test func lateUseRemovesOnlyThatBookFromAnEarlierSelectionsNotice() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let many = ManyLaunches()
+        let original = HelperLauncher.launch
+        let originalMany = HelperLauncher.launchMany
+        defer { HelperLauncher.launch = original; HelperLauncher.launchMany = originalMany }
+        HelperLauncher.launch = recording(launches)
+        HelperLauncher.launchMany = { files, viewer in many.entries.append((files, viewer)) }
+        let tokens = env.tokens
+        let viewerReads = Flag()
+        let checks = Delays()
+        let (state, rows, _) = try makeMultiBookState(env, handoff: handoff(env, sleep: { d in
+            if viewerReads.value {
+                for r in tokens.allRecords() where r.bookID == 1 {
+                    tokens.recordFirstUse(id: r.id, viewer: "com.example.fakeviewer/1.80; format=1")
+                }
+            }
+            checks.append(d)
+        }), count: 2)
+        state.handoffBatchBudget = .seconds(600)
+
+        await state.openInExternalViewerSyncing(rows)
+        try await waitUntil { checks.values.count == 2 && state.watchNotice.notice?.text.contains("2 冊") == true }
+
+        viewerReads.value = true
+        await state.openInExternalViewerSyncing([rows[0]])
+        try await waitUntil { state.watchNotice.notice?.text == "FakeViewer が本を読み込んでいません" }
+        let notice = try #require(state.watchNotice.notice)
+        let before = launches.entries.count
+        try #require(notice.action).perform()
+        #expect(launches.entries.dropFirst(before).map(\.file.path) == [try #require(rows[1].path)])
+    }
+
+    /// I-2（a）: リモートの本 A のお知らせの後に本 B のお知らせが出た。A が後から読まれても、B のお知らせは消さない。
+    @Test func remoteLateUseLeavesAnotherBooksNotice() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let original = HelperLauncher.launch
+        defer { HelperLauncher.launch = original }
+        HelperLauncher.launch = recording(launches)
+        let gate = CheckGate()
+        let delays = Delays()
+        let (s, _) = try makeRemoteState(env, issueStatus: 200, sleep: gatedRecheckSleep(gate, delays))
+        s.viewerHandoff.useRecheckLimit = .seconds(120)
+
+        s.testPutManifestHandoff(bookID: 81, value: archiveManifest())
+        s.openViewer(book: remoteBook(id: 81, filename: "a.zip", lastPage: 0))
+        try await waitUntil { s.viewerNotice.notice != nil && delays.values.contains(.seconds(5)) }
+        // ビューアが A（今ある中継の鍵）を読んだ。A の確かめ直しは門で待っている。
+        markUsed(env.tokens)
+
+        s.testPutManifestHandoff(bookID: 82, value: archiveManifest())
+        let noticeA = try #require(s.viewerNotice.notice)
+        s.openViewer(book: remoteBook(id: 82, filename: "b.zip", lastPage: 0))
+        try await waitUntil { s.viewerNotice.notice != nil && s.viewerNotice.notice?.action?.id != noticeA.action?.id }
+        let noticeB = try #require(s.viewerNotice.notice)
+
+        gate.open()
+        try await waitUntil { env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer") != nil }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(s.viewerNotice.notice?.action?.id == noticeB.action?.id, "A が読まれても B のお知らせは残る")
+    }
+
+    /// I-2（b）: 直接つなぐ形。お知らせを閉じたら（×）、その本の確かめ直し（照会）をやめる。後から読まれたことにも反応しない。
+    @Test func remoteClosingTheNoticeStopsItsRechecks() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let original = HelperLauncher.launch
+        defer { HelperLauncher.launch = original }
+        HelperLauncher.launch = recording(launches)
+        let gate = CheckGate()
+        let delays = Delays()
+        let (s, _) = try makeRemoteState(env, issueStatus: 200, relay: false, sleep: gatedRecheckSleep(gate, delays))
+        s.viewerHandoff.useRecheckLimit = .seconds(120)
+        func queries() -> Int { G60ViewerTokenStub.paths.filter { $0.hasPrefix("GET /api/v1/viewer-tokens/") }.count }
+
+        s.testPutManifestHandoff(bookID: 83, value: archiveManifest())
+        s.openViewer(book: remoteBook(id: 83, filename: "a.zip", lastPage: 0))
+        try await waitUntil { s.viewerNotice.notice != nil && delays.values.contains(.seconds(5)) }
+        #expect(queries() == 1)
+
+        s.closeViewerNotice()
+        gate.open()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(queries() == 1, "閉じたお知らせの本は照会しない")
+        #expect(delays.values.filter { $0 == .seconds(5) }.count == 1)
+    }
+
+    /// I-2（b）: 直接つなぐ形で、閉じなければ確かめ直しは照会で続き、後から読まれたらお知らせを消す。
+    @Test func remoteDirectRecheckDismissesItsNoticeOnLateUse() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let original = HelperLauncher.launch
+        defer { HelperLauncher.launch = original }
+        HelperLauncher.launch = recording(launches)
+        let gate = CheckGate()
+        let delays = Delays()
+        let (s, _) = try makeRemoteState(env, issueStatus: 200, relay: false, sleep: gatedRecheckSleep(gate, delays))
+        s.viewerHandoff.useRecheckLimit = .seconds(120)
+
+        s.testPutManifestHandoff(bookID: 84, value: archiveManifest())
+        s.openViewer(book: remoteBook(id: 84, filename: "a.zip", lastPage: 0))
+        try await waitUntil { s.viewerNotice.notice != nil && delays.values.contains(.seconds(5)) }
+
+        G60ViewerTokenStub.statusBody = Data(#"{"firstUsedAt":"2027-01-15T08:00:00Z","viewer":"com.example.fakeviewer/1.90; format=1"}"#.utf8)
+        gate.open()
+        try await waitUntil { s.viewerNotice.notice == nil }
+        #expect(G60ViewerTokenStub.paths.filter { $0.hasPrefix("GET /api/v1/viewer-tokens/") }.count == 2)
     }
 }

@@ -1704,7 +1704,8 @@ final class AppState {
     /// G60 v3: 外部ビューアが参照ファイルの本を読み込まなかった（spec §5.7）。お知らせに従来の開き方
     /// （ファイルのまま外部ビューア）のボタンを付ける。トークンは取り消さない。
     ///
-    /// 複数の本を選んで開いたとき、確認は本ごとに 15 秒後に 1 度ずつ走る。同じ受け渡しで読まれなかった本は
+    /// 複数の本を選んで開いたとき、確認は本ごとに 15 秒後に走る（その後の確かめ直しは、読まれたと分かったときだけ
+    /// `viewerLoadedBookLater` を呼び、ここは呼ばない）。同じ受け渡しで読まれなかった本は
     /// 1 つのお知らせにまとめ（「n 冊の本を読み込んでいません」）、ボタンはそれらを全部従来の開き方で開く。以前は
     /// 後の本のお知らせが前の本のものを置き換え、ボタンは最後の 1 冊しか開かなかった。
     /// ボタンが開く順は選んだ順（確認の終わる順ではない）。
@@ -1766,10 +1767,17 @@ final class AppState {
     /// どの受け渡しのお知らせでも同じ（開き直した本が今度は読まれた、など）。載っていない本が読まれても何もしない: 複数の本を
     /// 選んで開いたとき、ほかの本が読まれたことは、読まれなかった本があることを打ち消さない。同じ枠の別のお知らせは消さない。
     /// 片付けた本（ボタン・×）は残りに数えない（載せ直さない）。
+    /// 修正 1 回目（レビュー I-1）: 枠がほかのお知らせ（渡せなかった理由・監視フォルダの警告）に取られている間でも、記録からは
+    /// 外す（出し直し・消すのは、出ているのがこのお知らせのときだけ）。外さないと、同じ選択の後の確認が古い記録から
+    /// 読まれた本を載せ直し、ボタンがそれを開いてしまう（その本の確かめ直しはもう終わっている）。
     private func viewerLoadedBookLater(_ bookID: Int) {
-        guard let shown = viewerDidNotLoad,
-              shown.books.contains(where: { $0.book.id == bookID }),
-              watchNotice.notice?.action?.id == shown.noticeID else { return }
+        guard var shown = viewerDidNotLoad,
+              shown.books.contains(where: { $0.book.id == bookID }) else { return }
+        guard watchNotice.notice?.action?.id == shown.noticeID else {
+            shown.books.removeAll { $0.book.id == bookID }
+            viewerDidNotLoad = shown.books.isEmpty ? nil : shown
+            return
+        }
         let settled = settledViewerDidNotLoadBookIDs(handoff: shown.handoff)
         let remaining = shown.books.filter { $0.book.id != bookID && !settled.contains($0.book.id) }
         if remaining.isEmpty {

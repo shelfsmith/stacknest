@@ -2284,18 +2284,22 @@ final class RemoteLibraryState {
         // ページで書く）。Codex P2（3 回目）: 書き終えてから渡す。渡した後に書くと、ビューアが先に書いた新しい位置を、
         // 遅れて届いたこの書き込みが巻き戻しうる。渡せなかったとき（内蔵へ倒す・施錠）に書いていても、同じ位置か断られるだけ。
         _ = try? await client.postProgress(libraryUUID: libraryUUID, bookID: book.id, page: resumePage, libraryToken: libraryToken)
+        // この 1 冊の受け渡しの印（「読み込んでいません」のお知らせと、その確かめ直しを結ぶ）。
+        let handoff = UUID()
         let failure = await viewerHandoff.openRemote(
             book: book, manifest: manifest, viewer: viewer, serverID: serverID, serverBase: client.baseURL,
             libraryUUID: libraryUUID, startPage: resumePage, settings: viewerSettings,
             issue: { try await client.viewerToken(libraryUUID: libraryUUID, bookID: book.id, libraryToken: libraryToken) },
             fetchStatus: { try await client.viewerTokenStatus(tokenID: $0) },
             onNotUsed: { [weak self] name in
-                self?.presentViewerDidNotLoad(book: book, resumeDirect: resumeDirect, manifest: manifest, viewerName: name)
+                self?.presentViewerDidNotLoad(book: book, resumeDirect: resumeDirect, manifest: manifest, viewerName: name,
+                                              handoff: handoff)
             },
-            // 後の確認で使われたと分かったら、前の渡しで出した「読み込んでいません」を消す（この枠はそれ専用）。
-            onUsed: { [weak self] in self?.viewerNotice.dismiss() },
-            // Task 11: 閉じた画面（解放された状態）のためには確かめ直さない。直接つなぐ形は閉じるときに取り消す（`cancelViewerUseChecks`）。
-            keepsChecking: { [weak self] in self != nil },
+            // 後の確認（確かめ直しを含む）で使われたと分かったら、この本のお知らせが出ていれば消す（別の本のお知らせは消さない）。
+            onUsed: { [weak self] in self?.viewerLoadedRemoteBook(bookID: book.id) },
+            // Task 11: 片付けた（ボタン・×）本と、閉じた画面（解放された状態）のためには確かめ直さない。直接つなぐ形は
+            // 閉じるときに取り消す（`cancelViewerUseChecks`）。
+            keepsChecking: { [weak self] in self?.keepsCheckingRemoteBook(handoff: handoff) ?? false },
             onCheckStarted: { [weak self] task, cancelsOnClose in
                 self?.trackViewerUseCheck(task, cancelsOnClose: cancelsOnClose)
             })
@@ -2321,16 +2325,51 @@ final class RemoteLibraryState {
             bookID: book.id, title: book.title, locked: locked))
     }
 
+    /// Task 11 修正 1 回目（レビュー I-2）: 枠に出ている「読み込んでいません」のお知らせ（ボタンの id）と、どの受け渡し
+    /// （本を 1 冊渡すごとに振る印）の、どの本のものか。後から読まれたと分かったとき、消すのはその本のお知らせが出ている
+    /// ときだけ（以前は枠を無条件に消し、別の本のお知らせを消しえた）。同じ本なら受け渡しは問わない（開き直した本が今度は
+    /// 読まれた・前の受け渡しの確かめ直しで読まれたと分かった。どちらもその本は読み込まれている）。
+    @ObservationIgnored private var shownViewerNotice: (noticeID: UUID, handoff: UUID, bookID: Int)?
+    /// 利用者が片付けた（ボタン・×）お知らせの受け渡し。その本の確かめ直し（直接つなぐ形では照会）をやめる。
+    /// 確かめ直しが止まるときに外す（溜めない）。
+    @ObservationIgnored private var settledViewerHandoffs: Set<UUID> = []
+
+    /// 「読み込んでいません」の枠を手で閉じる（バナーの ×・ボタンの後）。このお知らせなら、その本の確かめ直しをやめる。
+    func closeViewerNotice() {
+        if let shown = shownViewerNotice, viewerNotice.notice?.action?.id == shown.noticeID {
+            settledViewerHandoffs.insert(shown.handoff)
+            shownViewerNotice = nil
+        }
+        viewerNotice.dismiss()
+    }
+
+    /// 後の確認で本が読まれたと分かった。出ているのがその本のお知らせなら消す。
+    private func viewerLoadedRemoteBook(bookID: Int) {
+        guard let shown = shownViewerNotice, shown.bookID == bookID,
+              viewerNotice.notice?.action?.id == shown.noticeID else { return }
+        viewerNotice.dismiss()
+        shownViewerNotice = nil
+    }
+
+    /// 確かめ直しを続けてよいか。片付けた受け渡しなら false（記録も外す: その本の確かめ直しはこれで終わる）。
+    private func keepsCheckingRemoteBook(handoff: UUID) -> Bool {
+        settledViewerHandoffs.remove(handoff) == nil
+    }
+
     /// G60 v3: 外部ビューアが本を読み込まなかった（spec §5.7）。お知らせに従来の開き方（内蔵ビューア）のボタンを付ける。
     private func presentViewerDidNotLoad(book: BookListItemDTO, resumeDirect: Bool, manifest: ManifestDTO,
-                                         viewerName: String) {
+                                         viewerName: String, handoff: UUID) {
+        let action = NoticeAction(title: String(localized: "従来の開き方で開く")) { [weak self] in
+            // 押したら片付けたことにする（その本の確かめ直しをやめる。バナーはこの後に閉じる）。
+            self?.settledViewerHandoffs.insert(handoff)
+            // 押されるのは手渡しの何時間も後でありうるので、手渡しの時の manifest は使わず取り直す。
+            self?.openInBuiltInViewer(book: book, resumeDirect: resumeDirect, handedManifest: nil)
+        }
+        shownViewerNotice = (action.id, handoff, book.id)
         viewerNotice.present(Notice(
             kind: .warning,
             text: String(localized: "\(viewerName) が本を読み込んでいません"),
-            action: NoticeAction(title: String(localized: "従来の開き方で開く")) { [weak self] in
-                // 押されるのは手渡しの何時間も後でありうるので、手渡しの時の manifest は使わず取り直す。
-                self?.openInBuiltInViewer(book: book, resumeDirect: resumeDirect, handedManifest: nil)
-            }))
+            action: action))
     }
 
     /// G48-3: リモート書庫のテキスト EPUB。本体を /file から取ってキャッシュし、ローカルと同じ Washi の窓で開く。

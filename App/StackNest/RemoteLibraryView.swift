@@ -288,7 +288,7 @@ struct RemoteLibraryView: View {
             }
             // G60 v3: 外部ビューアが本を読み込まなかったときのお知らせ（従来の開き方のボタン付き）。
             if let notice = state.viewerNotice.notice {
-                NoticeBanner(notice: notice) { state.viewerNotice.dismiss() }
+                NoticeBanner(notice: notice) { state.closeViewerNotice() }
                     .padding(.vertical, 6)
             }
             Divider()
