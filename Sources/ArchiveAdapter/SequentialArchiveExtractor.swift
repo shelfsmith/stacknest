@@ -232,16 +232,18 @@ public actor SequentialArchiveExtractor {
             guard imageNames.contains(entryName) else {
                 archive_read_data_skip(archive); continue
             }
+            // 前に中身を読めなかったエントリは、目的でなければ読み飛ばす（目的なら、そのページの失敗として改めて読む）。
+            // 下の読み飛ばしより先に見る: 読み飛ばしの記録（`skipped`）に入れると、次にそのページを頼んだとき読み飛ばした
+            // ページの道（手前を全部取り出す）を通ってしまう。
+            if entryName != name, unreadable.contains(entryName) {
+                archive_read_data_skip(archive); continue
+            }
             // 目的のページから遠い手前のページは取り出さない（型コメント）。読み飛ばしが安い形式のときだけ。
             if let skipBelow, entryName != name, let index = pageIndex?[entryName], index < skipBelow,
                let archive, isSkipCheap(archive) {
                 archive_read_data_skip(archive)
                 skipped.insert(entryName)
                 continue
-            }
-            // 前に中身を読めなかったエントリは、目的でなければ読み飛ばす（目的なら、そのページの失敗として改めて読む）。
-            if entryName != name, unreadable.contains(entryName) {
-                archive_read_data_skip(archive); continue
             }
             let data: Data
             do {
