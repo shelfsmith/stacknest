@@ -163,9 +163,12 @@ struct ExternalViewerSyncWiringTests {
     /// - Parameter sleep: 確認の待ち。**既定は即座に取り消す**（確認を走らせず、照会の要求も出さない。
     ///   スタブは照会以外に `{}` を返すので、既定で確認が走ると全部「未使用」と読まれてしまう）。
     /// - Parameter endpoint: 渡しの途中で口を止める試験用。あれば `endpointRunning` より優先する。
+    /// - Parameter recheckLimit: 確かめ直しを打ち切るまでの時間（渡してから）。**既定は 0＝確かめ直さない**
+    ///   （確認の回数を数える試験が、確かめ直しの分で数えずれしないように）。確かめ直す試験は本番の値（120 秒）を渡す。
     func handoff(_ env: Env, endpointRunning: Bool = true, endpoint: EndpointFlag? = nil, lastReads: LastReads? = nil,
                  relay: Bool = true, prefetches: Prefetches? = nil,
-                 sleep: @escaping @Sendable (Duration) async throws -> Void = { _ in throw CancellationError() })
+                 sleep: @escaping @Sendable (Duration) async throws -> Void = { _ in throw CancellationError() },
+                 recheckInterval: Duration = .seconds(5), recheckLimit: Duration = .zero)
         -> ExternalViewerHandoff {
         ExternalViewerHandoff(
             tokens: env.tokens,
@@ -177,6 +180,8 @@ struct ExternalViewerSyncWiringTests {
             relays: env.relays,
             relaysRemoteBooks: relay,
             sleep: sleep,
+            useRecheckInterval: recheckInterval,
+            useRecheckLimit: recheckLimit,
             confirmedViewers: env.confirmed,
             startRelayPrefetch: { relayID, focus in prefetches?.items.append((relayID, focus)) })
     }
@@ -2314,5 +2319,169 @@ struct ExternalViewerSyncWiringTests {
         #expect(failure == .referenceNotWritten)
         #expect(launches.entries.isEmpty, "ビューアを起動しない")
         #expect(prefetches.items.isEmpty, "先読みを始めない")
+    }
+
+    // MARK: - Task 11: 「読み込んでいません」の本を、読み込まれるまで確かめ直す
+
+    /// 確かめ直しの待ち（5 秒）だけを門で止める（最初の 15 秒の確認は通す）。待ちに来た時間は全部記録する。
+    private func gatedRecheckSleep(_ gate: CheckGate, _ delays: Delays) -> @Sendable (Duration) async throws -> Void {
+        { d in
+            delays.append(d)
+            guard d != .seconds(15) else { return }
+            while !gate.isOpen { try await Task.sleep(for: .milliseconds(5)) }
+        }
+    }
+
+    private func markUsed(_ tokens: ViewerTokenStore, bookIDs: Set<Int>? = nil,
+                          viewer: String = "com.example.fakeviewer/1.80; format=1", at: Date = Date()) {
+        for r in tokens.allRecords() where bookIDs?.contains(r.bookID) ?? true {
+            tokens.recordFirstUse(id: r.id, viewer: viewer, now: at)
+        }
+    }
+
+    /// 3 冊とも最初の確認で読まれていなかった（お知らせは「3 冊」）。後で 2 冊目が読まれた: 確かめ直しでお知らせから外れ、
+    /// 「2 冊」になり、ボタンは残りの 2 冊を選んだ順に開く。
+    @Test func lateUseShrinksMergedNotice() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let many = ManyLaunches()
+        let original = HelperLauncher.launch
+        let originalMany = HelperLauncher.launchMany
+        defer { HelperLauncher.launch = original; HelperLauncher.launchMany = originalMany }
+        HelperLauncher.launch = recording(launches)
+        HelperLauncher.launchMany = { files, viewer in many.entries.append((files, viewer)) }
+        let gate = CheckGate()
+        let delays = Delays()
+        let (state, rows, _) = try makeMultiBookState(
+            env, handoff: handoff(env, sleep: gatedRecheckSleep(gate, delays), recheckLimit: .seconds(120)), count: 3)
+        state.handoffBatchBudget = .seconds(600)
+        let selection = [rows[2], rows[0], rows[1]]
+
+        await state.openInExternalViewerSyncing(selection)
+        try await waitUntil { state.watchNotice.notice?.text == "FakeViewer が 3 冊の本を読み込んでいません" }
+
+        markUsed(env.tokens, bookIDs: [2])
+        gate.open()
+        try await waitUntil { state.watchNotice.notice?.text == "FakeViewer が 2 冊の本を読み込んでいません" }
+        let notice = try #require(state.watchNotice.notice)
+        let before = launches.entries.count
+        try #require(notice.action).perform()
+        #expect(launches.entries.dropFirst(before).map(\.file.path) == [rows[2], rows[0]].compactMap(\.path),
+                "ボタンは残りの本（3・1）を選んだ順に開く")
+    }
+
+    /// 全部の本が確かめ直しで読まれた: お知らせは消え、記録も消える。
+    @Test func lateUseOfAllBooksDismissesNotice() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let many = ManyLaunches()
+        let original = HelperLauncher.launch
+        let originalMany = HelperLauncher.launchMany
+        defer { HelperLauncher.launch = original; HelperLauncher.launchMany = originalMany }
+        HelperLauncher.launch = recording(Launches())
+        HelperLauncher.launchMany = { files, viewer in many.entries.append((files, viewer)) }
+        let gate = CheckGate()
+        let delays = Delays()
+        let (state, rows, _) = try makeMultiBookState(
+            env, handoff: handoff(env, sleep: gatedRecheckSleep(gate, delays), recheckLimit: .seconds(120)), count: 3)
+        state.handoffBatchBudget = .seconds(600)
+
+        await state.openInExternalViewerSyncing(rows)
+        try await waitUntil { state.watchNotice.notice?.text == "FakeViewer が 3 冊の本を読み込んでいません" }
+
+        markUsed(env.tokens)
+        gate.open()
+        try await waitUntil { state.watchNotice.notice == nil }
+        #expect(state.viewerDidNotLoad == nil)
+    }
+
+    /// 読まれないままなら、渡してから上限（120 秒）で確かめ直しをやめる: 15 秒後に 1 回、その後 5 秒ごとに 21 回。
+    @Test func recheckStopsAfterLimit() async throws {
+        final class Reads: @unchecked Sendable {
+            private let lock = NSLock()
+            private var n = 0
+            var count: Int { lock.withLock { n } }
+            func hit() { lock.withLock { n += 1 } }
+        }
+        let reads = Reads()
+        let delays = Delays()
+        var reports: [ExternalViewerHandoff.UseOutcome] = []
+        await ExternalViewerHandoff.watchUse(
+            delay: .seconds(15), interval: .seconds(5), limit: .seconds(120),
+            sleep: { delays.append($0) },
+            read: { reads.hit(); return .notUsed },
+            keepsChecking: { true },
+            report: { reports.append($0) })
+        #expect(reads.count == 22, "最初の 1 回＋確かめ直し 21 回（15＋21×5＝120 秒）")
+        #expect(delays.values == [.seconds(15)] + Array(repeating: .seconds(5), count: 21))
+        #expect(reports == [.notUsed], "確かめ直しで読まれていなくても、知らせ直さない")
+
+        // 書庫の窓でも: 確かめ直しが尽きても、お知らせは残る。
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let original = HelperLauncher.launch
+        defer { HelperLauncher.launch = original }
+        HelperLauncher.launch = recording(Launches())
+        let appDelays = Delays()
+        let (state, row, _) = try makeLocalState(
+            env, handoff: handoff(env, sleep: { appDelays.append($0) }, recheckLimit: .seconds(120)))
+        state.openBooks([row])
+        try await waitUntil { appDelays.values.count == 22 }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(appDelays.values.count == 22)
+        #expect(state.watchNotice.notice?.text == "FakeViewer が本を読み込んでいません")
+    }
+
+    /// お知らせを閉じた（×）: 載っていた本は確かめ直さず（読みもしない）、後で読まれても何も出し直さない。
+    @Test func settledBooksAreNotRechecked() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let many = ManyLaunches()
+        let original = HelperLauncher.launch
+        let originalMany = HelperLauncher.launchMany
+        defer { HelperLauncher.launch = original; HelperLauncher.launchMany = originalMany }
+        HelperLauncher.launch = recording(Launches())
+        HelperLauncher.launchMany = { files, viewer in many.entries.append((files, viewer)) }
+        let gate = CheckGate()
+        let delays = Delays()
+        let (state, rows, _) = try makeMultiBookState(
+            env, handoff: handoff(env, sleep: gatedRecheckSleep(gate, delays), recheckLimit: .seconds(120)), count: 2)
+        state.handoffBatchBudget = .seconds(600)
+
+        await state.openInExternalViewerSyncing(rows)
+        try await waitUntil {
+            state.watchNotice.notice?.text == "FakeViewer が 2 冊の本を読み込んでいません"
+                && delays.values.filter { $0 == .seconds(5) }.count == 2
+        }
+        state.closeWatchNotice()
+
+        markUsed(env.tokens, viewer: "com.example.fakeviewer/1.80; format=1")
+        gate.open()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(delays.values.filter { $0 == .seconds(5) }.count == 2, "片付けた本は、待ちが明けたらやめる")
+        #expect(env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer") == nil, "片付けた本の鍵は読まない")
+        #expect(state.watchNotice.notice == nil, "何も出し直さない")
+    }
+
+    /// 確かめ直しで読まれたと分かったら、最初の確認と同じく、確認できた対応ビューアを記録する。
+    @Test func lateUseRecordsConfirmedViewer() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let original = HelperLauncher.launch
+        defer { HelperLauncher.launch = original }
+        HelperLauncher.launch = recording(Launches())
+        let gate = CheckGate()
+        let delays = Delays()
+        let (state, row, _) = try makeLocalState(
+            env, handoff: handoff(env, sleep: gatedRecheckSleep(gate, delays), recheckLimit: .seconds(120)))
+
+        state.openBooks([row])
+        try await waitUntil { state.watchNotice.notice != nil }
+        #expect(env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer") == nil)
+
+        let usedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        markUsed(env.tokens, viewer: "com.example.viewer/1.90; format=1", at: usedAt)
+        gate.open()
+        try await waitUntil { env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer") != nil }
+        let seen = try #require(env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer"))
+        #expect(seen.viewerVersion == "1.90")
+        #expect(abs(seen.confirmedAt.timeIntervalSince(usedAt)) < 0.001)
+        try await waitUntil { state.watchNotice.notice == nil }
     }
 }

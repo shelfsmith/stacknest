@@ -13,8 +13,10 @@ import RemoteClient
 ///
 /// G60 v3: 渡す先は `StackNestViewerSupport` を宣言したアプリだけ（`ReferenceViewer`・呼び出し側が引く）。
 /// **起動するのは、その確認で得た `viewer.appURL`**（設定を引き直さない。確認と起動の間に設定が変わっても、
-/// 確かめたアプリに渡す）。渡してから `ViewerSettings.viewerUseCheckDelay`（既定 15 秒）後に一度だけトークンが
+/// 確かめたアプリに渡す）。渡してから `ViewerSettings.viewerUseCheckDelay`（既定 15 秒）後にトークンが
 /// 使われたかを確かめ、使われていなければ `onNotUsed` で呼び出し側に知らせる（spec §5.7）。**トークンは取り消さない。**
+/// Task 11: 使われていなかった本は、その後も `useRecheckInterval`（5 秒）ごとに、渡してから `useRecheckLimit`（120 秒）まで
+/// 確かめ直し、使われたら `onUsed`（呼び出し側がお知らせからその本を外す）。
 ///
 /// 依存はすべてプロパティにしてある。テストは UserDefaults.standard・実ポート・`LastReadTracker.shared` に
 /// 触れずに差し替える（テストホストは本物のアプリと同じ defaults の領域を使うため）。
@@ -33,6 +35,10 @@ struct ExternalViewerHandoff {
     /// G60 v3: 参照ファイルを渡してから、使われたかを確かめるまで待つ処理。本番は `Task.sleep`。
     /// 投げたら（取り消し）確かめない。
     var sleep: @Sendable (Duration) async throws -> Void
+    /// Task 11: 最初の確認で使われていなかった本を確かめ直す間隔（本番は 5 秒）。
+    var useRecheckInterval: Duration
+    /// Task 11: 確かめ直しを打ち切るまでの時間（渡してから数える。本番は 120 秒）。最初の確認までの待ち以下なら確かめ直さない。
+    var useRecheckLimit: Duration
     /// G60 v3: 確認できた対応ビューアの記録（設定の状態の行が読む）。
     var confirmedViewers: ConfirmedViewerStore
     /// G60 §5.9（2026-10-08 作者の決定）: 中継の本を渡せたら、その本の先読みを始める（127.0.0.1 の口の中継が持つ
@@ -50,6 +56,8 @@ struct ExternalViewerHandoff {
             relays: .shared,
             relaysRemoteBooks: ExternalViewerSyncRouting.relaysRemoteBooks,
             sleep: { try await Task.sleep(for: $0) },
+            useRecheckInterval: .seconds(5),
+            useRecheckLimit: .seconds(120),
             confirmedViewers: .shared,
             startRelayPrefetch: { relayID, focus in
                 await LocalControlController.shared.viewerRelay.startPrefetch(relayID: relayID, focus: focus)
@@ -107,6 +115,8 @@ struct ExternalViewerHandoff {
         let readUse: (@Sendable () async -> UseOutcome)?
         let onNotUsed: @MainActor @Sendable (String) -> Void
         let onUsed: @MainActor @Sendable () -> Void
+        /// Task 11: 確かめ直しを続けてよいか（利用者が片付けた本・閉じた窓ならやめる）。確かめ直しの待ちが明けるたびに見る。
+        var keepsChecking: @MainActor () -> Bool = { true }
         var cancelsOnClose = false
         var onCheckStarted: @MainActor (Task<Void, Never>, _ cancelsOnClose: Bool) -> Void = { _, _ in }
         /// 渡す直前の確かめ直し（渡せないなら理由）。用意から渡すまでに、ほかの本の用意を待つ間が空くので、その間の施錠・
@@ -138,7 +148,8 @@ struct ExternalViewerHandoff {
                       startPage: Int, direction: PageDirection,
                       userExtensions: UserExtensionMap = UserExtensionStore.shared.snapshot,
                       onNotUsed: @escaping @MainActor @Sendable (_ viewerName: String) -> Void = { _ in },
-                      onUsed: @escaping @MainActor @Sendable () -> Void = {}) async -> Result<PreparedHandoff, Failure> {
+                      onUsed: @escaping @MainActor @Sendable () -> Void = {},
+                      keepsChecking: @escaping @MainActor () -> Bool = { true }) async -> Result<PreparedHandoff, Failure> {
         guard isLocalEndpointRunning() else { return .failure(.localEndpointNotRunning) }
         guard let path = book.path, !path.isEmpty else { return .failure(.pageCountUnavailable) }
         let pageCount: Int
@@ -187,7 +198,7 @@ struct ExternalViewerHandoff {
         return .success(PreparedHandoff(
             reference: reference, origin: .local, libraryUUID: libraryUUID, bookID: book.id,
             readUse: { Self.outcome(of: tokens.record(id: tokenID)) },
-            onNotUsed: onNotUsed, onUsed: onUsed,
+            onNotUsed: onNotUsed, onUsed: onUsed, keepsChecking: keepsChecking,
             recheck: {
                 // 鍵は発行の時点のロックの値に結び付いている。その後に施錠・変更されたら、口はこの鍵を断る。
                 if let current = lockCredential(), current != lock || current != verifiedLockHash() {
@@ -210,6 +221,7 @@ struct ExternalViewerHandoff {
                     fetchStatus: @escaping @Sendable (_ tokenID: String) async throws -> ViewerTokenStatusReply,
                     onNotUsed: @escaping @MainActor @Sendable (_ viewerName: String) -> Void = { _ in },
                     onUsed: @escaping @MainActor @Sendable () -> Void = {},
+                    keepsChecking: @escaping @MainActor () -> Bool = { true },
                     onCheckStarted: @escaping @MainActor (Task<Void, Never>, _ cancelsOnClose: Bool) -> Void = { _, _ in }) async -> Failure? {
         // 中継には 127.0.0.1 の口が要る。動いていなければリモートの鍵も出してもらわない。
         if relaysRemoteBooks, !isLocalEndpointRunning() { return .localEndpointNotRunning }
@@ -297,7 +309,7 @@ struct ExternalViewerHandoff {
         }
         let failure = hand(reference, origin: .remote(serverID: serverID), libraryUUID: libraryUUID, bookID: book.id,
                            settings: settings, viewer: viewer, readUse: readUse, onNotUsed: onNotUsed, onUsed: onUsed,
-                           cancelsOnClose: !relaysRemoteBooks, onCheckStarted: onCheckStarted)
+                           keepsChecking: keepsChecking, cancelsOnClose: !relaysRemoteBooks, onCheckStarted: onCheckStarted)
         // G60 §5.9（2026-10-08 作者の決定）: 中継の本を渡せたら、裏で先読みしてリモートのキャッシュに入れる
         // （内蔵ビューアと分け合う）。範囲は「開いた本を全ページ先読みする」に従い、先読み係が決める（ON＝全ページ・
         // OFF＝近傍だけ）。中心は開くページ。前に渡した本の先読みは止まる。渡せなかったら先読みしない。
@@ -317,12 +329,42 @@ struct ExternalViewerHandoff {
             .replacingOccurrences(of: "=", with: "")
     }
 
-    /// G60 v3: 待ってから 1 度だけ確かめる。待ちが取り消されたら確かめない（`.unknown`）。
+    /// G60 v3: 待ってから 1 度確かめる（確かめ直しは `watchUse`）。待ちが取り消されたら確かめない（`.unknown`）。
     static func checkUse(after delay: Duration,
                          sleep: @Sendable (Duration) async throws -> Void,
                          read: @Sendable () async -> UseOutcome) async -> UseOutcome {
         do { try await sleep(delay) } catch { return .unknown }
         return await read()
+    }
+
+    /// Task 11（2026-12-03 作者の判断）: 最初の確認（`delay` 後）の結果を `report` に渡し、使われていなければ、`interval`
+    /// ごとに確かめ直す。使われたと分かったら `report(.used)` して終わる。確かめ直しで「まだ」でも知らせ直さない
+    /// （お知らせは最初の確認のものだけ）。終わるのは、渡してから `limit` を過ぎる前の最後の確かめ直しの後（15・5・120 秒なら
+    /// 21 回）、待ちが取り消されたとき、確かめられなかった（`.unknown`）とき、`keepsChecking` が false のとき（待ちが明けるたび、
+    /// 読む前に見る）。経過は待った時間の和で数える（照会にかかった時間は数えない・試験は待たずに数えられる）。
+    static func watchUse(delay: Duration, interval: Duration, limit: Duration,
+                         sleep: @Sendable (Duration) async throws -> Void,
+                         read: @Sendable () async -> UseOutcome,
+                         keepsChecking: @MainActor () -> Bool,
+                         report: @MainActor (UseOutcome) -> Void) async {
+        let first = await checkUse(after: delay, sleep: sleep, read: read)
+        report(first)
+        guard first == .notUsed, interval > .zero else { return }
+        var elapsed = delay
+        while elapsed + interval <= limit {
+            do { try await sleep(interval) } catch { return }
+            elapsed += interval
+            guard !Task.isCancelled, keepsChecking() else { return }
+            switch await read() {
+            case .notUsed:
+                continue
+            case .used(let firstUsedAt, let viewer):
+                report(.used(firstUsedAt: firstUsedAt, viewer: viewer))
+                return
+            case .unknown:
+                return
+            }
+        }
     }
 
     /// G60 v3: 保存先の記録から確認の結果を作る（ローカルの本・中継の鍵）。記録が無い（掃除された）なら確かめられない。
@@ -337,11 +379,12 @@ struct ExternalViewerHandoff {
                       readUse: (@Sendable () async -> UseOutcome)?,
                       onNotUsed: @escaping @MainActor @Sendable (String) -> Void,
                       onUsed: @escaping @MainActor @Sendable () -> Void,
+                      keepsChecking: @escaping @MainActor () -> Bool = { true },
                       cancelsOnClose: Bool = false,
                       onCheckStarted: @escaping @MainActor (Task<Void, Never>, _ cancelsOnClose: Bool) -> Void = { _, _ in }) -> Failure? {
         deliver([PreparedHandoff(reference: reference, origin: origin, libraryUUID: libraryUUID, bookID: bookID,
-                                 readUse: readUse, onNotUsed: onNotUsed, onUsed: onUsed, cancelsOnClose: cancelsOnClose,
-                                 onCheckStarted: onCheckStarted)],
+                                 readUse: readUse, onNotUsed: onNotUsed, onUsed: onUsed, keepsChecking: keepsChecking,
+                                 cancelsOnClose: cancelsOnClose, onCheckStarted: onCheckStarted)],
                 viewer: viewer, settings: settings)[0]
     }
 
@@ -391,34 +434,45 @@ struct ExternalViewerHandoff {
             // 確かめる手段が無い（v2 のサーバ）なら確認しない。
             if let readUse = item.readUse {
                 item.onCheckStarted(startUseCheck(delay: settings.viewerUseCheckDelay, viewer: viewer, read: readUse,
+                                                  keepsChecking: item.keepsChecking,
                                                   onNotUsed: item.onNotUsed, onUsed: item.onUsed), item.cancelsOnClose)
             }
         }
         return failures
     }
 
-    /// G60 v3: 渡してから一定時間後に一度だけ確かめる（spec §5.7）。使われていなければ呼び出し側に知らせ、
+    /// G60 v3: 渡してから一定時間後に確かめる（spec §5.7）。使われていなければ呼び出し側に知らせ、
     /// 従来の開き方のボタンを出してもらう。トークンは取り消さない（ビューアが遅れて読み始めても動くように）。
     /// 使われていたら、渡した先のアプリを「確認できた対応ビューア」として記録し（鍵はアプリの bundle id・版は名乗り）、
-    /// `onUsed`（前の渡しで出した「読み込んでいません」を呼び出し側が消す）。
-    /// 確認は 1 回だけで、お知らせを消すために照会を繰り返さない。返す Task は呼び出し側が閉じるときに取り消せる（取り消すのは HTTP で照会する直接つなぐ形だけ。手元の保存先を読む確認は窓と無関係に走らせる）。
+    /// `onUsed`（呼び出し側が「読み込んでいません」のお知らせからその本を外す）。
+    /// Task 11（smoke 3-3: ビューアが 55 冊を読み終えるまで 30 秒以上かかり、15 秒の 1 回だけの確認では「43 冊を読み込んで
+    /// いません」が残り続けた）: 使われていなかった本は、`useRecheckInterval` ごとに、渡してから `useRecheckLimit` まで
+    /// 確かめ直す（`watchUse`）。後から使われたら、最初の確認と同じく記録して `onUsed`。直接つなぐ形では確かめ直し 1 回が
+    /// 照会 1 回（既定で 1 冊につき最大 21 回）。返す Task は呼び出し側が閉じるときに取り消せ、確かめ直しも一緒に止まる
+    /// （取り消すのは HTTP で照会する直接つなぐ形だけ。手元の保存先を読む確認は窓と無関係に走らせ、`keepsChecking` で止める）。
     private func startUseCheck(delay: Duration, viewer: ReferenceViewer,
                                read: @escaping @Sendable () async -> UseOutcome,
+                               keepsChecking: @escaping @MainActor () -> Bool,
                                onNotUsed: @escaping @MainActor @Sendable (String) -> Void,
                                onUsed: @escaping @MainActor @Sendable () -> Void) -> Task<Void, Never> {
         let sleep = self.sleep
+        let interval = self.useRecheckInterval
+        let limit = self.useRecheckLimit
         let confirmedViewers = self.confirmedViewers
         let name = viewer.declaration.displayName
         let appBundleIdentifier = viewer.declaration.bundleIdentifier
         return Task { @MainActor in
-            switch await Self.checkUse(after: delay, sleep: sleep, read: read) {
-            case .notUsed:
-                onNotUsed(name)
-            case .used(let firstUsedAt, let identification):
-                confirmedViewers.record(appBundleIdentifier: appBundleIdentifier, viewer: identification, at: firstUsedAt)
-                onUsed()
-            case .unknown:
-                break
+            await Self.watchUse(delay: delay, interval: interval, limit: limit, sleep: sleep, read: read,
+                                keepsChecking: keepsChecking) { outcome in
+                switch outcome {
+                case .notUsed:
+                    onNotUsed(name)
+                case .used(let firstUsedAt, let identification):
+                    confirmedViewers.record(appBundleIdentifier: appBundleIdentifier, viewer: identification, at: firstUsedAt)
+                    onUsed()
+                case .unknown:
+                    break
+                }
             }
         }
     }

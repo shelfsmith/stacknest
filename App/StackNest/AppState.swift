@@ -1684,12 +1684,19 @@ final class AppState {
             onNotUsed: { [weak self] name in
                 self?.presentViewerDidNotLoad(book, viewerName: name, handoff: handoff, position: position)
             },
-            onUsed: { [weak self] in self?.dismissViewerDidNotLoad(unlessFrom: handoff, readBookID: book.id) })
+            onUsed: { [weak self] in self?.viewerLoadedBookLater(book.id) },
+            // Task 11: 利用者が片付けた本・閉じた窓は確かめ直さない（閉じた後の AppState に触れない）。
+            keepsChecking: { [weak self] in
+                guard let self, !self.isClosing else { return false }
+                return !self.settledViewerDidNotLoadBookIDs(handoff: handoff).contains(book.id)
+            })
     }
 
     /// G60 v3: 出している「読み込んでいません」のお知らせ: ボタンの id（`watchNotice` は監視フォルダなどと共用なので、
     /// 後の確認で消すときはこの id と一致するお知らせだけを消す）と、どの受け渡しの、どの本のお知らせか（選んだ順の位置つき）。
-    @ObservationIgnored private var viewerDidNotLoad: (noticeID: UUID, handoff: UUID, books: [(position: Int, book: BookRow)])?
+    /// `viewerName` は、後から読まれた本を外して出し直すときに使う（Task 11）。
+    @ObservationIgnored private(set) var viewerDidNotLoad: (noticeID: UUID, handoff: UUID, viewerName: String,
+                                                           books: [(position: Int, book: BookRow)])?
     /// 利用者が片付けた本（お知らせのボタンで従来の開き方で開いた・お知らせを閉じた）と、その選択の印。同じ選択の後の確認
     /// （用意に時間がかかって後から渡った本の確認は後になる）は、これらをお知らせに載せ直さない（ボタンが同じ本をもう一度開かない）。
     @ObservationIgnored private var viewerDidNotLoadSettled: (handoff: UUID, bookIDs: Set<Int>)?
@@ -1702,13 +1709,18 @@ final class AppState {
     /// 後の本のお知らせが前の本のものを置き換え、ボタンは最後の 1 冊しか開かなかった。
     /// ボタンが開く順は選んだ順（確認の終わる順ではない）。
     private func presentViewerDidNotLoad(_ book: BookRow, viewerName: String, handoff: UUID, position: Int) {
-        let settled = viewerDidNotLoadSettled?.handoff == handoff ? viewerDidNotLoadSettled?.bookIDs ?? [] : []
+        let settled = settledViewerDidNotLoadBookIDs(handoff: handoff)
         if settled.contains(book.id) { return }
         var entries = viewerDidNotLoad?.handoff == handoff ? viewerDidNotLoad?.books ?? [] : []
         // 片付けた本は載せ直さない（記録は、後の選択で読まれたら消す判断のために残している）。
         entries.removeAll { settled.contains($0.book.id) }
         if !entries.contains(where: { $0.book.id == book.id }) { entries.append((position, book)) }
-        entries.sort { $0.position < $1.position }
+        showViewerDidNotLoad(entries, viewerName: viewerName, handoff: handoff)
+    }
+
+    /// 「読み込んでいません」のお知らせを、載せる本（選んだ順に並べ直す）で出す（出し直す）。
+    private func showViewerDidNotLoad(_ entries: [(position: Int, book: BookRow)], viewerName: String, handoff: UUID) {
+        let entries = entries.sorted { $0.position < $1.position }
         let books = entries.map(\.book)
         let action = NoticeAction(title: String(localized: "従来の開き方で開く")) { [weak self] in
             guard let self else { return }
@@ -1720,11 +1732,16 @@ final class AppState {
                 }
             }
         }
-        viewerDidNotLoad = (action.id, handoff, entries)
+        viewerDidNotLoad = (action.id, handoff, viewerName, entries)
         let text = books.count == 1
             ? String(localized: "\(viewerName) が本を読み込んでいません")
             : String(localized: "\(viewerName) が \(books.count) 冊の本を読み込んでいません")
         watchNotice.present(Notice(kind: .warning, text: text, action: action))
+    }
+
+    /// その選択で利用者が片付けた本（ほかの選択の記録なら空）。
+    private func settledViewerDidNotLoadBookIDs(handoff: UUID) -> Set<Int> {
+        viewerDidNotLoadSettled?.handoff == handoff ? viewerDidNotLoadSettled?.bookIDs ?? [] : []
     }
 
     /// 「読み込んでいません」のお知らせの本を片付けた（ボタンで開いた・閉じた）。同じ選択の後の確認は、これらを載せ直さない。
@@ -1743,17 +1760,24 @@ final class AppState {
         watchNotice.dismiss()
     }
 
-    /// G60 v3: 後の確認でビューアがトークンを使ったと分かった。出ている「読み込んでいません」だけを消す
-    /// （同じ枠の別のお知らせは消さない）。**同じ受け渡しのお知らせは消さない**: 複数の本を選んで開いたとき、ほかの本が
-    /// 読まれたことは、読まれなかった本があることを打ち消さない（以前は、先に確かめた本のお知らせを、後の本の成功が消していた）。
-    /// 消すのは前の受け渡しのお知らせで、読まれた本がそのお知らせに載っているときだけ（開き直した本が今度は読まれた、など）。
-    /// 後の選択で別の本が読まれても、前の選択の読まれなかった本は読まれていないので消さない。
-    private func dismissViewerDidNotLoad(unlessFrom handoff: UUID, readBookID: Int) {
-        guard let shown = viewerDidNotLoad, shown.handoff != handoff,
-              shown.books.contains(where: { $0.book.id == readBookID }),
+    /// G60 v3: 確認（最初の確認・確かめ直し）でビューアが本のトークンを使ったと分かった。出ている「読み込んでいません」に
+    /// その本が載っていれば外す（Task 11・2026-12-03 作者の判断: 読み込まれたと確かめられた本はお知らせから消す）。
+    /// 残りがあれば冊数を直して出し直し（ボタンは残りの本だけを選んだ順に開く）、残らなければお知らせを消す。
+    /// どの受け渡しのお知らせでも同じ（開き直した本が今度は読まれた、など）。載っていない本が読まれても何もしない: 複数の本を
+    /// 選んで開いたとき、ほかの本が読まれたことは、読まれなかった本があることを打ち消さない。同じ枠の別のお知らせは消さない。
+    /// 片付けた本（ボタン・×）は残りに数えない（載せ直さない）。
+    private func viewerLoadedBookLater(_ bookID: Int) {
+        guard let shown = viewerDidNotLoad,
+              shown.books.contains(where: { $0.book.id == bookID }),
               watchNotice.notice?.action?.id == shown.noticeID else { return }
-        watchNotice.dismiss()
-        viewerDidNotLoad = nil
+        let settled = settledViewerDidNotLoadBookIDs(handoff: shown.handoff)
+        let remaining = shown.books.filter { $0.book.id != bookID && !settled.contains($0.book.id) }
+        if remaining.isEmpty {
+            watchNotice.dismiss()
+            viewerDidNotLoad = nil
+        } else {
+            showViewerDidNotLoad(remaining, viewerName: shown.viewerName, handoff: shown.handoff)
+        }
     }
 
     func selectAllInCurrentView() {

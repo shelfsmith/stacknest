@@ -2294,6 +2294,8 @@ final class RemoteLibraryState {
             },
             // 後の確認で使われたと分かったら、前の渡しで出した「読み込んでいません」を消す（この枠はそれ専用）。
             onUsed: { [weak self] in self?.viewerNotice.dismiss() },
+            // Task 11: 閉じた画面（解放された状態）のためには確かめ直さない。直接つなぐ形は閉じるときに取り消す（`cancelViewerUseChecks`）。
+            keepsChecking: { [weak self] in self != nil },
             onCheckStarted: { [weak self] task, cancelsOnClose in
                 self?.trackViewerUseCheck(task, cancelsOnClose: cancelsOnClose)
             })
