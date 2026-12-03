@@ -185,7 +185,7 @@ public struct BookImporter: Sendable {
                     // EPUB 1 冊につき Washi を 2 回開くことになる（spike 中央値 63 ms）。
                     // 1 回にまとめる最適化は契約を太らせるので見送る。
                     if let reader = EPUBAdapter.reader {
-                        coverDataOverride = try? await reader.coverImageData(url: url, maxPixelSize: 1200)
+                        coverDataOverride = await Self.epubCoverData(reader: reader, url: url)
                     }
                 } else if VideoFrameExtractor.isSupported(url: url) {
                     // G50: 動画は自動でフレームを 1 枚拾って表紙にする。ページの概念は無いので
@@ -235,7 +235,7 @@ public struct BookImporter: Sendable {
                 // G48: EPUB はメタデータを読み、空の欄だけ埋める（読めなくても取り込みは続ける）。
                 var epubInfo: EPUBBookInfo? = nil
                 if url.pathExtension.lowercased() == "epub", let reader = EPUBAdapter.reader {
-                    epubInfo = try? await reader.open(url: url)
+                    epubInfo = await Self.epubInfo(reader: reader, url: url)
                 }
                 let id = try insertBookRecord(for: url, bookType: bookType, epubInfo: epubInfo, preferEPUBTitle: preferEPUBTitle)
                 result.addedIDs.append(id)
@@ -377,5 +377,19 @@ public struct BookImporter: Sendable {
             try? database.updatePageDirection(bookID: id, direction: direction)
         }
         return id
+    }
+}
+
+extension BookImporter {
+    /// G68: EPUB の表紙を読む（失敗は nil）。取り込みは「走り出した 1 冊は最後までやる」（G36）ので、
+    /// 呼び出し元の取り消しを継がない detached で読む。Washi 1.25.0 以降の reader は取り消された
+    /// Task で失敗するため、継ぐと中断の直前に始まった 1 冊が表紙なしで登録される。
+    static func epubCoverData(reader: any EPUBReading, url: URL) async -> Data? {
+        await Task.detached { try? await reader.coverImageData(url: url, maxPixelSize: 1200) }.value
+    }
+
+    /// G68: EPUB のメタデータを読む（失敗は nil）。取り消しを継がない理由は `epubCoverData` と同じ。
+    static func epubInfo(reader: any EPUBReading, url: URL) async -> EPUBBookInfo? {
+        await Task.detached { try? await reader.open(url: url) }.value
     }
 }

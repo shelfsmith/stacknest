@@ -405,4 +405,42 @@ struct EPUBReaderGlobalTests {
             #expect(bookOn?.author == "EPUB Author")
         }
     }
+
+    // G68: Washi 1.25.0 以降の reader は取り消された Task で失敗する。取り込みは「走り出した 1 冊は
+    // 最後までやる」（G36）ので、1 冊の途中で中断が来ても表紙と EPUB のメタデータは取り切る。
+    @Suite("G68: 取り込みの途中の中断で EPUB の表紙とメタデータを落とさない")
+    struct ImportIgnoresCancellationMidBook {
+        /// 取り消された Task では Washi の境界と同じく CancellationError を投げる。
+        struct CancellationSensitiveReader: EPUBReading {
+            func open(url: URL) async throws -> EPUBBookInfo {
+                try Task.checkCancellation()
+                return EPUBBookInfo(title: "EPUB の題", author: "著者", language: "ja", readingDirection: .rtl)
+            }
+            func coverImageData(url: URL, maxPixelSize: Int) async throws -> Data? {
+                try Task.checkCancellation()
+                return Data([1, 2, 3])
+            }
+            func openImageBook(url: URL) async throws -> (any EPUBImageBookReading)? { nil }
+        }
+
+        @Test("取り消された Task の中でも表紙を取り切る")
+        func coverSurvivesCancellation() async {
+            let url = URL(fileURLWithPath: "/tmp/g68.epub")
+            let task = Task { () async -> Data? in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return await BookImporter.epubCoverData(reader: CancellationSensitiveReader(), url: url)
+            }
+            #expect(await task.value == Data([1, 2, 3]))
+        }
+
+        @Test("取り消された Task の中でもメタデータを取り切る")
+        func infoSurvivesCancellation() async {
+            let url = URL(fileURLWithPath: "/tmp/g68.epub")
+            let task = Task { () async -> EPUBBookInfo? in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return await BookImporter.epubInfo(reader: CancellationSensitiveReader(), url: url)
+            }
+            #expect(await task.value?.title == "EPUB の題")
+        }
+    }
 }
