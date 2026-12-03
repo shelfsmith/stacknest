@@ -2759,12 +2759,19 @@ struct ExternalViewerSyncWiringTests {
         let gate = CheckGate()
         let reached = ReadabilityCalls()
         let added = try addGatedAddedBook(state, env, id: 2, gate: gate, reached: reached, readable: false)
-        state.handoffBatchBudget = .seconds(1)
+        state.handoffBatchBudget = .milliseconds(200)
+        // 1 冊目を用意した後（鍵の値を読んだ後・鍵を出す前の 2 回目の口の確かめ）に施錠する: タイマーで渡すとき、渡す直前の
+        // 確かめ直しが断り、受け渡しが止まる。施錠はタイマーが動き出す前に済む（試験の側からの書き込みとタイマーを競わせない）。
+        final class Calls { var count = 0 }
+        let calls = Calls()
+        state.viewerHandoff.isLocalEndpointRunning = { [weak state] in
+            calls.count += 1
+            if calls.count == 2, let state { try? self.setLock(state, "hash-after-preparation") }
+            return true
+        }
 
         let run = Task { await state.openInExternalViewerSyncing([rows[0], added]) }
         try await waitUntil { !reached.paths.isEmpty }
-        // 1 冊目を用意した後に施錠された: タイマーで渡すとき、渡す直前の確かめ直しが断り、受け渡しが止まる。
-        try setLock(state, "hash-after-preparation")
         try await waitUntil { state.watchNotice.notice != nil }
         gate.open()
         await run.value
