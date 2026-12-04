@@ -15,8 +15,10 @@
 #   3. 照合: sha256・gh attestation verify（リポジトリ・release.yml・タグ）・check-release-app.sh（署名者・
 #      Hardened Runtime・Sparkle のキー・Universal など）・CFBundleShortVersionString がタグと一致・
 #      CFBundleVersion が今の最新の appcast の sparkle:version より大きい（整数）
-#   4. 安定版: 今の最新の appcast.xml を履歴として渡し、CHANGELOG.md の節から作った静的な HTML を
-#      同梱して generate_appcast で署名する。中身を確かめてから下書きに添付する
+#   4. 安定版: キーチェーンの公開鍵が Scripts/release/sparkle-public-key.txt と同じかを確かめ、今の最新の
+#      appcast.xml の署名を sign_update --verify で確かめてから履歴として渡し、CHANGELOG.md（日）と
+#      CHANGELOG.en.md（英）の節から作った静的な HTML を同梱して generate_appcast で署名する。
+#      中身と署名（sign_update --verify）を確かめてから下書きに添付する
 #   5. 下書きを公開する
 #   6. 公開の後に releases/latest/download/appcast.xml を取り直し、添付したものと同じかを確かめる
 #
@@ -214,22 +216,26 @@ LOCAL_APPCAST="$WORK/archives/appcast.xml"
 if (( PRERELEASE == 0 )); then
     SPARKLE_BIN="$("$FETCH_TOOLS")" || die "Sparkle のツールを用意できません"
 
-    gh api "repos/${REPO}/contents/CHANGELOG.md?ref=${TAG}" -H "Accept: application/vnd.github.raw" \
-        > "$WORK/CHANGELOG.md" || die "タグ $TAG の CHANGELOG.md を取れませんでした"
-    # Same extraction as release.yml's "Compose release notes".
-    awk -v v="$VERSION" '
-      $0 ~ "^## \\[" v "\\]" { sub(/^## /, "### "); print; inside = 1; next }
-      inside && /^## / { exit }
-      inside && /^\[[^]]+\]: / { next }
-      inside { print }
-    ' "$WORK/CHANGELOG.md" > "$WORK/section.md"
-    [[ -s "$WORK/section.md" ]] || die "CHANGELOG.md に $VERSION の節がありません"
+    # Release notes: this version's section of CHANGELOG.md (Japanese) and CHANGELOG.en.md (English), read at the tag.
+    for cl in CHANGELOG.md CHANGELOG.en.md; do
+        gh api "repos/${REPO}/contents/${cl}?ref=${TAG}" -H "Accept: application/vnd.github.raw" \
+            > "$WORK/$cl" || die "タグ $TAG の $cl を取れませんでした"
+        # Same extraction as release.yml's "Compose release notes".
+        awk -v v="$VERSION" '
+          $0 ~ "^## \\[" v "\\]" { sub(/^## /, "### "); print; inside = 1; next }
+          inside && /^## / { exit }
+          inside && /^\[[^]]+\]: / { next }
+          inside { print }
+        ' "$WORK/$cl" > "$WORK/section-$cl"
+        [[ -s "$WORK/section-$cl" ]] || die "$cl に $VERSION の節がありません（リリースのコミットには日英の両方の節が要ります）"
+    done
 
     # Static HTML fragment (no DOCTYPE/body, no script): escaped text, a small Markdown subset, https links only.
-    python3 -I - "$WORK/section.md" "$TAG" > "$WORK/archives/StackNest-${TAG}.html" <<'PY'
+    # Japanese first, then English.
+    python3 -I - "$TAG" "$WORK/section-CHANGELOG.md" "$WORK/section-CHANGELOG.en.md" \
+        > "$WORK/archives/StackNest-${TAG}.html" <<'PY'
 import html, re, sys
-lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
-tag = sys.argv[2]
+tag = sys.argv[1]
 
 def inline(s):
     out, pos = [], 0
@@ -270,7 +276,8 @@ def close_lists(to=0):
 def close_all():
     close_para(); close_quote(); close_lists()
 
-for raw in lines:
+def render(lines):
+  for raw in lines:
     line = raw.rstrip()
     if not line.strip():
         close_all(); continue
@@ -298,12 +305,18 @@ for raw in lines:
     if stack and raw.startswith(" "):
         out.append("<br>" + inline(line.strip())); continue
     close_lists(); close_quote(); para.append(line.strip())
-close_all()
+  close_all()
 
 repo = "https://github.com/shelfsmith/stacknest"
-out.append(f'<p>全文は <a href="{repo}/blob/main/CHANGELOG.md">CHANGELOG.md</a>'
-           f'（<a href="{repo}/blob/main/CHANGELOG.en.md">English: CHANGELOG.en.md</a>）と '
-           f'<a href="{repo}/releases/tag/{html.escape(tag)}">リリースのページ</a>にあります。</p>')
+page = f"{repo}/releases/tag/{html.escape(tag)}"
+ja_path, en_path = sys.argv[2], sys.argv[3]
+render(open(ja_path, encoding="utf-8").read().splitlines())
+out.append(f'<p>全文は <a href="{repo}/blob/main/CHANGELOG.md">CHANGELOG.md</a> と '
+           f'<a href="{page}">リリースのページ</a>にあります。</p>')
+out.append("<hr>")
+render(open(en_path, encoding="utf-8").read().splitlines())
+out.append(f'<p>See <a href="{repo}/blob/main/CHANGELOG.en.md">CHANGELOG.en.md</a> and '
+           f'<a href="{page}">the release page</a> for the full history.</p>')
 print("\n".join(out))
 PY
     [[ -s "$WORK/archives/StackNest-${TAG}.html" ]] || die "リリースノートの HTML を作れませんでした"
@@ -311,8 +324,26 @@ PY
     cp "$WORK/dl/$ZIP" "$WORK/archives/$ZIP"
     (( HAVE_PREV == 0 )) || cp "$PREV" "$LOCAL_APPCAST"
 
-    echo "publish-release: これから generate_appcast がキーチェーンの鍵（アカウント ${KEY_ACCOUNT}）で署名します。" >&2
-    echo "publish-release: キーチェーンの許可のダイアログが出たら「許可」（Allow）を選んでください。「常に許可」（Always Allow）は選ばないでください。" >&2
+    echo "publish-release: これからキーチェーンの鍵（アカウント ${KEY_ACCOUNT}）を使います（公開鍵の照合・前の appcast の署名の確かめ・generate_appcast の署名・作った appcast の確かめ）。" >&2
+    echo "publish-release: キーチェーンの許可のダイアログが出たら、そのたびに「許可」（Allow）を選んでください。「常に許可」（Always Allow）は選ばないでください。" >&2
+
+    # generate_appcast only warns when the keychain key differs from the app's SUPublicEDKey; a feed signed with
+    # another key would be rejected by every installed copy (SURequireSignedFeed). check-release-app.sh has already
+    # proved the app carries sparkle-public-key.txt, so compare the keychain's public key with that file.
+    want_pub="$(tr -d '[:space:]' < "$SCRIPT_DIR/sparkle-public-key.txt")"
+    have_pub="$("$SPARKLE_BIN/generate_keys" --account "$KEY_ACCOUNT" -p)" \
+        || die "キーチェーンにアカウント ${KEY_ACCOUNT} の Sparkle の鍵が見つかりません"
+    have_pub="$(tr -d '[:space:]' <<<"$have_pub")"
+    [[ -n "$want_pub" && "$have_pub" == "$want_pub" ]] \
+        || die "キーチェーンの鍵（アカウント ${KEY_ACCOUNT}）の公開鍵が Scripts/release/sparkle-public-key.txt と違います（キーチェーン: ${have_pub:-なし}）。この鍵で署名すると、入っている版はすべて appcast を拒みます"
+    log "キーチェーンの公開鍵が sparkle-public-key.txt と一致"
+
+    if (( HAVE_PREV == 1 )); then
+        "$SPARKLE_BIN/sign_update" --account "$KEY_ACCOUNT" --verify "$PREV" \
+            || die "公開中の appcast の署名がこの鍵で確かめられません。履歴として使わずに止めます"
+        log "公開中の appcast の署名を確かめました"
+    fi
+
     "$SPARKLE_BIN/generate_appcast" \
         --account "$KEY_ACCOUNT" \
         --download-url-prefix "https://github.com/${REPO}/releases/download/${TAG}/" \
@@ -335,6 +366,8 @@ PY
     [[ "$AC_top_ed" == yes ]] || die "作った appcast の zip に EdDSA の署名がありません"
     [[ "$AC_signed" == yes ]] || die "作った appcast に署名（sparkle-signatures）がありません"
     [[ "$AC_script" == no ]] || die "作った appcast に script か https 以外のリンクがあります"
+    "$SPARKLE_BIN/sign_update" --account "$KEY_ACCOUNT" --verify "$LOCAL_APPCAST" \
+        || die "作った appcast の署名がキーチェーンの鍵で確かめられません（まだ何も添付していません）"
     log "appcast を確かめました（$AC_items 件・先頭 $VERSION ($build)・長さ ${zip_len}）"
 
     (cd "$WORK/archives" && "$GUARD" release upload "$TAG" appcast.xml --repo "$REPO" --clobber) \

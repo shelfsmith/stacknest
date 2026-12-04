@@ -57,6 +57,21 @@ CHANGELOG = """# Changelog
 - 前の版の項目。
 """
 
+CHANGELOG_EN = """# Changelog
+
+## [0.18.0] - 2026-12-10 — Update checks (Phase G69)
+
+### Added
+
+- **Update checks** from inside the app (`Settings ▸ General`). <i>escaped</i>
+
+## [0.17.1] - 2026-10-19 — Previous
+
+- Previous English item.
+"""
+
+PUBKEY = "TESTPUBLICKEY0000000000000000000000000000000="
+
 # ---------------------------------------------------------------------------------------------
 # Fakes. Each is a small Python program; all of them log to $FAKE_STATE/calls.jsonl.
 
@@ -100,6 +115,9 @@ if argv[0] == "api":
     if ep == f"repos/{SC['repo']}/contents/CHANGELOG.md?ref={tag}":
         assert flag(argv, "-H") == "Accept: application/vnd.github.raw", argv
         sys.stdout.write(SC["changelog"]); sys.exit(0)
+    if ep == f"repos/{SC['repo']}/contents/CHANGELOG.en.md?ref={tag}":
+        assert flag(argv, "-H") == "Accept: application/vnd.github.raw", argv
+        sys.stdout.write(SC["changelog_en"]); sys.exit(0)
     sys.stderr.write(f"fake gh: unhandled api call {argv}\n"); sys.exit(99)
 if argv[:2] == ["release", "download"]:
     assert argv[2] == tag and flag(argv, "--repo") == SC["repo"], argv
@@ -211,6 +229,22 @@ open(inp, "w").write(xml)
 sys.stderr.write("FAKE-GENERATE-APPCAST-RAN\n")
 '''
 
+FAKE_GENERATE_KEYS = FAKE_COMMON + r'''
+log("generate_keys")
+sys.stderr.write("FAKE-GENERATE-KEYS-RAN\n")
+print(SC["keychain_pubkey"])
+'''
+
+FAKE_SIGN_UPDATE = FAKE_COMMON + r'''
+argv = sys.argv[1:]
+log("sign_update")
+assert "--verify" in argv and flag(argv, "--account") == "stacknest", argv
+path = argv[-1]
+which = "prev" if os.path.basename(path) == "prev-appcast.xml" else "new"
+if SC.get("verify_fail") == which:
+    sys.stderr.write("Error: failed to pass signing verification.\n"); sys.exit(1)
+'''
+
 FAKE_GUARD = r'''#!/bin/bash
 # Fake Scripts/gh-guarded.sh: refuse like the real one when the account differs, then call gh marked as guarded.
 set -euo pipefail
@@ -264,6 +298,9 @@ class PublishReleaseTests(unittest.TestCase):
         py(self.bin / "security", FAKE_SECURITY)
         py(self.bin / "sleep", FAKE_SLEEP)
         py(sparkle / "generate_appcast", FAKE_GENERATE_APPCAST)
+        py(sparkle / "generate_keys", FAKE_GENERATE_KEYS)
+        py(sparkle / "sign_update", FAKE_SIGN_UPDATE)
+        (rel / "sparkle-public-key.txt").write_text(PUBKEY + "\n")
         py(rel / "check-release-app.sh", FAKE_CHECK_APP)
         py(rel / "fetch-sparkle-tools.sh", FAKE_FETCH_TOOLS)
         guard = self.root / "Scripts" / "gh-guarded.sh"
@@ -278,7 +315,7 @@ class PublishReleaseTests(unittest.TestCase):
         sc = {
             "tag": tag, "repo": REPO, "feed": FEED, "login": "shelfsmith", "releases": [True],
             "attest_rc": 0, "check_rc": 0, "keychain_rc": 0, "latest_assets": ["StackNest-v0.17.1.zip"],
-            "changelog": CHANGELOG,
+            "changelog": CHANGELOG, "changelog_en": CHANGELOG_EN, "keychain_pubkey": PUBKEY,
         }
         sc.update(over)
         (self.state / "scenario.json").write_text(json.dumps(sc))
@@ -521,6 +558,7 @@ class PublishReleaseTests(unittest.TestCase):
         err = r.stderr
         self.assertIn("Always Allow", err)
         self.assertIn("「許可」", err)
+        self.assertLess(err.index("「許可」"), err.index("FAKE-GENERATE-KEYS-RAN"))
         self.assertLess(err.index("「許可」"), err.index("FAKE-GENERATE-APPCAST-RAN"))
 
     def test_releaseNotesAreStaticHtmlFromChangelog(self):
@@ -548,6 +586,65 @@ class PublishReleaseTests(unittest.TestCase):
         self.assertNotIn("<body", notes.lower())
         self.assertNotIn("<!doctype", notes.lower())
 
+    def test_refusesWhenKeychainKeyDiffers(self):
+        self.scenario(keychain_pubkey="ANOTHERKEY000000000000000000000000000000000=")
+        r = self.run_script()
+        self.assertRefusedWithoutWrites(r)
+        self.assertIn("sparkle-public-key.txt", r.stderr)
+        self.assertEqual(self.calls("generate_appcast"), [])
+        (gk,) = self.calls("generate_keys")
+        self.assertEqual(gk["argv"], ["--account", "stacknest", "-p"])
+
+    def test_refusesWhenPreviousFeedSignatureInvalid(self):
+        self.scenario(verify_fail="prev")
+        self.assertRefusedWithoutWrites(self.run_script())
+        self.assertEqual(self.calls("generate_appcast"), [])
+
+    def test_refusesWhenNewAppcastSignatureInvalid(self):
+        self.scenario(verify_fail="new")
+        self.assertRefusedWithoutWrites(self.run_script())
+        self.assertEqual(len(self.calls("generate_appcast")), 1)
+
+    def test_verifiesKeyAndBothFeeds(self):
+        self.scenario()
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        names = [c["cmd"] for c in self.calls() if c["cmd"] in ("generate_keys", "sign_update", "generate_appcast")]
+        self.assertEqual(names, ["generate_keys", "sign_update", "generate_appcast", "sign_update"])
+        prev_v, new_v = self.calls("sign_update")
+        self.assertEqual(Path(prev_v["argv"][-1]).name, "prev-appcast.xml")
+        self.assertEqual(Path(new_v["argv"][-1]).parent.name, "archives")
+        self.assertEqual(Path(new_v["argv"][-1]).name, "appcast.xml")
+        for c in (prev_v, new_v):
+            self.assertEqual(c["argv"][:3], ["--account", "stacknest", "--verify"])
+            self.assertNotIn("--ed-key-file", c["argv"])
+
+    def test_firstReleaseVerifiesOnlyNewAppcast(self):
+        self.scenario(prev=None)
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        (v,) = self.calls("sign_update")
+        self.assertEqual(Path(v["argv"][-1]).name, "appcast.xml")
+
+    def test_releaseNotesHaveJapaneseThenEnglish(self):
+        self.scenario()
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        uploaded = (self.state / "uploaded" / "appcast.xml").read_text()
+        notes = uploaded.split("<![CDATA[", 1)[1].split("]]>", 1)[0]
+        self.assertIn("<strong>Update checks</strong>", notes)
+        self.assertIn("<code>Settings ▸ General</code>", notes)
+        self.assertIn("&lt;i&gt;escaped&lt;/i&gt;", notes)
+        self.assertNotIn("Previous English item", notes)
+        self.assertLess(notes.index("アップデートの確認"), notes.index("Update checks"))
+        self.assertIn("releases/tag/v0.18.0", notes)
+
+    def test_refusesWhenEnglishChangelogSectionMissing(self):
+        self.scenario(changelog_en="# Changelog\n\n## [0.17.1] - x\n\n- a\n")
+        r = self.run_script()
+        self.assertRefusedWithoutWrites(r)
+        self.assertIn("CHANGELOG.en.md", r.stderr)
+
     def test_refusesWhenChangelogSectionMissing(self):
         self.scenario(changelog="# Changelog\n\n## [0.17.1] - x\n\n- a\n")
         self.assertRefusedWithoutWrites(self.run_script())
@@ -567,6 +664,8 @@ class PublishReleaseTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.calls("generate_appcast"), [])
         self.assertEqual(self.calls("fetch-sparkle-tools"), [])
+        self.assertEqual(self.calls("generate_keys"), [])
+        self.assertEqual(self.calls("sign_update"), [])
         self.assertEqual(self.gh_calls("release", "upload"), [])
         (ed,) = self.gh_calls("release", "edit")
         a = ed["argv"]
