@@ -1,0 +1,336 @@
+"""Scripts/release/sign-app.sh と check-release-app.sh の試験（一時ディレクトリに作る偽の app で動かす）。
+
+本物の「StackNest Self-Signed」は使わない: sign-app.sh には ad-hoc の identity（"-"）を渡し、
+check-release-app.sh には試験専用の --allow-adhoc を付ける（付けなければ ad-hoc は落ちることも確かめる）。
+
+偽の app は Universal の最小の実行ファイルと、本物の Sparkle.framework と同じ並びの偽の framework
+（Versions/B/{Sparkle, Autoupdate, Updater.app, XPCServices, Resources} と最上位の symlink）を持つ。
+
+  python3 -m unittest Scripts/tests/test_release_scripts.py
+"""
+
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+RELEASE = Path(__file__).resolve().parents[1] / "release"
+SIGN = RELEASE / "sign-app.sh"
+CHECK = RELEASE / "check-release-app.sh"
+KEY_FILE = RELEASE / "sparkle-public-key.txt"
+
+FEED = "https://github.com/shelfsmith/stacknest/releases/latest/download/appcast.xml"
+ARCHS = ["-arch", "x86_64", "-arch", "arm64"]
+
+
+def release_key():
+    return KEY_FILE.read_text().strip() if KEY_FILE.exists() else "missing-key-file"
+
+
+def sparkle_keys(feed=FEED, key=None):
+    return {
+        "SUFeedURL": feed,
+        "SUPublicEDKey": key if key is not None else release_key(),
+        "SUVerifyUpdateBeforeExtraction": True,
+        "SURequireSignedFeed": True,
+        "SUSignedFeedFailureExpirationInterval": 0,
+        "SUEnableAutomaticChecks": True,
+        "SUAllowsAutomaticUpdates": False,
+        "SUEnableSystemProfiling": False,
+        "SUEnableJavaScript": False,
+    }
+
+
+def write_plist(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as f:
+        plistlib.dump(data, f)
+
+
+_CACHE = {}
+
+
+def compile_exe(src, out, archs=ARCHS, dylib=False, install_name=None, link=None):
+    """最小の実行ファイル（dylib）を作る。同じ組み合わせは 1 回だけ clang を呼び、以後は写しを置く。"""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    key = (tuple(archs), dylib, install_name, str(src), str(link))
+    if key not in _CACHE:
+        cached = Path(tempfile.mkdtemp(prefix="release-test-bin-")) / "bin"
+        cmd = ["clang", *archs, "-mmacosx-version-min=13.0", "-o", str(cached), str(src)]
+        if dylib:
+            cmd[1:1] = ["-dynamiclib", "-install_name", install_name]
+        if link:
+            cmd += [str(link), "-Wl,-rpath,@executable_path/../Frameworks"]
+        subprocess.run(cmd, check=True, capture_output=True)
+        _CACHE[key] = cached
+    shutil.copyfile(_CACHE[key], out)
+    os.chmod(out, 0o755)
+
+
+def make_fake_app(root, info_extra=None, helper_archs=ARCHS):
+    """偽の StackNest.app を root の下に作り、そのパスを返す。"""
+    src = root / "main.c"
+    src.write_text("int main(void) { return 0; }\n")
+    lib_src = root / "lib.c"
+    lib_src.write_text("int sparkle_fake(void) { return 0; }\n")
+    main_src = root / "app_main.c"
+    main_src.write_text("int sparkle_fake(void);\nint main(void) { return sparkle_fake(); }\n")
+    app = root / "StackNest.app"
+    contents = app / "Contents"
+    info = {
+        "CFBundleExecutable": "StackNest",
+        "CFBundleIdentifier": "test.stacknest.fake",
+        "CFBundleName": "StackNest",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": "0.0.1",
+        "CFBundleVersion": "1",
+        **sparkle_keys(),
+    }
+    info.update(info_extra or {})
+    write_plist(contents / "Info.plist", info)
+    fw = contents / "Frameworks" / "Sparkle.framework"
+    b = fw / "Versions" / "B"
+    compile_exe(lib_src, b / "Sparkle", dylib=True,
+                install_name="@rpath/Sparkle.framework/Versions/B/Sparkle")
+    compile_exe(main_src, contents / "MacOS" / "StackNest", link=b / "Sparkle")
+    compile_exe(src, contents / "Helpers" / "stacknest-cli", archs=helper_archs)
+    # Xcode copies a loose Swift back-deployment dylib next to the framework (libswiftCompatibilitySpan).
+    compile_exe(lib_src, contents / "Frameworks" / "libswiftCompatibilityFake.dylib", dylib=True,
+                install_name="@rpath/libswiftCompatibilityFake.dylib")
+
+    write_plist(b / "Resources" / "Info.plist", {
+        "CFBundleExecutable": "Sparkle", "CFBundleIdentifier": "test.sparkle.fake",
+        "CFBundlePackageType": "FMWK", "CFBundleShortVersionString": "2.10.1", "CFBundleVersion": "1",
+    })
+    compile_exe(src, b / "Autoupdate")
+    for bundle, ident, ext in (("Updater.app", "test.sparkle.updater", "APPL"),
+                               ("XPCServices/Downloader.xpc", "test.sparkle.downloader", "XPC!"),
+                               ("XPCServices/Installer.xpc", "test.sparkle.installer", "XPC!")):
+        name = Path(bundle).stem
+        write_plist(b / bundle / "Contents" / "Info.plist", {
+            "CFBundleExecutable": name, "CFBundleIdentifier": ident, "CFBundlePackageType": ext,
+            "CFBundleShortVersionString": "2.10.1", "CFBundleVersion": "1",
+        })
+        compile_exe(src, b / bundle / "Contents" / "MacOS" / name)
+    (fw / "Versions" / "Current").symlink_to("B")
+    for top in ("Sparkle", "Resources", "Autoupdate", "Updater.app", "XPCServices"):
+        (fw / top).symlink_to(f"Versions/Current/{top}")
+    return app
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="release-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def run_script(self, script, *args):
+        r = subprocess.run(["bash", str(script), *map(str, args)], capture_output=True,
+                           encoding="utf-8", errors="replace")
+        return r.returncode, r.stdout + r.stderr
+
+    def sign(self, app):
+        code, out = self.run_script(SIGN, app, "-")
+        self.assertEqual(code, 0, out)
+        return out
+
+    def check(self, app, *flags):
+        return self.run_script(CHECK, app, "--allow-adhoc", *flags)
+
+    def edit_info(self, app, **changes):
+        path = app / "Contents" / "Info.plist"
+        with open(path, "rb") as f:
+            info = plistlib.load(f)
+        for k, v in changes.items():
+            if v is None:
+                info.pop(k, None)
+            else:
+                info[k] = v
+        write_plist(path, info)
+
+
+class SignAndCheck(Base):
+    def test_scripts_are_executable(self):
+        for script in (SIGN, CHECK):
+            self.assertTrue(os.access(script, os.X_OK), script)
+
+    def test_key_file_holds_the_release_public_key(self):
+        self.assertEqual(release_key(), "BMbGcbw3DbZUMMc7BntclHoXeEsf9JU3avUeIeTwbAQ=")
+
+    def test_signed_app_passes(self):
+        app = make_fake_app(self.tmp)
+        self.sign(app)
+        code, out = self.check(app)
+        self.assertEqual(code, 0, out)
+
+    def test_sign_removes_xpc_services_and_their_top_link(self):
+        app = make_fake_app(self.tmp)
+        self.sign(app)
+        fw = app / "Contents" / "Frameworks" / "Sparkle.framework"
+        self.assertFalse((fw / "Versions" / "B" / "XPCServices").exists())
+        self.assertFalse(os.path.lexists(fw / "XPCServices"))
+        self.assertTrue((fw / "Versions" / "B" / "Autoupdate").exists())
+        self.assertTrue((fw / "Versions" / "B" / "Updater.app").exists())
+
+    def test_signed_app_launches_with_its_framework(self):
+        # Hardened runtime + library validation must still let dyld load the re-signed Sparkle.
+        app = make_fake_app(self.tmp)
+        self.sign(app)
+        r = subprocess.run([str(app / "Contents" / "MacOS" / "StackNest")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_sign_is_repeatable(self):
+        app = make_fake_app(self.tmp)
+        self.sign(app)
+        self.sign(app)
+        code, out = self.check(app)
+        self.assertEqual(code, 0, out)
+
+    def test_parts_are_signed_with_hardened_runtime(self):
+        app = make_fake_app(self.tmp)
+        self.sign(app)
+        fw = app / "Contents" / "Frameworks" / "Sparkle.framework"
+        for part in (app, app / "Contents" / "Helpers" / "stacknest-cli", fw,
+                     app / "Contents" / "Frameworks" / "libswiftCompatibilityFake.dylib",
+                     fw / "Versions" / "B" / "Autoupdate", fw / "Versions" / "B" / "Updater.app"):
+            r = subprocess.run(["codesign", "-dvvv", str(part)], capture_output=True, text=True)
+            self.assertIn("runtime", r.stderr, f"{part}: {r.stderr}")
+
+    def test_sign_drops_get_task_allow_from_a_debug_signature(self):
+        app = make_fake_app(self.tmp)
+        self.sign(app)
+        ent = self.tmp / "debug.entitlements"
+        write_plist(ent, {"com.apple.security.get-task-allow": True})
+        subprocess.run(["codesign", "--force", "--sign", "-", "--entitlements", str(ent), str(app)],
+                       check=True, capture_output=True)
+        self.sign(app)
+        r = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", str(app)],
+                           capture_output=True, text=True)
+        self.assertNotIn("get-task-allow", r.stdout + r.stderr)
+        code, out = self.check(app)
+        self.assertEqual(code, 0, out)
+
+    def test_sign_fails_for_a_missing_app(self):
+        code, _ = self.run_script(SIGN, self.tmp / "Nope.app", "-")
+        self.assertNotEqual(code, 0)
+
+    def test_sign_fails_without_the_helper(self):
+        app = make_fake_app(self.tmp)
+        os.remove(app / "Contents" / "Helpers" / "stacknest-cli")
+        code, out = self.run_script(SIGN, app, "-")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("stacknest-cli", out)
+
+    def test_sign_fails_without_sparkle_parts(self):
+        app = make_fake_app(self.tmp)
+        os.remove(app / "Contents" / "Frameworks" / "Sparkle.framework" / "Versions" / "B" / "Autoupdate")
+        os.remove(app / "Contents" / "Frameworks" / "Sparkle.framework" / "Autoupdate")
+        code, out = self.run_script(SIGN, app, "-")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("Autoupdate", out)
+
+
+class CheckRejects(Base):
+    def setUp(self):
+        super().setUp()
+        self.app = make_fake_app(self.tmp)
+        self.sign(self.app)
+
+    def assert_rejected(self, needle, *flags):
+        code, out = self.check(self.app, *flags)
+        self.assertEqual(code, 1, out)
+        self.assertIn(needle, out)
+
+    def test_adhoc_fails_without_the_test_flag(self):
+        code, out = self.run_script(CHECK, self.app)
+        self.assertEqual(code, 1, out)
+        self.assertIn("StackNest Self-Signed", out)
+
+    def test_get_task_allow(self):
+        ent = self.tmp / "debug.entitlements"
+        write_plist(ent, {"com.apple.security.get-task-allow": True})
+        subprocess.run(["codesign", "--force", "--options", "runtime", "--sign", "-",
+                        "--entitlements", str(ent), str(self.app)], check=True, capture_output=True)
+        self.assert_rejected("get-task-allow")
+
+    def test_xpc_services_put_back(self):
+        b = self.app / "Contents" / "Frameworks" / "Sparkle.framework" / "Versions" / "B"
+        write_plist(b / "XPCServices" / "Downloader.xpc" / "Contents" / "Info.plist", {"CFBundleExecutable": "x"})
+        self.assert_rejected("XPCServices")
+
+    def test_helper_without_hardened_runtime(self):
+        helper = self.app / "Contents" / "Helpers" / "stacknest-cli"
+        subprocess.run(["codesign", "--force", "--sign", "-", str(helper)], check=True, capture_output=True)
+        self.assert_rejected("runtime")
+
+    def test_feed_url_changed(self):
+        self.edit_info(self.app, SUFeedURL="http://127.0.0.1:8000/appcast.xml")
+        self.sign(self.app)
+        self.assert_rejected("SUFeedURL")
+        code, out = self.check(self.app, "--allow-test-feed")
+        self.assertEqual(code, 0, out)
+
+    def test_public_key_changed(self):
+        self.edit_info(self.app, SUPublicEDKey="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+        self.sign(self.app)
+        self.assert_rejected("SUPublicEDKey")
+        code, out = self.check(self.app, "--allow-test-feed")
+        self.assertEqual(code, 0, out)
+
+    def test_automatic_updates_turned_on(self):
+        self.edit_info(self.app, SUAllowsAutomaticUpdates=True)
+        self.sign(self.app)
+        self.assert_rejected("SUAllowsAutomaticUpdates", "--allow-test-feed")
+
+    def test_signed_feed_not_required(self):
+        self.edit_info(self.app, SURequireSignedFeed=None)
+        self.sign(self.app)
+        self.assert_rejected("SURequireSignedFeed", "--allow-test-feed")
+
+    def test_xpc_service_keys_present(self):
+        self.edit_info(self.app, SUEnableDownloaderService=True)
+        self.sign(self.app)
+        self.assert_rejected("SUEnableDownloaderService", "--allow-test-feed")
+
+    def test_feed_bundle_identifier_present(self):
+        self.edit_info(self.app, SURequireFeedBundleIdentifier=True)
+        self.sign(self.app)
+        self.assert_rejected("SURequireFeedBundleIdentifier", "--allow-test-feed")
+
+    def test_helper_not_universal(self):
+        (self.tmp / "thin").mkdir()
+        app = make_fake_app(self.tmp / "thin", helper_archs=["-arch", "x86_64"])
+        self.sign(app)
+        code, out = self.check(app)
+        self.assertEqual(code, 1, out)
+        self.assertIn("stacknest-cli", out)
+        self.assertIn("arm64", out)
+
+    def test_modified_after_signing(self):
+        with open(self.app / "Contents" / "MacOS" / "StackNest", "ab") as f:
+            f.write(b"\0")
+        self.assert_rejected("verify")
+
+    def test_unsigned_extra_code_in_frameworks(self):
+        extra = self.app / "Contents" / "Frameworks" / "libextra.dylib"
+        shutil.copyfile(self.app / "Contents" / "Frameworks" / "Sparkle.framework" / "Versions" / "B" / "Sparkle", extra)
+        subprocess.run(["codesign", "--remove-signature", str(extra)], check=True, capture_output=True)
+        self.assert_rejected("libextra.dylib")
+
+    def test_unknown_option(self):
+        code, _ = self.run_script(CHECK, self.app, "--bogus")
+        self.assertNotEqual(code, 0)
+
+
+def tearDownModule():
+    for cached in _CACHE.values():
+        shutil.rmtree(cached.parent, True)
+
+
+if __name__ == "__main__":
+    unittest.main()

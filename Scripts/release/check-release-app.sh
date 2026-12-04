@@ -1,0 +1,172 @@
+#!/bin/bash
+#
+# check-release-app.sh
+#
+# 配布する StackNest.app が出してよい形かを確かめる（CI の release.yml と dist への配置で共用）。
+# sign-app.sh で署名した後に実行する。
+#
+#   Scripts/release/check-release-app.sh <StackNest.app> [--allow-test-feed]
+#
+# 確かめること（違うものはすべて理由を出し、1 つでもあれば 1 で終わる）:
+#   1. codesign --verify --deep --strict が通る
+#   2. app・Sparkle の Autoupdate・Updater.app・Sparkle.framework・helper と、Contents の下の
+#      すべての Mach-O が Authority=StackNest Self-Signed で署名されている
+#   3. それらの flags に runtime（Hardened Runtime）がある
+#   4. それらの entitlements に com.apple.security.get-task-allow が無い
+#   5. Sparkle の XPCServices が無い
+#   6. Info.plist の Sparkle のキーが決めた値（spec §4.2）。SUPublicEDKey は
+#      Scripts/release/sparkle-public-key.txt と一致。--allow-test-feed のときだけ
+#      SUFeedURL と SUPublicEDKey に別の値を許す（ほかのキーは同じく確かめる）
+#   7. 主バイナリと helper が x86_64 と arm64 の両方を持つ
+#
+# --allow-adhoc は Scripts/tests/test_release_scripts.py 専用（本物の証明書の無い試験で
+# ad-hoc 署名を Authority の代わりに認める）。リリースや dist の確認では付けない。
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+KEY_FILE="$SCRIPT_DIR/sparkle-public-key.txt"
+AUTHORITY="StackNest Self-Signed"
+FEED_URL="https://github.com/shelfsmith/stacknest/releases/latest/download/appcast.xml"
+
+usage() { echo "usage: check-release-app.sh <StackNest.app> [--allow-test-feed]" >&2; exit 2; }
+
+APP=""
+ALLOW_TEST_FEED=0
+ALLOW_ADHOC=0
+for arg in "$@"; do
+    case "$arg" in
+        --allow-test-feed) ALLOW_TEST_FEED=1 ;;
+        --allow-adhoc) ALLOW_ADHOC=1 ;;
+        -*) usage ;;
+        *) [[ -z "$APP" ]] || usage; APP="${arg%/}" ;;
+    esac
+done
+[[ -n "$APP" ]] || usage
+[[ -d "$APP" ]] || { echo "check-release-app: NG: app not found: $APP" >&2; exit 1; }
+
+CONTENTS="$APP/Contents"
+INFO="$CONTENTS/Info.plist"
+SPARKLE="$CONTENTS/Frameworks/Sparkle.framework"
+SPARKLE_B="$SPARKLE/Versions/B"
+HELPER="$CONTENTS/Helpers/stacknest-cli"
+
+FAILURES=0
+fail() { echo "check-release-app: NG: $*" >&2; FAILURES=$((FAILURES + 1)); }
+
+# 1. Seal of the whole bundle.
+if ! out="$(codesign --verify --deep --strict "$APP" 2>&1)"; then
+    fail "codesign --verify --deep --strict failed: $out"
+fi
+
+# 2-4. Signature of each part.
+check_code() {
+    local part="$1" info ents
+    if ! info="$(codesign -dvvv "$part" 2>&1)"; then
+        fail "not signed: $part ($info)"
+        return
+    fi
+    if ! grep -Fxq "Authority=$AUTHORITY" <<<"$info"; then
+        if [[ $ALLOW_ADHOC -eq 1 ]] && grep -Fxq "Signature=adhoc" <<<"$info"; then
+            :
+        else
+            fail "not signed by Authority=$AUTHORITY: $part"
+        fi
+    fi
+    if ! grep -E '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)' <<<"$info" >/dev/null; then
+        fail "hardened runtime flag (runtime) missing: $part"
+    fi
+    ents="$(codesign -d --entitlements - --xml "$part" 2>/dev/null || true)"
+    if grep -Fq "com.apple.security.get-task-allow" <<<"$ents"; then
+        fail "com.apple.security.get-task-allow is present: $part"
+    fi
+}
+
+PARTS=("$APP" "$HELPER" "$SPARKLE" "$SPARKLE_B/Autoupdate" "$SPARKLE_B/Updater.app")
+for part in "${PARTS[@]}"; do
+    if [[ -e "$part" ]]; then
+        check_code "$part"
+    else
+        fail "missing: $part"
+    fi
+done
+# Every other Mach-O under Contents, so nothing unlisted keeps another signer. The main executables
+# of the parts above were checked with their bundle. All files are looked at, not only executable
+# ones (a dylib copied without its mode bits is still code); `file` adds one extra line per slice
+# of a universal binary, which is skipped.
+EXE="$(plutil -extract CFBundleExecutable raw -o - "$INFO" 2>/dev/null || echo StackNest)"
+CHECKED="|$CONTENTS/MacOS/$EXE|$HELPER|$SPARKLE_B/Sparkle|$SPARKLE_B/Autoupdate|"
+for f in "$SPARKLE_B"/Updater.app/Contents/MacOS/*; do CHECKED="$CHECKED$f|"; done
+while IFS= read -r line; do
+    path="${line%%|*}"
+    case "$path" in *" (for architecture "*) continue ;; esac
+    case "$CHECKED" in *"|$path|"*) continue ;; esac
+    case "${line#*|}" in
+        *Mach-O*) check_code "$path" ;;
+    esac
+done < <(find "$CONTENTS" -type f -print0 | xargs -0 file -N -F '|' --)
+
+# 5. Sparkle's XPC services must not ship.
+if [[ -e "$SPARKLE_B/XPCServices" || -L "$SPARKLE_B/XPCServices" || -L "$SPARKLE/XPCServices" ]]; then
+    fail "Sparkle XPCServices must be removed: $SPARKLE_B/XPCServices"
+fi
+
+# 6. Sparkle keys in Info.plist.
+plist_value() {
+    # Prints the value element of a top-level key (e.g. <true/>, <string>…</string>); empty if absent.
+    plutil -extract "$1" xml1 -o - "$INFO" 2>/dev/null | sed -n '4p'
+}
+expect_key() {
+    local key="$1" want="$2" got
+    got="$(plist_value "$key")"
+    [[ "$got" == "$want" ]] || fail "Info.plist $key is '${got:-absent}', expected '$want'"
+}
+expect_absent() {
+    [[ -z "$(plist_value "$1")" ]] || fail "Info.plist must not have $1"
+}
+if [[ ! -f "$INFO" ]]; then
+    fail "Info.plist not found: $INFO"
+else
+    if [[ $ALLOW_TEST_FEED -eq 1 ]]; then
+        [[ "$(plist_value SUFeedURL)" == "<string>"?*"</string>" ]] || fail "Info.plist SUFeedURL is missing or not a string"
+        [[ "$(plist_value SUPublicEDKey)" == "<string>"?*"</string>" ]] || fail "Info.plist SUPublicEDKey is missing or not a string"
+    else
+        expect_key SUFeedURL "<string>$FEED_URL</string>"
+        if [[ -s "$KEY_FILE" ]]; then
+            expect_key SUPublicEDKey "<string>$(tr -d '[:space:]' <"$KEY_FILE")</string>"
+        else
+            fail "public key file missing or empty: $KEY_FILE"
+        fi
+    fi
+    expect_key SUVerifyUpdateBeforeExtraction "<true/>"
+    expect_key SURequireSignedFeed "<true/>"
+    expect_key SUSignedFeedFailureExpirationInterval "<integer>0</integer>"
+    expect_key SUEnableAutomaticChecks "<true/>"
+    expect_key SUAllowsAutomaticUpdates "<false/>"
+    expect_key SUEnableSystemProfiling "<false/>"
+    expect_key SUEnableJavaScript "<false/>"
+    expect_absent SUEnableInstallerLauncherService
+    expect_absent SUEnableDownloaderService
+    expect_absent SURequireFeedBundleIdentifier
+fi
+
+# 7. Universal binaries.
+check_archs() {
+    local bin="$1" archs
+    if [[ ! -f "$bin" ]]; then
+        fail "missing: $bin"
+        return
+    fi
+    archs="$(lipo -archs "$bin" 2>/dev/null || true)"
+    for a in x86_64 arm64; do
+        [[ " $archs " == *" $a "* ]] || fail "$bin lacks $a (has: ${archs:-none})"
+    done
+}
+check_archs "$CONTENTS/MacOS/$EXE"
+check_archs "$HELPER"
+
+if [[ $FAILURES -gt 0 ]]; then
+    echo "check-release-app: $FAILURES problem(s) in $APP" >&2
+    exit 1
+fi
+echo "check-release-app: OK $APP"
