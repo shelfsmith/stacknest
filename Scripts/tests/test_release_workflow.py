@@ -173,6 +173,7 @@ class AllWorkflowsTests(unittest.TestCase):
         self.assertIn("python3 -m unittest Scripts/tests/test_release_scripts.py", text)
         self.assertIn("python3 -m unittest Scripts/tests/test_release_workflow.py", text)
         self.assertIn("python3 -m unittest Scripts/tests/test_third_party_notices.py", text)
+        self.assertIn("python3 -m unittest Scripts/tests/test_update_smoke_builds.py", text)
 
 
 if __name__ == "__main__":

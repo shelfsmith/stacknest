@@ -99,6 +99,7 @@ jobs:
         run: |
           python3 -m unittest Scripts/tests/test_release_scripts.py
           python3 -m unittest Scripts/tests/test_publish_release.py
+          python3 -m unittest Scripts/tests/test_update_smoke_builds.py
 
       # The bundled license notices must match the pinned versions (the full regeneration check
       # needs the SwiftPM checkouts and is skipped here; see Scripts/tests/test_third_party_notices.py).
