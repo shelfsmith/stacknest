@@ -2599,6 +2599,16 @@
         }
       }
     },
+    "アプリの自動更新" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App updates"
+          }
+        }
+      }
+    },
     "アプリを選択…" : {
       "localizations" : {
         "en" : {
