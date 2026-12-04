@@ -64,6 +64,11 @@ jobs:
           xcodegen --version | grep -Eq '^Version: 2\.' \
             || { echo "::error::unexpected xcodegen major version"; exit 1; }
 
+      # G28/G30: ci.yml と同じ。vendor/ の無いランナーでは Homebrew のヘッダでコンパイルされ、実行時にリンクする
+      # Apple の libarchive と版がずれる。ネットワークから取るので、証明書の取り込みより前に置く。
+      - name: Fetch libarchive headers matching the runtime library
+        run: ./Scripts/fetch-libarchive-headers.sh
+
       - name: Generate Xcode project
         run: xcodegen generate --spec App/project.yml --use-cache
 
@@ -125,6 +130,12 @@ jobs:
       # 試験用の緩め（--allow-adhoc・--allow-test-feed・STACKNEST_TEST_DR_FILE）はここでは決して使わない。
       - name: Check the signed app (strict)
         run: Scripts/release/check-release-app.sh build/Build/Products/Release/StackNest.app
+
+      # 署名が済んだら identity をすぐ消す（`-A` で取り込んだ鍵は、残っていればどのプロセスからでも使える）。
+      # 以降の匿名性の検査・attest-build-provenance・gh は鍵を要らない。delete-keychain は検索リストからも外す。
+      # 末尾の if: always() の後始末は、途中で失敗したときのために残す。
+      - name: Remove signing keychain
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db"
 
       - name: Verify signature and anonymity
         env:

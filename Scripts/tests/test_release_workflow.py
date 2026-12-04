@@ -76,8 +76,17 @@ class ReleaseWorkflowTests(unittest.TestCase):
         sign = self.run_index("Scripts/release/sign-app.sh")
         self.assertEqual(imp + 1, sign)
         # The identity enters the runner only after every build step.
-        for needle in ("brew install", "xcodegen generate", "xcodebuild", "swift build"):
+        for needle in ("brew install", "fetch-libarchive-headers.sh", "xcodegen generate", "xcodebuild",
+                       "swift build"):
             self.assertLess(self.run_index(needle), imp, needle)
+
+    def test_libarchive_headers_match_the_runtime_library(self):
+        # Same as ci.yml: without vendor/ the build compiles against Homebrew's headers.
+        fetch = self.run_index("./Scripts/fetch-libarchive-headers.sh")
+        self.assertLess(self.run_index("brew install"), fetch)
+        self.assertLess(fetch, self.run_index("xcodegen generate"))
+        self.assertLess(fetch, self.run_index("xcodebuild"))
+        self.assertLess(fetch, self.run_index("swift build"))
 
     def test_no_signing_before_sign_app(self):
         sign = self.run_index("Scripts/release/sign-app.sh")
@@ -118,9 +127,24 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('"StackNest-${TAG}.zip"', run)
         self.assertIn('"StackNest-${TAG}.zip.sha256"', run)
 
+    def delete_steps(self):
+        return [i for i, s in enumerate(self.steps) if "security delete-keychain" in s.get("run", "")]
+
     def test_keychain_is_removed_always(self):
-        cleanup = self.steps[self.run_index("security delete-keychain")]
-        self.assertEqual(cleanup.get("if"), "always()")
+        last = self.steps[-1]
+        self.assertIn("security delete-keychain", last.get("run", ""))
+        self.assertEqual(last.get("if"), "always()")
+
+    def test_keychain_is_dropped_right_after_the_strict_check(self):
+        imp = self.run_index("security import")
+        check = self.run_index("Scripts/release/check-release-app.sh")
+        first_delete = self.delete_steps()[0]
+        self.assertEqual(first_delete, check + 1)
+        self.assertIsNone(self.steps[first_delete].get("if"))
+        # While the identity is in the keychain, no third-party action and no gh runs.
+        for s in self.steps[imp:first_delete]:
+            self.assertNotIn("uses", s, s.get("name"))
+            self.assertNotRegex(s.get("run", ""), r"(?m)(^|[\s;&|(])gh\s", s.get("name"))
 
     def test_notes_tell_old_versions_to_update_by_hand(self):
         notes = self.steps[self.run_index("CHANGELOG.md > ")]["run"]
