@@ -200,6 +200,10 @@ App の文字列カタログは **1 つの日本語キーに 1 つの英訳**し
 | libarchive の版不一致メッセージ | The libarchive header (%lld) and the runtime library (%lld) are different versions. | `LibarchiveVersion.mismatchMessage` |
 | フル先読み（Tier3）／キャッシュ上限 | Full Prefetch (Tier 3)／Cache Limit | Web のリーダー設定 |
 | リーダー設定／本の詳細／ステップ | Reader Settings／Book Details／Steps | Web |
+| アップデート | Update（設定の節の見出し・ヘルプの項は複数形 Updates） | G69。自動アップデート（Sparkle）。文中は update |
+| アップデートを確認… | Check for Updates… | G69。アプリのメニュー（「StackNest について」の下） |
+| アップデートを自動で確認する | Automatically Check for Updates | G69。設定 ▸ 一般 ▸ アップデートのトグル（ほかのトグルに揃えて Title Case） |
+| 最後に確認した日時／まだ確認していません | Last Checked／Never | G69。同じ節の行。値は日時か Never |
 
 ## 3. 文体の規則
 

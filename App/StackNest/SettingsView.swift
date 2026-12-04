@@ -84,6 +84,9 @@ struct SettingsView: View {
                     .opacity(startupMode == .fixedLibrary ? 1.0 : 0.4)
                 }
 
+                // G69: 自動アップデート（Sparkle）の設定。
+                UpdateSettingsSection()
+
                 Section("操作") {
                     Toggle("ライブラリから削除前に確認ダイアログを表示", isOn: $confirmDeleteFromLibrary)
                 }

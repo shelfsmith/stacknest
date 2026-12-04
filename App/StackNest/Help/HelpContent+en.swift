@@ -127,6 +127,13 @@ extension HelpContent {
                 .para("**If a lock already exists, changing or removing the password requires the current password.** Even if you leave the library unlocked and step away, no one else can hijack it by changing the password (this requirement doesn't apply when setting a lock for the first time)."),
                 .para("There's no recovery if you forget the password. You can remove the lock by deleting the lock-related rows from `library_settings` in `.stacknest/library.sqlite` (see the README for details)."),
             ]),
+            HelpSection(title: "Updates", blocks: [
+                .para("StackNest automatically checks whether a new version is available (about once a day) and lets you know when it finds one. You choose whether to install it."),
+                .bullet("**Check manually** — choose StackNest menu ▸ **Check for Updates…** at any time."),
+                .bullet("**Stop automatic checks** — turn off Settings ▸ General ▸ **Automatically Check for Updates**. The same section shows when StackNest last checked."),
+                .para("Checking for updates connects to GitHub (where StackNest is published) to fetch the list of versions and the new version. **No information about your Mac is sent.** New versions are signed with the author's key, and StackNest won't install one whose signature doesn't match."),
+                .para("**If you're using 0.17.1 or earlier, replace the app by hand once.** Those versions have no automatic updates, so download the new version from the GitHub releases page and replace the app. After that, StackNest lets you know when a new version is out."),
+            ]),
             HelpSection(title: "Links", blocks: [
                 .link(label: "Source Code / README (GitHub)", url: HelpContent.repoURL),
                 .link(label: "Original Stackroom (aroma / aromatics soft)", url: "https://aromaticsapp.blogspot.com/p/stackroom.html"),

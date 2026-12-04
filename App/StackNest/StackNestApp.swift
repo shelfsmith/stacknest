@@ -166,6 +166,8 @@ struct StackNestApp: App {
                 Button("StackNest について") {
                     Self.showAboutPanel()
                 }
+                // G69: Sparkle の標準の画面で更新を確認する。確認できないとき（確認中など）は押せない。
+                CheckForUpdatesButton(updater: AppUpdater.shared)
             }
             // Help メニュー: アプリ内ヘルプページ（Window id "help"）を開く。
             CommandGroup(replacing: .help) {
@@ -1376,6 +1378,10 @@ final class StackNestAppDelegate: NSObject, NSApplicationDelegate {
         if !AppEnvironment.isRunningUnitTests {
             LocalControlController.shared.startIfEnabled()
         }
+        // G69: 自動アップデートの係を作り、Sparkle を起動する（既定で 24 時間ごとに確認する）。
+        // テストホストでは Sparkle を起動しない守りは `AppUpdater.shared` の中にある
+        // （メニューの「アップデートを確認…」が先に `shared` を参照することもあるため）。
+        _ = AppUpdater.shared
         // 4.2f: 同梱 CLI（Contents/Helpers/stacknest-cli）の絶対パスを記録（MCP の自動解決用）。
         // 同梱が存在するときだけ記録する。非バンドル起動（dev の swift run 等）では既存値を
         // 消さない（Release 版が記録したパスを dev 起動で破壊しないため）。

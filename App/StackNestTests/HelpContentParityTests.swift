@@ -17,10 +17,10 @@ struct HelpContentParityTests {
         } }
     }
 
-    @Test("日本語のヘルプは 16 節で、キー表を 1 つ含む")
+    @Test("日本語のヘルプは 17 節で、キー表を 1 つ含む")
     func japaneseShape() {
         let ja = HelpContent.ja
-        #expect(ja.count == 16)
+        #expect(ja.count == 17)
         #expect(ja.flatMap(\.blocks).filter { $0 == .viewerKeyTable }.count == 1)
     }
 

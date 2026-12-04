@@ -125,6 +125,13 @@ extension HelpContent {
                 .para("**ロックが既にある場合、パスワードの変更にも解除にも現在のパスワードが必要です。** 解錠したまま席を離れても、第三者がパスワードを書き換えて乗っ取ることはできません（新規に設定する場合は不要です）。"),
                 .para("パスワードを忘れた場合のリカバリーはありません。`.stacknest/library.sqlite` の `library_settings` から lock 関連の行を削除すると解除できます（詳細は README）。"),
             ]),
+            HelpSection(title: "アップデート", blocks: [
+                .para("StackNest は新しい版が出ていないかを自動で確認し（およそ 1 日に 1 回）、見つかると知らせます。入れるかどうかはその場で選べます。"),
+                .bullet("**手動で確認** — StackNest メニュー ▸ **アップデートを確認…** で、いつでも確認できます。"),
+                .bullet("**自動の確認を止める** — 設定 ▸ 一般 ▸ **アップデートを自動で確認する** をオフにします。最後に確認した日時も同じ節に出ます。"),
+                .para("更新の確認では GitHub（StackNest の公開の置き場）に接続し、版の一覧と新しい版を取ってきます。**Mac の情報は送りません。** 新しい版は作者の鍵で署名してあり、署名が合わないものは入れません。"),
+                .para("**0.17.1 以前の版からは、一度だけ手で入れ替えてください。** 0.17.1 以前の版には自動アップデートの仕組みが無いため、新しい版を GitHub のリリースから入手してアプリを置き換えます。その後は、新しい版が出ると StackNest が知らせます。"),
+            ]),
             HelpSection(title: "リンク", blocks: [
                 .link(label: "ソースコード / README（GitHub）", url: HelpContent.repoURL),
                 .link(label: "オリジナル Stackroom（aroma / aromatics soft）", url: "https://aromaticsapp.blogspot.com/p/stackroom.html"),
