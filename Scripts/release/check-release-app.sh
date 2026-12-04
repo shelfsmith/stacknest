@@ -13,7 +13,8 @@
 #      すべての Mach-O が Authority=StackNest Self-Signed で署名されている（例外は 1 つだけ: 名前の挙がって
 #      いない内側の Mach-O のうち `anchor apple` を満たす、Apple が署名したもの。3・4 も同じ）
 #   3. それらの flags に runtime（Hardened Runtime）がある
-#   4. それらの entitlements に com.apple.security.get-task-allow が無い
+#   4. entitlements: app は Scripts/release/StackNest.entitlements と同じもの（disable-library-validation
+#      = true の 1 つだけ。get-task-allow もほかのキーも無い）。ほかの部品と Mach-O は entitlements なし
 #   5. Sparkle の XPCServices が無い
 #   6. Info.plist の Sparkle のキーが決めた値（spec §4.2）。SUPublicEDKey は
 #      Scripts/release/sparkle-public-key.txt と一致。--allow-test-feed のときだけ
@@ -31,6 +32,7 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 KEY_FILE="$SCRIPT_DIR/sparkle-public-key.txt"
+ENT_FILE="$SCRIPT_DIR/StackNest.entitlements"
 DR_FILE="${STACKNEST_TEST_DR_FILE:-$SCRIPT_DIR/designated-requirement.txt}"
 AUTHORITY="StackNest Self-Signed"
 FEED_URL="https://github.com/shelfsmith/stacknest/releases/latest/download/appcast.xml"
@@ -65,6 +67,25 @@ if ! out="$(codesign --verify --deep --strict "$APP" 2>&1)"; then
     fail "codesign --verify --deep --strict failed: $out"
 fi
 
+# Entitlements as compact JSON ("{}" when there are none), for exact comparison.
+ents_json() {
+    if [[ -z "$1" ]]; then
+        echo "{}"
+        return
+    fi
+    local tmp
+    tmp="$(mktemp "${TMPDIR:-/tmp}/check-release-ents.XXXXXX")"
+    printf '%s' "$1" >"$tmp"
+    plutil -convert json -o - "$tmp" 2>/dev/null || echo "<unreadable>"
+    rm -f "$tmp"
+}
+if [[ -f "$ENT_FILE" ]]; then
+    WANT_APP_ENTS="$(plutil -convert json -o - "$ENT_FILE" 2>/dev/null || echo "<unreadable $ENT_FILE>")"
+else
+    WANT_APP_ENTS="<missing $ENT_FILE>"
+    fail "entitlements file not found: $ENT_FILE"
+fi
+
 # 2-4. Signature of each part.
 check_code() {
     local part="$1" info ents
@@ -85,6 +106,12 @@ check_code() {
     ents="$(codesign -d --entitlements - --xml "$part" 2>/dev/null || true)"
     if grep -Fq "com.apple.security.get-task-allow" <<<"$ents"; then
         fail "com.apple.security.get-task-allow is present: $part"
+    fi
+    if [[ "$part" == "$APP" ]]; then
+        [[ "$(ents_json "$ents")" == "$WANT_APP_ENTS" ]] \
+            || fail "entitlements of the app must be exactly $WANT_APP_ENTS, got $(ents_json "$ents"): $part"
+    elif [[ -n "$ents" ]]; then
+        fail "unexpected entitlements (only the app may have them) $(ents_json "$ents"): $part"
     fi
 }
 

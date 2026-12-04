@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements of StackNest.app only (sign-app.sh signs the app with this file; every nested part
+  is signed without entitlements). The self-signed identity "StackNest Self-Signed" has no Team ID,
+  so under the hardened runtime library validation refuses Sparkle.framework ("different Team IDs";
+  M4 / macOS with SIP enabled, 2026-12-04). Only the main executable links Sparkle.
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+</dict>
+</plist>

@@ -18,8 +18,11 @@
 #   4. Contents/Helpers/stacknest-cli
 #   5. app 本体
 #   それぞれ `codesign --force --options runtime --timestamp=none --sign <identity>`。
-#   --deep では署名しない（内側の部品を 1 つずつ署名する）。app は entitlements を引き継がない
+#   --deep では署名しない（内側の部品を 1 つずつ署名する）。entitlements は引き継がない
 #   （--preserve-metadata を使わない。xcodebuild の ad-hoc 署名が入れる get-task-allow を落とすため）。
+#   app だけに Scripts/release/StackNest.entitlements（com.apple.security.cs.disable-library-validation）
+#   を付ける。自己署名には Team ID が無く、Hardened Runtime の library validation が Sparkle.framework を
+#   拒むため（M4 での確認 2026-12-04）。内側の部品には entitlements を付けない。
 #   6. codesign --verify --deep --strict で確かめる。
 #
 # 署名後の検査は check-release-app.sh。
@@ -32,6 +35,7 @@ die() { log "error: $*"; exit 1; }
 [[ $# -ge 1 && $# -le 2 ]] || die "usage: sign-app.sh <StackNest.app> [identity]"
 APP="${1%/}"
 IDENTITY="${2:-StackNest Self-Signed}"
+ENTITLEMENTS="$(cd "$(dirname "$0")" && pwd)/StackNest.entitlements"
 
 CONTENTS="$APP/Contents"
 FRAMEWORKS="$CONTENTS/Frameworks"
@@ -44,6 +48,7 @@ XPC_DIR="$SPARKLE_B/XPCServices"
 XPC_LINK="$SPARKLE/XPCServices"
 
 [[ -d "$APP" ]] || die "app not found: $APP"
+[[ -f "$ENTITLEMENTS" ]] || die "entitlements file not found: $ENTITLEMENTS"
 [[ -f "$CONTENTS/Info.plist" ]] || die "Info.plist not found in $APP"
 # Neither the framework nor Versions/B may be a symlink: the XPCServices removal below must never
 # follow a link out of the app.
@@ -55,7 +60,7 @@ XPC_LINK="$SPARKLE/XPCServices"
 
 sign() {
     log "signing $1"
-    codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$1"
+    codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$@"
 }
 
 # 1. Drop Sparkle's XPC services. Remove only this exact directory, and only when it is a real
@@ -100,9 +105,10 @@ sign "$AUTOUPDATE"
 sign "$UPDATER"
 sign "$SPARKLE"
 
-# 4. Helper, 5. the app itself (no --preserve-metadata: entitlements are not carried over).
+# 4. Helper, 5. the app itself. Nothing is carried over (no --preserve-metadata); only the app gets
+#    StackNest.entitlements (disable-library-validation, so it can load the self-signed Sparkle).
 sign "$HELPER"
-sign "$APP"
+sign "$APP" --entitlements "$ENTITLEMENTS"
 
 # 6. Verify the whole bundle.
 codesign --verify --deep --strict "$APP" || die "codesign --verify --deep --strict failed for $APP"

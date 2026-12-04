@@ -25,6 +25,8 @@ SIGN = RELEASE / "sign-app.sh"
 CHECK = RELEASE / "check-release-app.sh"
 KEY_FILE = RELEASE / "sparkle-public-key.txt"
 DR_FILE = RELEASE / "designated-requirement.txt"
+ENT_FILE = RELEASE / "StackNest.entitlements"
+DLV = "com.apple.security.cs.disable-library-validation"
 RELEASE_DR = ('identifier "app.shelfsmith.stacknest" and certificate leaf = '
               'H"ebe2da22499939945ab4a6e49a64019cfad905e5"')
 
@@ -56,6 +58,13 @@ def sparkle_keys(feed=FEED, key=None):
         "SUEnableSystemProfiling": False,
         "SUEnableJavaScript": False,
     }
+
+
+def entitlements_of(path):
+    """codesign が読む entitlements を dict で返す（無ければ {}）。"""
+    r = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", str(path)], capture_output=True)
+    body = r.stdout.strip()
+    return plistlib.loads(body) if body else {}
 
 
 def write_plist(path, data):
@@ -173,6 +182,10 @@ class SignAndCheck(Base):
     def test_dr_file_holds_the_release_requirement(self):
         self.assertEqual(DR_FILE.read_text().strip(), RELEASE_DR)
 
+    def test_entitlements_file_holds_only_disable_library_validation(self):
+        with open(ENT_FILE, "rb") as f:
+            self.assertEqual(plistlib.load(f), {DLV: True})
+
     def test_key_file_holds_the_release_public_key(self):
         self.assertEqual(release_key(), "BMbGcbw3DbZUMMc7BntclHoXeEsf9JU3avUeIeTwbAQ=")
 
@@ -192,11 +205,26 @@ class SignAndCheck(Base):
         self.assertTrue((fw / "Versions" / "B" / "Updater.app").exists())
 
     def test_signed_app_launches_with_its_framework(self):
-        # Hardened runtime + library validation must still let dyld load the re-signed Sparkle.
+        # The app's disable-library-validation entitlement must let dyld load the self-signed Sparkle
+        # under the hardened runtime. This host (Hackintosh, boot-arg -amfipassbeta) does not enforce
+        # library validation, so here the test proves nothing; it is kept as a guard for CI and real
+        # Macs (on the M4, 2026-12-04, Sparkle without the entitlement was refused: different Team IDs).
         app = make_fake_app(self.tmp)
         self.sign(app)
         r = subprocess.run([str(app / "Contents" / "MacOS" / "StackNest")], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_only_the_app_gets_the_entitlement(self):
+        app = make_fake_app(self.tmp)
+        if apple_signed_dylib():
+            self.add_apple_dylib(app)
+        self.sign(app)
+        self.assertEqual(entitlements_of(app), {DLV: True})
+        fw = app / "Contents" / "Frameworks" / "Sparkle.framework"
+        for part in (app / "Contents" / "Helpers" / "stacknest-cli", fw, fw / "Versions" / "B" / "Autoupdate",
+                     fw / "Versions" / "B" / "Updater.app",
+                     app / "Contents" / "Frameworks" / "libswiftCompatibilityFake.dylib"):
+            self.assertEqual(entitlements_of(part), {}, part)
 
     def test_sign_is_repeatable(self):
         app = make_fake_app(self.tmp)
@@ -344,9 +372,40 @@ class CheckRejects(Base):
         code, out = self.check(self.app)
         self.assertEqual(code, 0, out)
 
+    def resign_with(self, target, ents):
+        ent = self.tmp / "x.entitlements"
+        write_plist(ent, ents)
+        subprocess.run(["codesign", "--force", "--options", "runtime", "--sign", "-",
+                        "--entitlements", str(ent), str(target)], check=True, capture_output=True)
+
+    def test_extra_entitlement_on_the_app(self):
+        self.resign_with(self.app, {DLV: True, "com.apple.security.cs.allow-jit": True})
+        self.assert_rejected("entitlements of the app")
+
+    def test_app_without_the_entitlement(self):
+        subprocess.run(["codesign", "--force", "--options", "runtime", "--sign", "-", str(self.app)],
+                       check=True, capture_output=True)
+        self.assert_rejected("entitlements of the app")
+
+    def test_app_entitlement_set_to_false(self):
+        self.resign_with(self.app, {DLV: False})
+        self.assert_rejected("entitlements of the app")
+
+    def test_entitlement_on_a_nested_part(self):
+        autoupdate = self.app / "Contents" / "Frameworks" / "Sparkle.framework" / "Versions" / "B" / "Autoupdate"
+        self.resign_with(autoupdate, {DLV: True})
+        code, out = self.check(self.app)
+        self.assertEqual(code, 1, out)
+        self.assertIn("unexpected entitlements", out)
+        self.assertIn("Autoupdate", out)
+
+    def test_entitlement_on_the_helper(self):
+        self.resign_with(self.app / "Contents" / "Helpers" / "stacknest-cli", {DLV: True})
+        self.assert_rejected("unexpected entitlements")
+
     def test_get_task_allow(self):
         ent = self.tmp / "debug.entitlements"
-        write_plist(ent, {"com.apple.security.get-task-allow": True})
+        write_plist(ent, {"com.apple.security.get-task-allow": True, DLV: True})
         subprocess.run(["codesign", "--force", "--options", "runtime", "--sign", "-",
                         "--entitlements", str(ent), str(self.app)], check=True, capture_output=True)
         self.assert_rejected("get-task-allow")
