@@ -1,19 +1,17 @@
 name: Release
 
 # タグ `vX.Y.Z` を push するとリリースビルド（自己署名・匿名 CN「StackNest Self-Signed」・Universal）を作り、
-# GitHub Release を作成して zip を添付する。リポジトリは public のためリリースも公開される。
+# **下書き**の GitHub Release に zip とその sha256 を添付し、zip の build provenance の attestation を残す。
+# 下書きは公開されない。確かめてから公開する（appcast の更新とあわせて Task 7 の公開のスクリプトで行う）。
 # `-` 付きサフィックスのタグ（例 v0.12.0-rc.1）は semver プレリリースとして prerelease 扱いになる。
+# 手動の起動（workflow_dispatch）は持たない: 任意の ref から署名済みの配布物を作れないように、タグの push だけで走る。
+# 形の決まりは Scripts/tests/test_release_workflow.py が確かめる。アクションは commit SHA で固定する。
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "リリースタグ (例: v0.8.0)"
-        required: true
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -23,17 +21,25 @@ jobs:
   release:
     runs-on: macos-26
     timeout-minutes: 40
+    # 署名の secret はこの environment に移す予定（作者の手作業）。移すまでも、リポジトリの secret は
+    # environment のジョブから見えるので動く。environment は初めて使ったときに GitHub が作る。
+    environment: release
+    permissions:
+      contents: write      # gh release create
+      id-token: write      # attest-build-provenance (Sigstore)
+      attestations: write  # attest-build-provenance
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       # 信頼できない可能性のある入力（タグ名）は env 経由で受け、run 内で ${{ }} 直挿しを避ける。
       - name: Resolve tag
         id: tag
         env:
-          INPUT_TAG: ${{ github.event.inputs.tag }}
           REF_NAME: ${{ github.ref_name }}
         run: |
-          TAG="${INPUT_TAG:-$REF_NAME}"
+          TAG="$REF_NAME"
           # 形式検証（vX.Y.Z[-suffix] のみ許可）。
           if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?$'; then
             echo "::error::Invalid tag format: $TAG"
@@ -47,33 +53,23 @@ jobs:
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Import signing certificate (self-signed, anonymous)
-        env:
-          P12_BASE64: ${{ secrets.SIGNING_CERT_P12_BASE64 }}
-          P12_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+      # 版は固定しない（bottle の固定は保守が重い）。代わりに版をログに残し、xcodegen は 2.x だけを許す
+      # （project.yml の書式が変わる大きな版の上がりで黙って別物を作らないように）。
+      - name: Install dependencies (xcodegen + libarchive)
         run: |
           set -eu
-          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
-          KEYCHAIN_PW="$(openssl rand -base64 24)"
-          security create-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
-          security set-keychain-settings -lut 3600 "$KEYCHAIN"
-          security unlock-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
-          printf '%s' "$P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$P12_PASSWORD" -T /usr/bin/codesign -A
-          rm -f "$RUNNER_TEMP/cert.p12"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PW" "$KEYCHAIN" >/dev/null
-          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | sed s/\"//g)
-          echo "SIGN_ID=StackNest Self-Signed" >> "$GITHUB_ENV"
-
-      - name: Install dependencies (xcodegen + libarchive)
-        run: brew install xcodegen libarchive
+          brew install xcodegen libarchive
+          xcodegen --version
+          brew list --versions libarchive
+          xcodegen --version | grep -Eq '^Version: 2\.' \
+            || { echo "::error::unexpected xcodegen major version"; exit 1; }
 
       - name: Generate Xcode project
         run: xcodegen generate --spec App/project.yml --use-cache
 
       # xcodebuild 自体は ad-hoc/未署名でビルドする（キーチェーン経由の identity 指定は provisioning
-      # まわりで失敗しやすく不安定なため）。実際の「StackNest Self-Signed」署名は、helper 埋め込み後の
-      # 明示 codesign ステップでまとめて行う（下記）。
+      # まわりで失敗しやすく不安定なため）。実際の「StackNest Self-Signed」署名は、helper 埋め込み後に
+      # Scripts/release/sign-app.sh でまとめて行う（下記）。
       - name: Build Release (Universal, unsigned intermediate)
         run: |
           xcodebuild \
@@ -92,10 +88,8 @@ jobs:
         run: lipo -info build/Build/Products/Release/StackNest.app/Contents/MacOS/StackNest
 
       # xcodebuild は helper（stacknest-cli）を作らない/埋め込まないため、ここで Universal に
-      # ビルドして Contents/Helpers/ へ同梱する。埋め込みで app の ad-hoc 署名が無効化されるので、
-      # helper→app の順で「StackNest Self-Signed」（固定・匿名 identity）で再署名する
-      # （怠ると配布 .app が Gatekeeper で開けない上、identity が固定されず TCC 権限が更新のたびに失われる）。
-      - name: Build & embed universal helper (sign with self-signed identity)
+      # ビルドして Contents/Helpers/ へ同梱する。署名は次の 2 つのステップ（証明書の取り込み → sign-app.sh）。
+      - name: Build & embed universal helper
         run: |
           set -euo pipefail
           swift build -c release --arch x86_64 --arch arm64 --product stacknest-cli
@@ -103,9 +97,34 @@ jobs:
           mkdir -p "$APP/Contents/Helpers"
           cp .build/apple/Products/Release/stacknest-cli "$APP/Contents/Helpers/stacknest-cli"
           lipo -info "$APP/Contents/Helpers/stacknest-cli"   # 期待: x86_64 arm64
-          codesign --force --sign "$SIGN_ID" "$APP/Contents/Helpers/stacknest-cli"
-          codesign --force --sign "$SIGN_ID" --preserve-metadata=entitlements,requirements,flags "$APP"
-          codesign --verify --strict "$APP"
+
+      # 署名の証明書は、ビルドがすべて終わってから取り込む（ビルドの道具やスクリプトが identity に触れる時間を短くする）。
+      # 取り込みと署名は隣り合わせにする（試験で確かめる）。
+      - name: Import signing certificate (self-signed, anonymous)
+        env:
+          P12_BASE64: ${{ secrets.SIGNING_CERT_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+        run: |
+          set -eu
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PW="$(openssl rand -base64 24)"
+          security create-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
+          printf '%s' "$P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$P12_PASSWORD" -T /usr/bin/codesign -A
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PW" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | sed s/\"//g)
+
+      # 内側から外へ「StackNest Self-Signed」で署名する（Sparkle の XPCServices を外し、Hardened Runtime、
+      # app だけに disable-library-validation）。固定 identity でないと TCC の許可が更新のたびに失われる。
+      - name: Sign app (inside-out, hardened runtime)
+        run: Scripts/release/sign-app.sh build/Build/Products/Release/StackNest.app
+
+      # 試験用の緩め（--allow-adhoc・--allow-test-feed・STACKNEST_TEST_DR_FILE）はここでは決して使わない。
+      - name: Check the signed app (strict)
+        run: Scripts/release/check-release-app.sh build/Build/Products/Release/StackNest.app
 
       - name: Verify signature and anonymity
         env:
@@ -134,6 +153,20 @@ jobs:
           ditto -c -k --keepParent \
             build/Build/Products/Release/StackNest.app \
             "StackNest-${TAG}.zip"
+
+      # ファイル名だけを書く（`shasum -a 256 -c StackNest-vX.Y.Z.zip.sha256` でそのまま確かめられる）。
+      - name: Checksum
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          shasum -a 256 "StackNest-${TAG}.zip" > "StackNest-${TAG}.zip.sha256"
+          cat "StackNest-${TAG}.zip.sha256"
+
+      # zip がこのワークフローのこのタグのビルドから出たことの証明（`gh attestation verify` で確かめられる）。
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: "StackNest-${{ steps.tag.outputs.tag }}.zip"
 
       - name: Compose release notes
         env:
@@ -178,19 +211,28 @@ jobs:
           - **ターミナル**: `xattr -dr com.apple.quarantine /Applications/StackNest.app` を実行してからダブルクリック。
 
           ⚠ 未公証のため Gatekeeper の警告が出ます。信頼できる入手元からのみ導入してください。
+
+          ## アップデート / Updates
+          0.18.0 以降は、アプリの中で新しい版を知らせます。0.17.1 以前からは、一度だけ手で入れ替えてください。
+
+          From 0.18.0 on, the app tells you when a new version is out. From 0.17.1 or earlier, replace the app by hand once.
           FOOTER
           } > "$RUNNER_TEMP/notes.md"
 
-      - name: Create GitHub Release
+      - name: Create GitHub Release (draft)
         env:
           TAG: ${{ steps.tag.outputs.tag }}
           PRERELEASE: ${{ steps.tag.outputs.prerelease }}
           GH_TOKEN: ${{ github.token }}
+        # 下書きで作る（公開は確かめた後に手で）。--verify-tag: リモートに無いタグでは作らない。
         run: |
           flag=""
           [ "$PRERELEASE" = "true" ] && flag="--prerelease"
           gh release create "$TAG" \
             "StackNest-${TAG}.zip" \
+            "StackNest-${TAG}.zip.sha256" \
+            --draft \
+            --verify-tag \
             --title "StackNest $TAG" \
             $flag \
             --notes-file "$RUNNER_TEMP/notes.md"
