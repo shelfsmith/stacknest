@@ -116,6 +116,17 @@ xattr -dr com.apple.quarantine /Applications/StackNest.app
 
 > ⚠️ Self-signing does not vouch for a verified developer (the certificate is anonymous). Install only from a source you trust (this repo's Releases). This project is not Apple-notarized and notarization is not planned (self-signing is the chosen distribution method). To build it yourself, see "Build" below.
 
+### Updates
+
+StackNest automatically checks whether a new version is available (about once a day) and lets you know when it finds one. You choose whether to install it; it never installs anything silently.
+
+- **Check manually** — StackNest menu ▸ **Check for Updates…**
+- **Stop automatic checks** — turn off Settings ▸ General ▸ **Automatically Check for Updates**
+
+The check only connects to GitHub (this repository's Releases) and sends no information about your Mac. New versions are signed with the author's key (EdDSA), and StackNest won't install one whose signature doesn't match. Updates are handled by [Sparkle](https://sparkle-project.org).
+
+> **If you're using 0.17.1 or earlier, replace the app by hand once.** Those versions have no automatic updates, so download the new version from Releases and replace the app. After that, StackNest lets you know when a new version is out.
+
 ## Repository structure
 
 ```
