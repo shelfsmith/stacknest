@@ -142,6 +142,29 @@ def app_sparkle() -> tuple[str, str]:
     return match.group(1), match.group(2)
 
 
+def pinned_version_mismatches(text: str, pins: list[dict], sparkle_version: str) -> list[str]:
+    """ThirdPartyNotices.txt の見出しの版と、resolved の pin・project.yml の Sparkle の食い違いを返す。
+
+    checkouts を使わないので CI でも走る（版を上げて作り直し忘れたことを見つける）。
+    vendoring の項（"vendored copy"）は見ない。
+    """
+    expected = {"Sparkle": sparkle_version}
+    for pin in pins:
+        name = pin["location"].rstrip("/").rsplit("/", 1)[-1]
+        name = name[:-4] if name.endswith(".git") else name
+        state = pin["state"]
+        expected[name] = state.get("version") or f"revision {state['revision']}"
+    problems = []
+    for name, version in re.findall(r"^Package: (.+)\nVersion: (.+)$", text, re.MULTILINE):
+        if version == "vendored copy":
+            continue
+        if name not in expected:
+            problems.append(f"{name}: listed but not pinned in Package.resolved")
+        elif expected[name] != version:
+            problems.append(f"{name}: notices say {version}, pinned {expected[name]}")
+    return problems
+
+
 # ---------------------------------------------------------------- traversal
 
 def _condition_applies(condition: dict | None, enabled_traits: set[str]) -> bool:

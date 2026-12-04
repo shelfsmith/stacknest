@@ -172,6 +172,7 @@ class AllWorkflowsTests(unittest.TestCase):
         text = CI.read_text()
         self.assertIn("python3 -m unittest Scripts/tests/test_release_scripts.py", text)
         self.assertIn("python3 -m unittest Scripts/tests/test_release_workflow.py", text)
+        self.assertIn("python3 -m unittest Scripts/tests/test_third_party_notices.py", text)
 
 
 if __name__ == "__main__":

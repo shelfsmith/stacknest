@@ -100,6 +100,11 @@ jobs:
           python3 -m unittest Scripts/tests/test_release_scripts.py
           python3 -m unittest Scripts/tests/test_publish_release.py
 
+      # The bundled license notices must match the pinned versions (the full regeneration check
+      # needs the SwiftPM checkouts and is skipped here; see Scripts/tests/test_third_party_notices.py).
+      - name: Third-party notices match the pinned versions
+        run: python3 -m unittest Scripts/tests/test_third_party_notices.py
+
   build-app:
     runs-on: macos-26
     timeout-minutes: 30
