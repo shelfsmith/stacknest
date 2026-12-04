@@ -1,0 +1,394 @@
+#!/bin/bash
+#
+# publish-release.sh
+#
+# CI（release.yml）が作った**下書き**のリリースを、作者の Mac で照合してから公開する。
+# 安定版では、作者のキーチェーンの EdDSA 鍵（アカウント stacknest）で Sparkle の appcast.xml を作って
+# 下書きに添付してから公開する。プレリリースは appcast を作らず、添付もしない（更新の通知に載せない）。
+#
+#   Scripts/release/publish-release.sh vX.Y.Z           # 安定版（--latest で公開）
+#   Scripts/release/publish-release.sh vX.Y.Z-rc.N      # プレリリース（--prerelease で公開）
+#
+# 手順（spec §5.5）:
+#   1. gh の active が shelfsmith か・ログインキーチェーンが使えるか
+#   2. タグの下書きがちょうど 1 つ（公開済みのものは無い）であることを確かめ、zip と sha256 を一時の場所へ取る
+#   3. 照合: sha256・gh attestation verify（リポジトリ・release.yml・タグ）・check-release-app.sh（署名者・
+#      Hardened Runtime・Sparkle のキー・Universal など）・CFBundleShortVersionString がタグと一致・
+#      CFBundleVersion が今の最新の appcast の sparkle:version より大きい（整数）
+#   4. 安定版: 今の最新の appcast.xml を履歴として渡し、CHANGELOG.md の節から作った静的な HTML を
+#      同梱して generate_appcast で署名する。中身を確かめてから下書きに添付する
+#   5. 下書きを公開する
+#   6. 公開の後に releases/latest/download/appcast.xml を取り直し、添付したものと同じかを確かめる
+#
+# 決まり:
+#   - gh の書き込みはすべて Scripts/gh-guarded.sh 経由。添付のファイルは作業の場所に cd して相対パスで渡す
+#     （番人は引数の絶対パスの中の個人識別子でも止めるため）
+#   - 作業は mktemp -d の場所（リポジトリの外）で行い、消さずに残す（場所を表示する）
+#   - 鍵はキーチェーンからだけ読む（--ed-key-file は使わない）。generate_appcast を呼ぶ前に、許可の
+#     ダイアログが出ることを表示する
+#
+# 終了コード: 0 = 公開して確かめた / 1 = 止めた（公開の前なら何も書いていない） / 2 = 使い方の誤り
+
+set -euo pipefail
+unset GITHUB_TOKEN GH_TOKEN   # they would override the active gh account
+
+REPO="shelfsmith/stacknest"
+EXPECTED_LOGIN="shelfsmith"
+KEY_ACCOUNT="stacknest"
+FEED_URL="https://github.com/${REPO}/releases/latest/download/appcast.xml"
+SITE_URL="https://shelfsmith.github.io/stacknest/"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+GUARD="$(cd "$SCRIPT_DIR/.." && pwd)/gh-guarded.sh"
+CHECK_APP="$SCRIPT_DIR/check-release-app.sh"
+FETCH_TOOLS="$SCRIPT_DIR/fetch-sparkle-tools.sh"
+LOGIN_KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
+PLISTBUDDY=/usr/libexec/PlistBuddy
+
+log() { echo "publish-release: $*" >&2; }
+die() { echo "publish-release: 中止: $*" >&2; exit 1; }
+usage() { echo "usage: publish-release.sh vX.Y.Z[-prerelease]" >&2; exit 2; }
+
+[[ $# -eq 1 ]] || usage
+TAG="$1"
+[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]] || usage
+VERSION="${TAG#v}"
+PRERELEASE=0
+[[ "$VERSION" == *-* ]] && PRERELEASE=1
+ZIP="StackNest-${TAG}.zip"
+SHA="${ZIP}.sha256"
+
+# --- 1. account and keychain -------------------------------------------------------------------
+
+login="$(gh api user --jq .login 2>/dev/null || true)"
+[[ "$login" == "$EXPECTED_LOGIN" ]] \
+    || die "gh の active アカウントが '${login:-なし}' です（'$EXPECTED_LOGIN' が必要）。gh auth switch --user $EXPECTED_LOGIN の後にやり直してください"
+
+if ! security show-keychain-info "$LOGIN_KEYCHAIN" >/dev/null 2>&1; then
+    {
+        echo "publish-release: 中止: ログインキーチェーンが使えません（ロックされている可能性があります）。"
+        echo "  次で解錠してからやり直してください:"
+        echo "    security unlock-keychain ~/Library/Keychains/login.keychain-db"
+    } >&2
+    exit 1
+fi
+
+# --- 2. the draft ------------------------------------------------------------------------------
+
+# Prints "<drafts> <published>" for releases carrying this tag.
+release_counts() {
+    local states
+    states="$(gh api "repos/${REPO}/releases" --paginate --jq ".[] | select(.tag_name == \"${TAG}\") | .draft")" \
+        || die "リリースの一覧を取れませんでした"
+    echo "$(grep -c '^true$' <<<"$states" || true) $(grep -c '^false$' <<<"$states" || true)"
+}
+
+require_single_draft() {
+    local counts drafts published
+    counts="$(release_counts)"
+    drafts="${counts% *}"
+    published="${counts#* }"
+    [[ "$published" == 0 ]] || die "$TAG は公開済みのリリースがあります（${published} 件）"
+    [[ "$drafts" == 1 ]] \
+        || die "$TAG の下書きがちょうど 1 つではありません（${drafts} 件）。ワークフローの再実行で重複した下書きは GitHub の画面で整理してください"
+}
+
+require_single_draft
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/stacknest-publish-${TAG}.XXXXXX")"
+log "作業の場所: $WORK （消さずに残します）"
+mkdir "$WORK/dl" "$WORK/app" "$WORK/archives"
+
+(cd "$WORK/dl" && gh release download "$TAG" --repo "$REPO" --pattern "$ZIP" --pattern "$SHA" --dir .) \
+    || die "下書きから $ZIP と $SHA を取れませんでした"
+[[ -f "$WORK/dl/$ZIP" && -f "$WORK/dl/$SHA" ]] || die "下書きに $ZIP か $SHA がありません"
+
+# --- 3. verification ---------------------------------------------------------------------------
+
+read -r want_hash want_name _rest < "$WORK/dl/$SHA" || die "$SHA を読めません"
+want_name="${want_name#\*}"
+[[ "$want_name" == "$ZIP" ]] || die "$SHA が別のファイル（${want_name}）を指しています"
+[[ "$want_hash" =~ ^[0-9a-f]{64}$ ]] || die "$SHA の値が sha256 の形ではありません"
+got_hash="$(shasum -a 256 "$WORK/dl/$ZIP" | awk '{print $1}')"
+[[ "$got_hash" == "$want_hash" ]] || die "sha256 が一致しません（CI: $want_hash / 取得: ${got_hash}）"
+log "sha256 一致"
+
+gh attestation verify "$WORK/dl/$ZIP" \
+    --repo "$REPO" \
+    --signer-workflow "${REPO}/.github/workflows/release.yml" \
+    --source-ref "refs/tags/${TAG}" \
+    --deny-self-hosted-runners >/dev/null \
+    || die "attestation の照合に失敗しました（このワークフロー・このタグのビルドの zip ではない可能性）"
+log "attestation 一致（${REPO} の release.yml・refs/tags/${TAG}）"
+
+ditto -x -k "$WORK/dl/$ZIP" "$WORK/app" || die "$ZIP を展開できません"
+APP="$WORK/app/StackNest.app"
+[[ -d "$APP" ]] || die "$ZIP に StackNest.app がありません"
+"$CHECK_APP" "$APP" || die "check-release-app.sh が配布物を拒みました（署名者・Hardened Runtime・Sparkle のキー・Universal など）"
+
+short="$("$PLISTBUDDY" -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")" \
+    || die "CFBundleShortVersionString を読めません"
+build="$("$PLISTBUDDY" -c "Print :CFBundleVersion" "$APP/Contents/Info.plist")" \
+    || die "CFBundleVersion を読めません"
+[[ "$short" == "$VERSION" ]] || die "CFBundleShortVersionString（${short}）がタグ（${VERSION}）と違います"
+[[ "$build" =~ ^[0-9]+$ ]] || die "CFBundleVersion（${build}）が整数ではありません"
+
+# Read an appcast and print key=value lines (items, max_version, top_*, signed, script).
+# The feed is downloaded data: parse it with the stdlib XML parser in isolated mode.
+appcast_info() {
+    python3 -I - "$1" <<'PY'
+import re, sys
+import xml.etree.ElementTree as ET
+SP = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+text = open(sys.argv[1], encoding="utf-8").read()
+if re.search(r"<!DOCTYPE|<!ENTITY", text, re.I):
+    sys.exit("DOCTYPE/ENTITY in the feed")   # no entity expansion on downloaded data
+root = ET.fromstring(text.encode("utf-8"))
+items = root.findall("./channel/item")
+def version(it):
+    v = it.findtext(SP + "version")
+    if v is None:
+        enc = it.find("enclosure")
+        v = enc.get(SP + "version") if enc is not None else None
+    return (v or "").strip()
+vs = [version(it) for it in items]
+print(f"items={len(items)}")
+print(f"max_version={max((int(v) for v in vs), default=0) if all(v.isdigit() for v in vs) else 'invalid'}")
+if items:
+    top = items[0]
+    enc = top.find("enclosure")
+    print(f"top_version={vs[0]}")
+    print(f"top_short={(top.findtext(SP + 'shortVersionString') or '').strip()}")
+    print(f"top_url={enc.get('url', '') if enc is not None else ''}")
+    print(f"top_length={enc.get('length', '') if enc is not None else ''}")
+    print(f"top_ed={'yes' if enc is not None and enc.get(SP + 'edSignature') else 'no'}")
+signed = re.search(r"<!-- sparkle-signatures:\s*\nedSignature: \S+", text) is not None
+script = re.search(r"<script|javascript:", text, re.I) is not None
+print("signed=" + ("yes" if signed else "no"))
+print("script=" + ("yes" if script else "no"))
+PY
+}
+
+# Load appcast_info output into AC_<key> variables.
+load_appcast() {
+    local out k v
+    out="$(appcast_info "$1")" || die "$2 を XML として読めません"
+    while IFS='=' read -r k v; do
+        printf -v "AC_$k" '%s' "$v"
+    done <<<"$out"
+}
+
+PREV="$WORK/prev-appcast.xml"
+HAVE_PREV=0
+code="$(curl -sSL --retry 2 -o "$PREV" -w '%{http_code}' "$FEED_URL")" \
+    || die "今の appcast（${FEED_URL}）を取れませんでした（ネットワーク）。履歴を落とさないため止めます"
+case "$code" in
+    200)
+        HAVE_PREV=1
+        load_appcast "$PREV" "今の appcast"
+        [[ "$AC_max_version" =~ ^[0-9]+$ ]] || die "今の appcast の sparkle:version が整数ではありません"
+        prev_items="$AC_items"
+        (( build > AC_max_version )) \
+            || die "CFBundleVersion（${build}）が今の appcast の最新（${AC_max_version}）より大きくありません。Info.plist と project.yml の CFBundleVersion を上げてタグを作り直してください"
+        log "CFBundleVersion $build > 公開中の $AC_max_version"
+        ;;
+    404)
+        # Only acceptable when the latest release really has no appcast (the first Sparkle release, 0.18.0).
+        assets="$(gh api "repos/${REPO}/releases/latest" --jq '.assets[].name')" \
+            || die "最新のリリースを読めませんでした"
+        if grep -qx 'appcast.xml' <<<"$assets"; then
+            die "最新のリリースに appcast.xml があるのに $FEED_URL が 404 です。状況を確かめてからやり直してください"
+        fi
+        prev_items=0
+        log "公開中の appcast はまだありません（Sparkle の最初のリリース）。履歴なしで作ります"
+        ;;
+    *)
+        die "今の appcast の取得が HTTP $code でした。履歴を落とさないため止めます"
+        ;;
+esac
+
+# --- 4. appcast (stable only) ------------------------------------------------------------------
+
+LOCAL_APPCAST="$WORK/archives/appcast.xml"
+if (( PRERELEASE == 0 )); then
+    SPARKLE_BIN="$("$FETCH_TOOLS")" || die "Sparkle のツールを用意できません"
+
+    gh api "repos/${REPO}/contents/CHANGELOG.md?ref=${TAG}" -H "Accept: application/vnd.github.raw" \
+        > "$WORK/CHANGELOG.md" || die "タグ $TAG の CHANGELOG.md を取れませんでした"
+    # Same extraction as release.yml's "Compose release notes".
+    awk -v v="$VERSION" '
+      $0 ~ "^## \\[" v "\\]" { sub(/^## /, "### "); print; inside = 1; next }
+      inside && /^## / { exit }
+      inside && /^\[[^]]+\]: / { next }
+      inside { print }
+    ' "$WORK/CHANGELOG.md" > "$WORK/section.md"
+    [[ -s "$WORK/section.md" ]] || die "CHANGELOG.md に $VERSION の節がありません"
+
+    # Static HTML fragment (no DOCTYPE/body, no script): escaped text, a small Markdown subset, https links only.
+    python3 -I - "$WORK/section.md" "$TAG" > "$WORK/archives/StackNest-${TAG}.html" <<'PY'
+import html, re, sys
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+tag = sys.argv[2]
+
+def inline(s):
+    out, pos = [], 0
+    token = re.compile(r"`([^`]+)`|\*\*(.+?)\*\*|\[([^\]]+)\]\(([^)\s]+)\)")
+    for m in token.finditer(s):
+        out.append(html.escape(s[pos:m.start()]))
+        if m.group(1) is not None:
+            out.append(f"<code>{html.escape(m.group(1))}</code>")
+        elif m.group(2) is not None:
+            out.append(f"<strong>{inline(m.group(2))}</strong>")
+        else:
+            text, url = m.group(3), m.group(4)
+            if url.startswith("https://"):
+                out.append(f'<a href="{html.escape(url, quote=True)}">{inline(text)}</a>')
+            else:
+                out.append(inline(text))
+        pos = m.end()
+    out.append(html.escape(s[pos:]))
+    return "".join(out)
+
+out, para, quote, stack = [], [], [], []   # stack: list depths with an open <li>
+
+def close_para():
+    if para:
+        out.append("<p>" + " ".join(inline(p) for p in para) + "</p>")
+        para.clear()
+
+def close_quote():
+    if quote:
+        out.append("<blockquote><p>" + " ".join(inline(q) for q in quote) + "</p></blockquote>")
+        quote.clear()
+
+def close_lists(to=0):
+    while len(stack) > to:
+        stack.pop()
+        out.append("</li></ul>")
+
+def close_all():
+    close_para(); close_quote(); close_lists()
+
+for raw in lines:
+    line = raw.rstrip()
+    if not line.strip():
+        close_all(); continue
+    h = re.match(r"^(#{2,6})\s+(.*)$", line)
+    if h:
+        close_all()
+        level = len(h.group(1))
+        out.append(f"<h{level}>{inline(h.group(2))}</h{level}>"); continue
+    q = re.match(r"^>\s?(.*)$", line)
+    if q:
+        close_para(); close_lists(); quote.append(q.group(1)); continue
+    li = re.match(r"^(\s*)[-*]\s+(.*)$", line)
+    if li:
+        close_para(); close_quote()
+        depth = len(li.group(1)) // 2 + 1
+        if depth > len(stack) + 1:
+            depth = len(stack) + 1
+        if depth <= len(stack):
+            close_lists(depth)
+            out.append("</li><li>" + inline(li.group(2)))
+        else:
+            out.append("<ul><li>" + inline(li.group(2)))
+            stack.append(depth)
+        continue
+    if stack and raw.startswith(" "):
+        out.append("<br>" + inline(line.strip())); continue
+    close_lists(); close_quote(); para.append(line.strip())
+close_all()
+
+repo = "https://github.com/shelfsmith/stacknest"
+out.append(f'<p>全文は <a href="{repo}/blob/main/CHANGELOG.md">CHANGELOG.md</a>'
+           f'（<a href="{repo}/blob/main/CHANGELOG.en.md">English: CHANGELOG.en.md</a>）と '
+           f'<a href="{repo}/releases/tag/{html.escape(tag)}">リリースのページ</a>にあります。</p>')
+print("\n".join(out))
+PY
+    [[ -s "$WORK/archives/StackNest-${TAG}.html" ]] || die "リリースノートの HTML を作れませんでした"
+
+    cp "$WORK/dl/$ZIP" "$WORK/archives/$ZIP"
+    (( HAVE_PREV == 0 )) || cp "$PREV" "$LOCAL_APPCAST"
+
+    echo "publish-release: これから generate_appcast がキーチェーンの鍵（アカウント ${KEY_ACCOUNT}）で署名します。" >&2
+    echo "publish-release: キーチェーンの許可のダイアログが出たら「許可」（Allow）を選んでください。「常に許可」（Always Allow）は選ばないでください。" >&2
+    "$SPARKLE_BIN/generate_appcast" \
+        --account "$KEY_ACCOUNT" \
+        --download-url-prefix "https://github.com/${REPO}/releases/download/${TAG}/" \
+        --embed-release-notes \
+        --full-release-notes-url "https://github.com/${REPO}/releases/tag/${TAG}" \
+        --link "$SITE_URL" \
+        --maximum-versions 0 \
+        "$WORK/archives" || die "generate_appcast が失敗しました"
+
+    # Check what will be uploaded; the file is signed, so it is never edited after this point.
+    [[ -f "$LOCAL_APPCAST" ]] || die "appcast.xml ができていません"
+    zip_len="$(stat -f %z "$WORK/dl/$ZIP")"
+    load_appcast "$LOCAL_APPCAST" "作った appcast"
+    [[ "$AC_items" == "$((prev_items + 1))" ]] || die "作った appcast の項目が ${AC_items} 件です（期待 $((prev_items + 1)) 件。履歴が落ちた可能性）"
+    [[ "$AC_top_version" == "$build" ]] || die "作った appcast の先頭の sparkle:version（${AC_top_version}）が $build ではありません"
+    [[ "$AC_top_short" == "$VERSION" ]] || die "作った appcast の先頭の版（${AC_top_short}）が $VERSION ではありません"
+    [[ "$AC_top_url" == "https://github.com/${REPO}/releases/download/${TAG}/${ZIP}" ]] \
+        || die "作った appcast の zip の URL が違います: $AC_top_url"
+    [[ "$AC_top_length" == "$zip_len" ]] || die "作った appcast の長さ（${AC_top_length}）が zip（${zip_len}）と違います"
+    [[ "$AC_top_ed" == yes ]] || die "作った appcast の zip に EdDSA の署名がありません"
+    [[ "$AC_signed" == yes ]] || die "作った appcast に署名（sparkle-signatures）がありません"
+    [[ "$AC_script" == no ]] || die "作った appcast に script か javascript: があります"
+    log "appcast を確かめました（$AC_items 件・先頭 $VERSION ($build)・長さ ${zip_len}）"
+
+    (cd "$WORK/archives" && "$GUARD" release upload "$TAG" appcast.xml --repo "$REPO" --clobber) \
+        || die "appcast.xml を下書きに添付できませんでした（まだ公開していません）"
+    log "appcast.xml を下書きに添付しました"
+fi
+
+# --- 5. publish --------------------------------------------------------------------------------
+
+require_single_draft
+if (( PRERELEASE == 0 )); then
+    (cd "$WORK" && "$GUARD" release edit "$TAG" --repo "$REPO" --draft=false --latest) \
+        || die "公開に失敗しました（下書きのまま・appcast.xml は添付済み）"
+else
+    (cd "$WORK" && "$GUARD" release edit "$TAG" --repo "$REPO" --draft=false --prerelease --latest=false) \
+        || die "公開に失敗しました（下書きのまま）"
+fi
+log "$TAG を公開しました"
+
+# --- 6. after publishing -----------------------------------------------------------------------
+
+published_fail() {
+    {
+        echo "publish-release: 失敗: $*"
+        echo "  $TAG はすでに公開済みです。次を確かめてください:"
+        echo "  - https://github.com/${REPO}/releases/tag/${TAG} に appcast.xml が添付されているか"
+        echo "  - 添付が違う・無いときは、作業の場所の appcast.xml（${LOCAL_APPCAST}）を"
+        echo "    (cd $WORK/archives && Scripts/gh-guarded.sh release upload $TAG appcast.xml --repo $REPO --clobber) で入れ直す"
+        echo "  - 直せないときは、一つ前の安定版を Latest に戻す（gh-guarded.sh release edit <前のタグ> --repo $REPO --latest）と、"
+        echo "    利用者のフィードは前の appcast に戻ります"
+    } >&2
+    exit 1
+}
+
+if (( PRERELEASE == 1 )); then
+    latest="$(gh api "repos/${REPO}/releases/latest" --jq .tag_name)" || published_fail "最新のリリースを読めません"
+    [[ "$latest" != "$TAG" ]] || published_fail "プレリリースが Latest になっています（フィードが 404 になります）"
+    log "完了（プレリリース・appcast なし・Latest は $latest のまま）"
+    exit 0
+fi
+
+PUBLISHED="$WORK/published-appcast.xml"
+ok=0
+for attempt in 1 2 3 4 5; do
+    pcode="$(curl -sSL --retry 2 -o "$PUBLISHED" -w '%{http_code}' "$FEED_URL")" || pcode="error"
+    if [[ "$pcode" == 200 ]] && cmp -s "$PUBLISHED" "$LOCAL_APPCAST"; then
+        ok=1
+        break
+    fi
+    log "公開後の appcast がまだ一致しません（HTTP ${pcode}・$attempt 回目）。待ってから取り直します"
+    sleep 5
+done
+(( ok == 1 )) || published_fail "$FEED_URL が添付した appcast.xml と一致しません"
+load_appcast "$PUBLISHED" "公開後の appcast"
+[[ "$AC_top_version" == "$build" && "$AC_top_short" == "$VERSION" \
+   && "$AC_top_url" == "https://github.com/${REPO}/releases/download/${TAG}/${ZIP}" \
+   && "$AC_top_length" == "$zip_len" && "$AC_signed" == yes ]] \
+    || published_fail "公開後の appcast の先頭の項目が期待と違います"
+log "完了: $FEED_URL の先頭は $VERSION ($build)・${ZIP}（$zip_len バイト）・署名あり"

@@ -1,0 +1,613 @@
+"""Scripts/release/publish-release.sh の試験（偽のコマンドで動かし、GitHub にもキーチェーンにも触れない）。
+
+偽物の置き方（2 通りを使い分ける）:
+  - PATH の先頭の偽物: gh・curl・security・sleep と、Sparkle の generate_appcast（偽の SPARKLE_BIN に置く）。
+    PATH は「偽物の bin:/usr/bin:/bin:/usr/sbin:/sbin」だけにして、本物の gh（/usr/local/bin や
+    /opt/homebrew/bin にある）へ落ちないようにする。
+  - スクリプトがパスで呼ぶ部品（Scripts/gh-guarded.sh・Scripts/release/check-release-app.sh・
+    Scripts/release/fetch-sparkle-tools.sh）: publish-release.sh を一時の Scripts/release/ に写し、その隣に
+    偽物を置く。本番のスクリプトには差し替えの環境変数を設けない（番人を外す道を作らない）。
+偽の gh-guarded.sh は STACKNEST_FAKE_GUARDED=1 を付けて偽の gh を呼ぶ。偽の gh はすべての呼び出しを
+calls.jsonl に記録するので、書き込みが番人を通ったかを確かめられる。
+
+  python3 -m unittest Scripts/tests/test_publish_release.py
+"""
+
+import json
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+SCRIPT = Path(__file__).resolve().parents[1] / "release" / "publish-release.sh"
+REPO = "shelfsmith/stacknest"
+FEED = f"https://github.com/{REPO}/releases/latest/download/appcast.xml"
+PY = sys.executable
+
+CHANGELOG = """# Changelog
+
+## [0.19.0-rc.1] - 2026-12-20 — 試し
+
+### Added
+
+- 試しの版です。
+
+## [0.18.0] - 2026-12-10 — アップデートの確認（Phase G69）
+
+> アプリの中から新しい版を確かめられるようにした版です。
+
+### Added
+
+- **アップデートの確認**ができるようになりました（`設定 ▸ 一般`）。
+  続きの行です & <b>タグ</b> は文字のまま。
+  - 入れ子の項目と [GitHub](https://github.com/shelfsmith/stacknest) へのリンク。
+- 危ないリンク [これ](javascript:alert(1)) は文字だけ残す。<script>alert(1)</script>
+
+[0.18.0]: https://github.com/shelfsmith/stacknest/releases/tag/v0.18.0
+
+## [0.17.1] - 2026-10-19 — 前の版
+
+- 前の版の項目。
+"""
+
+# ---------------------------------------------------------------------------------------------
+# Fakes. Each is a small Python program; all of them log to $FAKE_STATE/calls.jsonl.
+
+FAKE_COMMON = r'''
+import json, os, sys, shutil
+STATE = os.environ["FAKE_STATE"]
+SC = json.load(open(os.path.join(STATE, "scenario.json")))
+def log(name):
+    with open(os.path.join(STATE, "calls.jsonl"), "a") as f:
+        f.write(json.dumps({"cmd": name, "argv": sys.argv[1:], "cwd": os.getcwd(),
+                            "guarded": os.environ.get("STACKNEST_FAKE_GUARDED") == "1"}) + "\n")
+def flag(argv, name):
+    """Value after an option (e.g. --dir X), or None."""
+    return argv[argv.index(name) + 1] if name in argv else None
+'''
+
+FAKE_GH = FAKE_COMMON + r'''
+argv = sys.argv[1:]
+log("gh")
+tag = SC["tag"]
+def jq():
+    return flag(argv, "--jq")
+if argv[:2] == ["api", "user"]:
+    print(SC["login"]); sys.exit(0)
+if argv[0] == "api":
+    ep = next(a for a in argv[1:] if not a.startswith("-") and a != jq() and a != flag(argv, "-H"))
+    if ep == f"repos/{SC['repo']}/releases":
+        assert "--paginate" in argv, argv
+        assert jq() == f'.[] | select(.tag_name == "{tag}") | .draft', jq()
+        for d in SC["releases"]:
+            print("true" if d else "false")
+        sys.exit(0)
+    if ep == f"repos/{SC['repo']}/releases/latest":
+        latest = open(os.path.join(STATE, "latest_tag")).read()
+        if jq() == ".tag_name":
+            print(latest); sys.exit(0)
+        if jq() == ".assets[].name":
+            for n in SC["latest_assets"]:
+                print(n)
+            sys.exit(0)
+    if ep == f"repos/{SC['repo']}/contents/CHANGELOG.md?ref={tag}":
+        assert flag(argv, "-H") == "Accept: application/vnd.github.raw", argv
+        sys.stdout.write(SC["changelog"]); sys.exit(0)
+    sys.stderr.write(f"fake gh: unhandled api call {argv}\n"); sys.exit(99)
+if argv[:2] == ["release", "download"]:
+    assert argv[2] == tag and flag(argv, "--repo") == SC["repo"], argv
+    dest = flag(argv, "--dir") or "."
+    pats = [argv[i + 1] for i, a in enumerate(argv) if a == "--pattern"]
+    for p in pats:
+        src = os.path.join(STATE, "assets", p)
+        if not os.path.exists(src):
+            sys.stderr.write(f"no asset {p}\n"); sys.exit(1)
+        shutil.copy(src, os.path.join(dest, p))
+    sys.exit(0)
+if argv[:2] == ["attestation", "verify"]:
+    sys.exit(SC["attest_rc"])
+if argv[:2] == ["release", "upload"]:
+    os.makedirs(os.path.join(STATE, "uploaded"), exist_ok=True)
+    for a in argv[3:]:
+        if not a.startswith("-") and a != flag(argv, "--repo"):
+            shutil.copy(os.path.join(os.getcwd(), a), os.path.join(STATE, "uploaded", os.path.basename(a)))
+    sys.exit(0)
+if argv[:2] == ["release", "edit"]:
+    if "--draft=false" in argv and "--latest" in argv:
+        open(os.path.join(STATE, "latest_tag"), "w").write(tag)
+        up = os.path.join(STATE, "uploaded", "appcast.xml")
+        served = os.path.join(STATE, "served-appcast.xml")
+        if os.path.exists(up):
+            shutil.copy(up, served)
+            if SC.get("corrupt_after_publish"):
+                with open(served, "a") as f:
+                    f.write("<!-- changed -->\n")
+        elif os.path.exists(served):
+            os.remove(served)
+    sys.exit(0)
+sys.stderr.write(f"fake gh: unhandled {argv}\n"); sys.exit(99)
+'''
+
+FAKE_CURL = FAKE_COMMON + r'''
+argv = sys.argv[1:]
+log("curl")
+out = flag(argv, "-o")
+url = argv[-1]
+fmt = flag(argv, "-w")
+if url != SC["feed"]:
+    sys.stderr.write(f"fake curl: unexpected url {url}\n"); sys.exit(6)
+served = os.path.join(STATE, "served-appcast.xml")
+if SC.get("feed_network_error"):
+    sys.stderr.write("curl: (6) Could not resolve host\n"); sys.exit(6)
+if os.path.exists(served):
+    shutil.copy(served, out); code = "200"
+else:
+    open(out, "w").write("Not Found"); code = "404"
+if fmt:
+    sys.stdout.write(fmt.replace("%{http_code}", code))
+sys.exit(0)
+'''
+
+FAKE_SECURITY = FAKE_COMMON + r'''
+log("security")
+sys.exit(SC["keychain_rc"])
+'''
+
+FAKE_SLEEP = FAKE_COMMON + r'''
+log("sleep")
+'''
+
+FAKE_CHECK_APP = FAKE_COMMON + r'''
+log("check-release-app")
+assert len(sys.argv) == 2, sys.argv           # no --allow-* options
+assert os.path.isdir(os.path.join(sys.argv[1], "Contents")), sys.argv
+sys.exit(SC["check_rc"])
+'''
+
+FAKE_FETCH_TOOLS = FAKE_COMMON + r'''
+log("fetch-sparkle-tools")
+print(os.path.join(STATE, "sparkle-bin"))
+'''
+
+FAKE_GENERATE_APPCAST = FAKE_COMMON + r'''
+import plistlib, re, zipfile
+argv = sys.argv[1:]
+log("generate_appcast")
+d = argv[-1]
+inp = os.path.join(d, "appcast.xml")
+rec = {"files": sorted(os.listdir(d)), "input": open(inp).read() if os.path.exists(inp) else None}
+json.dump(rec, open(os.path.join(STATE, "generate_appcast.json"), "w"))
+zips = [f for f in os.listdir(d) if f.endswith(".zip")]
+assert len(zips) == 1, zips
+z = zips[0]
+with zipfile.ZipFile(os.path.join(d, z)) as zf:
+    info = plistlib.loads(zf.read("StackNest.app/Contents/Info.plist"))
+html_path = os.path.join(d, z[:-4] + ".html")
+notes = open(html_path).read() if os.path.exists(html_path) else ""
+prefix = flag(argv, "--download-url-prefix") or ""
+full = flag(argv, "--full-release-notes-url")
+length = os.path.getsize(os.path.join(d, z))
+old = re.findall(r"<item>.*?</item>", rec["input"] or "", re.S)
+item = (f"<item><title>{info['CFBundleShortVersionString']}</title>"
+        + (f"<sparkle:fullReleaseNotesLink>{full}</sparkle:fullReleaseNotesLink>" if full else "")
+        + f"<sparkle:version>{info['CFBundleVersion']}</sparkle:version>"
+        + f"<sparkle:shortVersionString>{info['CFBundleShortVersionString']}</sparkle:shortVersionString>"
+        + f"<description><![CDATA[{notes}]]></description>"
+        + f'<enclosure url="{prefix}{z}" length="{SC.get("ga_length_delta", 0) + length}" '
+        + 'type="application/octet-stream" sparkle:edSignature="FAKESIG=="/></item>')
+xml = ('<?xml version="1.0" standalone="yes"?>\n'
+       '<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">'
+       '<channel><title>StackNest</title>' + item + "".join(old) + "</channel></rss>\n")
+if not SC.get("ga_unsigned"):
+    xml += "<!-- sparkle-signatures:\nedSignature: FAKEFEEDSIG==\nlength: 1\n-->\n"
+open(inp, "w").write(xml)
+'''
+
+FAKE_GUARD = r'''#!/bin/bash
+# Fake Scripts/gh-guarded.sh: refuse like the real one when the account differs, then call gh marked as guarded.
+set -euo pipefail
+echo "{\"cmd\": \"gh-guarded\", \"argv\": \"$*\"}" >> "$FAKE_STATE/calls.jsonl"
+[ "$(gh api user --jq .login)" = "shelfsmith" ] || { echo "fake guard: wrong account" >&2; exit 1; }
+STACKNEST_FAKE_GUARDED=1 exec gh "$@"
+'''
+
+
+def appcast(items):
+    """Published appcast with the given (build, short) items, newest first."""
+    body = "".join(
+        f"<item><title>{s}</title><sparkle:version>{b}</sparkle:version>"
+        f"<sparkle:shortVersionString>{s}</sparkle:shortVersionString>"
+        f'<enclosure url="https://github.com/{REPO}/releases/download/v{s}/StackNest-v{s}.zip" '
+        f'length="10" type="application/octet-stream" sparkle:edSignature="OLD=="/></item>'
+        for b, s in items)
+    return ('<?xml version="1.0" standalone="yes"?>\n'
+            '<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">'
+            f"<channel><title>StackNest</title>{body}</channel></rss>\n"
+            "<!-- sparkle-signatures:\nedSignature: OLDFEED==\nlength: 1\n-->\n")
+
+
+class PublishReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="publish-release-test-"))
+        self.state = self.tmp / "state"
+        self.state.mkdir()
+        (self.state / "assets").mkdir()
+        self.root = self.tmp / "repo"
+        rel = self.root / "Scripts" / "release"
+        rel.mkdir(parents=True)
+        if SCRIPT.exists():
+            shutil.copy(SCRIPT, rel / "publish-release.sh")
+        self.script = rel / "publish-release.sh"
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        sparkle = self.state / "sparkle-bin"
+        sparkle.mkdir()
+        self.home = self.tmp / "home"
+        (self.home / "Library" / "Keychains").mkdir(parents=True)
+        self.tmpdir = self.tmp / "tmpdir"
+        self.tmpdir.mkdir()
+
+        def py(path, body):
+            path.write_text(f"#!{PY}\n" + body)
+            path.chmod(0o755)
+        py(self.bin / "gh", FAKE_GH)
+        py(self.bin / "curl", FAKE_CURL)
+        py(self.bin / "security", FAKE_SECURITY)
+        py(self.bin / "sleep", FAKE_SLEEP)
+        py(sparkle / "generate_appcast", FAKE_GENERATE_APPCAST)
+        py(rel / "check-release-app.sh", FAKE_CHECK_APP)
+        py(rel / "fetch-sparkle-tools.sh", FAKE_FETCH_TOOLS)
+        guard = self.root / "Scripts" / "gh-guarded.sh"
+        guard.write_text(FAKE_GUARD)
+        guard.chmod(0o755)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # -- scenario -----------------------------------------------------------------------------
+
+    def scenario(self, tag="v0.18.0", short=None, build="19", prev=((18, "0.17.1"),), **over):
+        """Write the fakes' scenario and the draft's assets; return the scenario dict."""
+        short = short if short is not None else tag[1:]
+        sc = {
+            "tag": tag, "repo": REPO, "feed": FEED, "login": "shelfsmith", "releases": [True],
+            "attest_rc": 0, "check_rc": 0, "keychain_rc": 0, "latest_assets": ["StackNest-v0.17.1.zip"],
+            "changelog": CHANGELOG,
+        }
+        sc.update(over)
+        (self.state / "scenario.json").write_text(json.dumps(sc))
+        (self.state / "latest_tag").write_text("v0.17.1")
+        if prev:
+            (self.state / "served-appcast.xml").write_text(appcast(prev))
+            sc["latest_assets"] = sc["latest_assets"] + ["appcast.xml"]
+            (self.state / "scenario.json").write_text(json.dumps(sc))
+        # The draft's zip: StackNest.app with the given versions.
+        work = self.tmp / "zipwork"
+        app = work / "StackNest.app" / "Contents"
+        app.mkdir(parents=True)
+        with open(app / "Info.plist", "wb") as f:
+            plistlib.dump({"CFBundleShortVersionString": short, "CFBundleVersion": build,
+                           "CFBundleIdentifier": "app.shelfsmith.stacknest"}, f)
+        zip_name = f"StackNest-{tag}.zip"
+        zip_path = self.state / "assets" / zip_name
+        subprocess.run(["ditto", "-c", "-k", "--keepParent", str(work / "StackNest.app"), str(zip_path)],
+                       check=True)
+        digest = subprocess.run(["shasum", "-a", "256", str(zip_path)], capture_output=True, text=True,
+                                check=True).stdout.split()[0]
+        (self.state / "assets" / f"{zip_name}.sha256").write_text(f"{digest}  {zip_name}\n")
+        self.zip_path = zip_path
+        return sc
+
+    def run_script(self, tag="v0.18.0"):
+        env = {
+            "PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin",
+            "HOME": str(self.home), "TMPDIR": str(self.tmpdir), "FAKE_STATE": str(self.state),
+            "LANG": "en_US.UTF-8",
+        }
+        return subprocess.run(["/bin/bash", str(self.script), tag], capture_output=True, text=True,
+                              env=env, cwd=str(self.tmp))
+
+    def calls(self, cmd=None):
+        p = self.state / "calls.jsonl"
+        rows = [json.loads(line) for line in p.read_text().splitlines()] if p.exists() else []
+        return [r for r in rows if cmd is None or r["cmd"] == cmd]
+
+    def gh_calls(self, *prefix):
+        return [c for c in self.calls("gh") if c["argv"][:len(prefix)] == list(prefix)]
+
+    def writes(self):
+        """gh calls that change GitHub."""
+        out = []
+        for c in self.calls("gh"):
+            a = c["argv"]
+            if a[:1] == ["release"] and a[1:2] and a[1] in ("create", "edit", "upload", "delete", "delete-asset"):
+                out.append(c)
+            elif a[:1] == ["api"] and any(x in a for x in ("-X", "--method", "-f", "-F", "--field", "--input")):
+                out.append(c)
+        return out
+
+    def assertRefusedWithoutWrites(self, r):
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)        # a deliberate refusal, not a crash
+        self.assertEqual(self.writes(), [], r.stderr)
+
+    # -- refusals -----------------------------------------------------------------------------
+
+    def test_script_exists_and_is_executable(self):
+        self.assertTrue(SCRIPT.exists(), SCRIPT)
+        self.assertTrue(os.access(SCRIPT, os.X_OK))
+
+    def test_refusesBadTag(self):
+        self.scenario()
+        for bad in ("0.18.0", "v0.18", "v0.18.0;rm", "v0.18.0 x", "../v0.18.0"):
+            r = self.run_script(bad)
+            self.assertEqual(r.returncode, 2, bad)
+        self.assertEqual(self.calls("gh"), [])
+
+    def test_refusesWhenNotShelfsmith(self):
+        self.scenario(login="someone-else")
+        r = self.run_script()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.gh_calls("release", "download"), [])
+        self.assertIn("shelfsmith", r.stderr)
+
+    def test_refusesWhenKeychainLocked(self):
+        self.scenario(keychain_rc=36)
+        r = self.run_script()
+        self.assertRefusedWithoutWrites(r)
+        self.assertIn("security unlock-keychain", r.stderr)
+        self.assertIn("login.keychain-db", r.stderr)
+        sec = self.calls("security")
+        self.assertEqual(sec[0]["argv"][0], "show-keychain-info")
+        self.assertEqual(self.gh_calls("release", "download"), [])
+
+    def test_refusesWhenNoDraft(self):
+        self.scenario(releases=[])
+        self.assertRefusedWithoutWrites(self.run_script())
+        self.assertEqual(self.gh_calls("release", "download"), [])
+
+    def test_refusesWhenMultipleDrafts(self):
+        self.scenario(releases=[True, True])
+        r = self.run_script()
+        self.assertRefusedWithoutWrites(r)
+        self.assertEqual(self.gh_calls("release", "download"), [])
+        self.assertIn("2", r.stderr)
+
+    def test_refusesWhenTagAlreadyPublished(self):
+        self.scenario(releases=[True, False])
+        self.assertRefusedWithoutWrites(self.run_script())
+
+    def test_refusesWhenAttestationFails(self):
+        self.scenario(attest_rc=1)
+        self.assertRefusedWithoutWrites(self.run_script())
+        self.assertEqual(self.calls("generate_appcast"), [])
+
+    def test_attestationPinsRepoWorkflowAndTag(self):
+        self.scenario()
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        (att,) = self.gh_calls("attestation", "verify")
+        a = att["argv"]
+        self.assertTrue(a[2].endswith("StackNest-v0.18.0.zip"))
+        self.assertEqual(a[a.index("--repo") + 1], REPO)
+        self.assertEqual(a[a.index("--signer-workflow") + 1], f"{REPO}/.github/workflows/release.yml")
+        self.assertEqual(a[a.index("--source-ref") + 1], "refs/tags/v0.18.0")
+
+    def test_refusesWhenShaMismatch(self):
+        self.scenario()
+        sha = self.state / "assets" / "StackNest-v0.18.0.zip.sha256"
+        sha.write_text("0" * 64 + "  StackNest-v0.18.0.zip\n")
+        self.assertRefusedWithoutWrites(self.run_script())
+
+    def test_refusesWhenShaFileNamesAnotherFile(self):
+        self.scenario()
+        sha = self.state / "assets" / "StackNest-v0.18.0.zip.sha256"
+        digest = sha.read_text().split()[0]
+        sha.write_text(f"{digest}  StackNest-v0.17.1.zip\n")
+        self.assertRefusedWithoutWrites(self.run_script())
+
+    def test_refusesWhenSignerDiffers(self):
+        self.scenario(check_rc=1)
+        self.assertRefusedWithoutWrites(self.run_script())
+        self.assertEqual(len(self.calls("check-release-app")), 1)
+        self.assertEqual(self.calls("generate_appcast"), [])
+
+    def test_refusesWhenVersionDiffers(self):
+        self.scenario(short="0.18.1")
+        r = self.run_script()
+        self.assertRefusedWithoutWrites(r)
+        self.assertIn("0.18.1", r.stderr)
+
+    def test_rejectsNonIncreasingBuild(self):
+        for build in ("18", "17"):
+            with self.subTest(build=build):
+                self.setUp()
+                self.scenario(build=build, prev=((18, "0.17.1"), (17, "0.17.0")))
+                r = self.run_script()
+                self.assertRefusedWithoutWrites(r)
+                self.assertEqual(self.calls("generate_appcast"), [])
+
+    def test_rejectsNonNumericBuild(self):
+        self.scenario(build="19a")
+        self.assertRefusedWithoutWrites(self.run_script())
+
+    def test_refusesWhenFeedUnreachable(self):
+        # A network failure must not be mistaken for "no appcast yet" (that would drop the history).
+        self.scenario(feed_network_error=True)
+        self.assertRefusedWithoutWrites(self.run_script())
+
+    def test_refusesWhenFeedMissingButLatestReleaseHasAppcast(self):
+        self.scenario(prev=None, latest_assets=["StackNest-v0.17.1.zip", "appcast.xml"])
+        self.assertRefusedWithoutWrites(self.run_script())
+
+    def test_refusesUnsignedAppcast(self):
+        self.scenario(ga_unsigned=True)
+        r = self.run_script()
+        self.assertRefusedWithoutWrites(r)
+        self.assertEqual(len(self.calls("generate_appcast")), 1)
+
+    def test_refusesAppcastWithWrongLength(self):
+        self.scenario(ga_length_delta=1)
+        self.assertRefusedWithoutWrites(self.run_script())
+
+    # -- success paths ------------------------------------------------------------------------
+
+    def test_stablePublishesWithAppcast(self):
+        self.scenario()
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        gh = self.calls("gh")
+        idx = {i: c for i, c in enumerate(gh)}
+        upload = [i for i, c in idx.items() if c["argv"][:2] == ["release", "upload"]]
+        edit = [i for i, c in idx.items() if c["argv"][:2] == ["release", "edit"]]
+        self.assertEqual(len(upload), 1)
+        self.assertEqual(len(edit), 1)
+        self.assertLess(upload[0], edit[0])
+        up = gh[upload[0]]["argv"]
+        self.assertEqual(up[2], "v0.18.0")
+        self.assertIn("appcast.xml", up)
+        self.assertEqual(up[up.index("--repo") + 1], REPO)
+        self.assertFalse(any(a.startswith("/") for a in up), up)    # relative paths only (identifier guard)
+        ed = gh[edit[0]]["argv"]
+        self.assertEqual(ed[2], "v0.18.0")
+        self.assertIn("--draft=false", ed)
+        self.assertIn("--latest", ed)
+        self.assertNotIn("--prerelease", ed)
+        self.assertEqual(ed[ed.index("--repo") + 1], REPO)
+        # The feed is fetched again after publishing and matches what was uploaded.
+        all_calls = self.calls()
+        edit_pos = next(i for i, c in enumerate(all_calls) if c["cmd"] == "gh" and c["argv"][:2] == ["release", "edit"])
+        self.assertTrue(any(c["cmd"] == "curl" and c["argv"][-1] == FEED for c in all_calls[edit_pos:]))
+        self.assertEqual((self.state / "served-appcast.xml").read_text(),
+                         (self.state / "uploaded" / "appcast.xml").read_text())
+        # Work happened outside the repo (under TMPDIR).
+        tmpdir = os.path.realpath(self.tmpdir)
+        self.assertTrue(os.path.realpath(gh[upload[0]]["cwd"]).startswith(tmpdir), gh[upload[0]]["cwd"])
+        ga = self.calls("generate_appcast")[0]["argv"]
+        self.assertTrue(os.path.realpath(ga[-1]).startswith(tmpdir), ga[-1])
+        self.assertFalse(list(self.root.rglob("*.zip")))
+
+    def test_usesMaximumVersionsZero(self):
+        self.scenario()
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        (ga,) = self.calls("generate_appcast")
+        a = ga["argv"]
+        self.assertEqual(a[a.index("--maximum-versions") + 1], "0")
+        self.assertEqual(a[a.index("--account") + 1], "stacknest")
+        self.assertNotIn("--ed-key-file", a)
+        self.assertEqual(a[a.index("--download-url-prefix") + 1],
+                         f"https://github.com/{REPO}/releases/download/v0.18.0/")
+        self.assertEqual(a[a.index("--full-release-notes-url") + 1],
+                         f"https://github.com/{REPO}/releases/tag/v0.18.0")
+        self.assertIn("--embed-release-notes", a)
+        rec = json.loads((self.state / "generate_appcast.json").read_text())
+        self.assertEqual(rec["input"], appcast(((18, "0.17.1"),)))      # previous feed passed as history
+        self.assertEqual(rec["files"], ["StackNest-v0.18.0.html", "StackNest-v0.18.0.zip", "appcast.xml"])
+        uploaded = (self.state / "uploaded" / "appcast.xml").read_text()
+        self.assertIn("<sparkle:version>18</sparkle:version>", uploaded)     # history kept
+        self.assertIn("<sparkle:version>19</sparkle:version>", uploaded)
+
+    def test_keychainDialogNoticeBeforeGenerateAppcast(self):
+        self.scenario()
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = r.stdout + r.stderr
+        self.assertIn("Always Allow", out)
+        self.assertIn("「許可」", out)
+
+    def test_releaseNotesAreStaticHtmlFromChangelog(self):
+        self.scenario()
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        uploaded = (self.state / "uploaded" / "appcast.xml").read_text()
+        notes = uploaded.split("<![CDATA[", 1)[1].split("]]>", 1)[0]
+        self.assertIn("アップデートの確認", notes)
+        self.assertIn("<strong>アップデートの確認</strong>", notes)
+        self.assertIn("<code>設定 ▸ 一般</code>", notes)
+        self.assertIn('<a href="https://github.com/shelfsmith/stacknest">GitHub</a>', notes)
+        self.assertIn("&lt;b&gt;タグ&lt;/b&gt;", notes)
+        self.assertIn("&amp;", notes)
+        self.assertNotIn("<script", notes.lower())
+        hrefs = [seg.split('"')[0] for seg in notes.split('href="')[1:]]
+        self.assertTrue(hrefs)
+        for h in hrefs:
+            self.assertTrue(h.startswith("https://"), h)               # no javascript: or other schemes
+        self.assertNotIn("前の版の項目", notes)                    # only this version's section
+        self.assertNotIn("試しの版です", notes)
+        self.assertNotIn("[0.18.0]: https", notes)                # link definitions dropped
+        self.assertIn("CHANGELOG.en.md", notes)
+        self.assertNotIn("<body", notes.lower())
+        self.assertNotIn("<!doctype", notes.lower())
+
+    def test_refusesWhenChangelogSectionMissing(self):
+        self.scenario(changelog="# Changelog\n\n## [0.17.1] - x\n\n- a\n")
+        self.assertRefusedWithoutWrites(self.run_script())
+
+    def test_firstSparkleReleaseAllowedWithoutFeed(self):
+        self.scenario(prev=None)
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("appcast", (r.stdout + r.stderr).lower())
+        rec = json.loads((self.state / "generate_appcast.json").read_text())
+        self.assertIsNone(rec["input"])
+        self.assertEqual(len(self.gh_calls("release", "upload")), 1)
+
+    def test_prereleaseSkipsAppcast(self):
+        self.scenario(tag="v0.19.0-rc.1", build="20")
+        r = self.run_script("v0.19.0-rc.1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.calls("generate_appcast"), [])
+        self.assertEqual(self.calls("fetch-sparkle-tools"), [])
+        self.assertEqual(self.gh_calls("release", "upload"), [])
+        (ed,) = self.gh_calls("release", "edit")
+        a = ed["argv"]
+        self.assertEqual(a[2], "v0.19.0-rc.1")
+        self.assertIn("--draft=false", a)
+        self.assertIn("--prerelease", a)
+        self.assertNotIn("--latest", a)
+        self.assertIn("--latest=false", a)
+        self.assertEqual(len(self.calls("check-release-app")), 1)
+        self.assertEqual(len(self.gh_calls("attestation", "verify")), 1)
+
+    def test_prereleaseStillRejectsNonIncreasingBuild(self):
+        self.scenario(tag="v0.19.0-rc.1", build="18")
+        self.assertRefusedWithoutWrites(self.run_script("v0.19.0-rc.1"))
+
+    def test_writesUseGhGuarded(self):
+        for tag, build in (("v0.18.0", "19"), ("v0.19.0-rc.1", "20")):
+            with self.subTest(tag=tag):
+                self.setUp()
+                self.scenario(tag=tag, build=build)
+                r = self.run_script(tag)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                writes = self.writes()
+                self.assertTrue(writes)
+                for w in writes:
+                    self.assertTrue(w["guarded"], w)
+        text = SCRIPT.read_text()
+        for line in text.splitlines():
+            s = line.strip()
+            if s.startswith("#") or s.startswith("echo "):     # comments and printed advice
+                continue
+            for verb in ("release upload", "release edit", "release create", "release delete"):
+                if verb in s:
+                    self.assertIn("$GUARD", s, s)
+
+    def test_failsLoudlyWhenPublishedFeedDiffers(self):
+        self.scenario(corrupt_after_publish=True)
+        r = self.run_script()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(len(self.gh_calls("release", "edit")), 1)     # it was published
+        self.assertIn("公開済み", r.stderr)
+        self.assertGreater(len(self.calls("sleep")), 0)                 # it retried before giving up
+
+
+if __name__ == "__main__":
+    unittest.main()
