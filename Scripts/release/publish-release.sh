@@ -34,6 +34,7 @@
 
 set -euo pipefail
 unset GITHUB_TOKEN GH_TOKEN   # they would override the active gh account
+unset STACKNEST_TEST_DR_FILE  # test-only override of check-release-app.sh's expected requirement
 
 REPO="shelfsmith/stacknest"
 EXPECTED_LOGIN="shelfsmith"
@@ -426,8 +427,8 @@ published_fail() {
         echo "  $TAG はすでに公開済みです。次を確かめてください:"
         echo "  - https://github.com/${REPO}/releases/tag/${TAG} に appcast.xml が添付されているか"
         echo "  - 添付が違う・無いときは、作業の場所の appcast.xml（${LOCAL_APPCAST}）を"
-        echo "    (cd $WORK/archives && Scripts/gh-guarded.sh release upload $TAG appcast.xml --repo $REPO --clobber) で入れ直す"
-        echo "  - 直せないときは、一つ前の安定版を Latest に戻す（gh-guarded.sh release edit <前のタグ> --repo $REPO --latest）と、"
+        echo "    (cd $WORK/archives && $GUARD release upload $TAG appcast.xml --repo $REPO --clobber) で入れ直す"
+        echo "  - 直せないときは、一つ前の安定版を Latest に戻す（$GUARD release edit <前のタグ> --repo $REPO --latest）と、"
         echo "    利用者のフィードは前の appcast に戻ります"
     } >&2
     exit 1

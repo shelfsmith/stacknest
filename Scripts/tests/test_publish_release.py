@@ -769,6 +769,17 @@ class PublishReleaseTests(unittest.TestCase):
         self.assertEqual(len(self.gh_calls("release", "edit")), 1)     # it was published
         self.assertIn("公開済み", r.stderr)
         self.assertGreater(len(self.calls("sleep")), 0)                 # it retried before giving up
+        # The recovery commands name the guard by its absolute path (they are run after a cd).
+        guard = f"{self.root}/Scripts/gh-guarded.sh"
+        self.assertIn(f"{guard} release upload v0.18.0 appcast.xml --repo {REPO} --clobber", r.stderr)
+        self.assertIn(f"{guard} release edit <前のタグ> --repo {REPO} --latest", r.stderr)
+
+    def test_testDrOverrideNeverReachesTheCheck(self):
+        # The fake check-release-app.sh asserts STACKNEST_TEST_DR_FILE is not in its environment.
+        self.scenario()
+        r = self.run_script(STACKNEST_TEST_DR_FILE=str(self.tmp / "dr.txt"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(self.calls("check-release-app")), 1)
 
 
 if __name__ == "__main__":

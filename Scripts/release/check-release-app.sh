@@ -20,13 +20,16 @@
 #      Scripts/release/sparkle-public-key.txt と一致。--allow-test-feed のときだけ
 #      SUFeedURL と SUPublicEDKey に別の値を許す（ほかのキーは同じく確かめる）
 #   7. 主バイナリと helper が x86_64 と arm64 の両方を持つ
-#   8. app の designated requirement が Scripts/release/designated-requirement.txt と完全に一致する
+#   8. app の designated requirement が Scripts/release/designated-requirement.txt と完全に一致し、
+#      app の署名がその requirement を実際に満たす（codesign --verify -R）。文字の一致だけでは、
+#      -r で好きな requirement を書き込んだ ad-hoc の署名も通ってしまう
 #      （証明書の名前だけでなく leaf のハッシュまで見る。同じ名前で作り直した証明書や取り違えた
 #      secret で署名すると designated requirement が変わり、利用者の TCC の許可が失効するため）
 #
 # --allow-adhoc は Scripts/tests/test_release_scripts.py 専用（本物の証明書の無い試験で
 # ad-hoc 署名を Authority の代わりに認め、8 を飛ばす）。リリースや dist の確認では付けない。
-# 環境変数 STACKNEST_TEST_DR_FILE も試験専用（8 で比べる期待値のファイルを差し替える）。
+# 環境変数 STACKNEST_TEST_DR_FILE も試験専用（8 で比べる期待値のファイルを差し替える）。設定されていると
+# 「TEST MODE」の行を出す。publish-release.sh は最初にこの変数を消す。
 
 set -uo pipefail
 
@@ -34,6 +37,9 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 KEY_FILE="$SCRIPT_DIR/sparkle-public-key.txt"
 ENT_FILE="$SCRIPT_DIR/StackNest.entitlements"
 DR_FILE="${STACKNEST_TEST_DR_FILE:-$SCRIPT_DIR/designated-requirement.txt}"
+if [[ -n "${STACKNEST_TEST_DR_FILE:-}" ]]; then
+    echo "check-release-app: TEST MODE: STACKNEST_TEST_DR_FILE=$STACKNEST_TEST_DR_FILE replaces designated-requirement.txt (never for a release)" >&2
+fi
 AUTHORITY="StackNest Self-Signed"
 FEED_URL="https://github.com/shelfsmith/stacknest/releases/latest/download/appcast.xml"
 
@@ -214,6 +220,10 @@ if [[ $ALLOW_ADHOC -eq 0 ]]; then
         got_dr="$(codesign -d -r- "$APP" 2>&1 | sed -n 's/^\(# \)\{0,1\}designated => //p')"
         [[ "$got_dr" == "$want_dr" ]] \
             || fail "designated requirement is '${got_dr:-none}', expected '$want_dr' (from $DR_FILE)"
+        # The text can be declared with -r by any signer; the signature must actually satisfy it.
+        if ! out="$(codesign --verify "-R=$want_dr" "$APP" 2>&1)"; then
+            fail "the app does not satisfy its designated requirement '$want_dr' (from $DR_FILE): $out"
+        fi
     fi
 fi
 

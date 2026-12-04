@@ -366,6 +366,26 @@ class CheckRejects(Base):
         self.assertEqual(code, 1, out)  # still ad-hoc, so the Authority check fails
         self.assertNotIn("designated requirement", out)
 
+    def test_test_dr_override_is_announced(self):
+        dr = self.tmp / "dr.txt"
+        code, out = self.check_with_dr_file(self.actual_dr())
+        self.assertIn("TEST MODE: STACKNEST_TEST_DR_FILE", out)
+        self.assertIn(str(dr), out)
+        code, out = self.run_script(CHECK, self.app)
+        self.assertNotIn("STACKNEST_TEST_DR_FILE", out)
+
+    def test_declared_requirement_must_be_satisfied(self):
+        # An ad-hoc signature can declare any designated requirement with -r, so the printed requirement
+        # matches the release one word for word; the signature itself does not satisfy it.
+        subprocess.run(["codesign", "--force", "--options", "runtime", "--sign", "-",
+                        "--entitlements", str(ENT_FILE), f"-r=designated => {RELEASE_DR}", str(self.app)],
+                       check=True, capture_output=True)
+        self.assertEqual(self.actual_dr(), RELEASE_DR)
+        code, out = self.run_script(CHECK, self.app)
+        self.assertEqual(code, 1, out)
+        self.assertIn("does not satisfy its designated requirement", out)
+        self.assertNotIn("designated requirement is '", out)       # the text compare alone would pass
+
     def test_release_dr_check_is_skipped_only_with_the_test_flag(self):
         code, out = self.run_script(CHECK, self.app)
         self.assertIn("designated requirement", out)
