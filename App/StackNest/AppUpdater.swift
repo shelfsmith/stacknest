@@ -9,7 +9,8 @@ import Sparkle
 ///   Info.plist より優先する（古い API の名残）ので、作るたびに defaults の値を消し、デリゲートの
 ///   `feedURLString(for:)` からも Info.plist の値を返す。
 /// - 更新の確認で Mac の情報を送らない（spec の反目標）。Sparkle は `SUSendProfileInfo` も defaults を
-///   Info.plist より優先して読むので、`SUFeedURL` と一緒に defaults の値を消す。
+///   Info.plist より優先して読むので、`SUFeedURL` と一緒に defaults の値を消す。起動の後に defaults へ
+///   書かれても送らないように、デリゲートの `allowedSystemProfileKeys(for:)` は空の配列を返す。
 /// - フィードは HTTPS だけを受け付ける。`feedURLString(for:)` が nil を返しても Sparkle は Info.plist の値へ
 ///   戻って確認してしまうので、HTTPS でないときは `updater(_:mayPerform:)` で確認そのものを断る。
 /// - メニュー（「アップデートを確認…」）と設定（自動で確認するか・最後に確認した日時）は、この係の
@@ -125,6 +126,12 @@ final class AppUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     /// 配信元は Info.plist の値に固定する。HTTPS でなければ nil（確認は下の `mayPerform` で断る）。
     nonisolated func feedURLString(for updater: SPUUpdater) -> String? {
         trustedFeedURLString
+    }
+
+    /// Mac の情報（system profile）は 1 つも送らない。nil は「既定（すべて）」なので空の配列を返す。
+    /// `SUSendProfileInfo` が後から defaults に書かれても、feed の URL に何も付かない。
+    nonisolated func allowedSystemProfileKeys(for updater: SPUUpdater) -> [String]? {
+        []
     }
 
     /// Info.plist の配信元が HTTPS でなければ確認させない。

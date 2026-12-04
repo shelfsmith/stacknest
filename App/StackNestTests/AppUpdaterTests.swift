@@ -100,6 +100,19 @@ import Testing
         }
     }
 
+    /// defaults に `SUSendProfileInfo` を後から書かれても（起動時の掃除の後でも）Mac の情報は 1 つも送らない。
+    /// デリゲートの許すキーは空で、Sparkle が feed の URL に付ける情報（`systemProfileArray`）も空になる。
+    @Test func allowsNoSystemProfileKeys() throws {
+        try withScratchDefaults { defaults in
+            let updater = AppUpdater(
+                startingUpdater: false, defaults: defaults, bundle: Bundle(for: StackNestAppDelegate.self))
+            // Through the protocol: a near-miss signature would compile as an unrelated method and return nil here.
+            let delegate: any SPUUpdaterDelegate = updater
+            #expect(delegate.allowedSystemProfileKeys?(for: updater.sparkleUpdater) == [])
+            #expect(updater.sparkleUpdater.systemProfileArray.isEmpty)
+        }
+    }
+
     /// 起動していないことは Sparkle 自身の値で見る。`startUpdater` は成功すると同期で `canCheckForUpdates` を
     /// true にする（写しの `canCheckForUpdates` はメインへ回してから届くので、ここでは証拠にならない）。
     @Test func doesNotStartWhenAskedNotTo() throws {
