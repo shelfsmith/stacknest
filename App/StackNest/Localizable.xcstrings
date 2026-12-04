@@ -9998,6 +9998,16 @@
           }
         }
       }
+    },
+    "アップデートの配信元の設定が正しくないため、アップデートを確認できません。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can't check for updates because the update feed setting is not valid."
+          }
+        }
+      }
     }
   },
   "version" : "1.0"
