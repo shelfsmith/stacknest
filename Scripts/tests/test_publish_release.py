@@ -48,6 +48,7 @@ CHANGELOG = """# Changelog
   続きの行です & <b>タグ</b> は文字のまま。
   - 入れ子の項目と [GitHub](https://github.com/shelfsmith/stacknest) へのリンク。
 - 危ないリンク [これ](javascript:alert(1)) は文字だけ残す。<script>alert(1)</script>
+- JavaScript: 本文の中の語としては使ってよい。
 
 [0.18.0]: https://github.com/shelfsmith/stacknest/releases/tag/v0.18.0
 
@@ -207,6 +208,7 @@ xml = ('<?xml version="1.0" standalone="yes"?>\n'
 if not SC.get("ga_unsigned"):
     xml += "<!-- sparkle-signatures:\nedSignature: FAKEFEEDSIG==\nlength: 1\n-->\n"
 open(inp, "w").write(xml)
+sys.stderr.write("FAKE-GENERATE-APPCAST-RAN\n")
 '''
 
 FAKE_GUARD = r'''#!/bin/bash
@@ -235,6 +237,7 @@ def appcast(items):
 class PublishReleaseTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="publish-release-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)       # also covers setUp() re-run inside subtests
         self.state = self.tmp / "state"
         self.state.mkdir()
         (self.state / "assets").mkdir()
@@ -266,9 +269,6 @@ class PublishReleaseTests(unittest.TestCase):
         guard = self.root / "Scripts" / "gh-guarded.sh"
         guard.write_text(FAKE_GUARD)
         guard.chmod(0o755)
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
 
     # -- scenario -----------------------------------------------------------------------------
 
@@ -518,9 +518,10 @@ class PublishReleaseTests(unittest.TestCase):
         self.scenario()
         r = self.run_script()
         self.assertEqual(r.returncode, 0, r.stderr)
-        out = r.stdout + r.stderr
-        self.assertIn("Always Allow", out)
-        self.assertIn("「許可」", out)
+        err = r.stderr
+        self.assertIn("Always Allow", err)
+        self.assertIn("「許可」", err)
+        self.assertLess(err.index("「許可」"), err.index("FAKE-GENERATE-APPCAST-RAN"))
 
     def test_releaseNotesAreStaticHtmlFromChangelog(self):
         self.scenario()
@@ -543,6 +544,7 @@ class PublishReleaseTests(unittest.TestCase):
         self.assertNotIn("試しの版です", notes)
         self.assertNotIn("[0.18.0]: https", notes)                # link definitions dropped
         self.assertIn("CHANGELOG.en.md", notes)
+        self.assertIn("JavaScript: 本文の中の語", notes)               # plain prose does not block the release
         self.assertNotIn("<body", notes.lower())
         self.assertNotIn("<!doctype", notes.lower())
 

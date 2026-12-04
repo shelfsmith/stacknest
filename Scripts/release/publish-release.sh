@@ -162,7 +162,9 @@ if items:
     print(f"top_length={enc.get('length', '') if enc is not None else ''}")
     print(f"top_ed={'yes' if enc is not None and enc.get(SP + 'edSignature') else 'no'}")
 signed = re.search(r"<!-- sparkle-signatures:\s*\nedSignature: \S+", text) is not None
-script = re.search(r"<script|javascript:", text, re.I) is not None
+# Active content: a script element, or a link/source that is not plain https (javascript:, data:, ...).
+links = re.findall(r"""(?:href|src)\s*=\s*["']([^"']*)""", text, re.I)
+script = re.search(r"<script", text, re.I) is not None or any(not l.startswith("https://") for l in links)
 print("signed=" + ("yes" if signed else "no"))
 print("script=" + ("yes" if script else "no"))
 PY
@@ -332,7 +334,7 @@ PY
     [[ "$AC_top_length" == "$zip_len" ]] || die "作った appcast の長さ（${AC_top_length}）が zip（${zip_len}）と違います"
     [[ "$AC_top_ed" == yes ]] || die "作った appcast の zip に EdDSA の署名がありません"
     [[ "$AC_signed" == yes ]] || die "作った appcast に署名（sparkle-signatures）がありません"
-    [[ "$AC_script" == no ]] || die "作った appcast に script か javascript: があります"
+    [[ "$AC_script" == no ]] || die "作った appcast に script か https 以外のリンクがあります"
     log "appcast を確かめました（$AC_items 件・先頭 $VERSION ($build)・長さ ${zip_len}）"
 
     (cd "$WORK/archives" && "$GUARD" release upload "$TAG" appcast.xml --repo "$REPO" --clobber) \
