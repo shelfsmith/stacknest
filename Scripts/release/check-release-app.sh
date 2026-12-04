@@ -18,14 +18,19 @@
 #      Scripts/release/sparkle-public-key.txt と一致。--allow-test-feed のときだけ
 #      SUFeedURL と SUPublicEDKey に別の値を許す（ほかのキーは同じく確かめる）
 #   7. 主バイナリと helper が x86_64 と arm64 の両方を持つ
+#   8. app の designated requirement が Scripts/release/designated-requirement.txt と完全に一致する
+#      （証明書の名前だけでなく leaf のハッシュまで見る。同じ名前で作り直した証明書や取り違えた
+#      secret で署名すると designated requirement が変わり、利用者の TCC の許可が失効するため）
 #
 # --allow-adhoc は Scripts/tests/test_release_scripts.py 専用（本物の証明書の無い試験で
-# ad-hoc 署名を Authority の代わりに認める）。リリースや dist の確認では付けない。
+# ad-hoc 署名を Authority の代わりに認め、8 を飛ばす）。リリースや dist の確認では付けない。
+# 環境変数 STACKNEST_TEST_DR_FILE も試験専用（8 で比べる期待値のファイルを差し替える）。
 
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 KEY_FILE="$SCRIPT_DIR/sparkle-public-key.txt"
+DR_FILE="${STACKNEST_TEST_DR_FILE:-$SCRIPT_DIR/designated-requirement.txt}"
 AUTHORITY="StackNest Self-Signed"
 FEED_URL="https://github.com/shelfsmith/stacknest/releases/latest/download/appcast.xml"
 
@@ -165,8 +170,24 @@ check_archs() {
 check_archs "$CONTENTS/MacOS/$EXE"
 check_archs "$HELPER"
 
+# 8. Designated requirement of the app (identifier + certificate leaf hash), not just the name.
+if [[ $ALLOW_ADHOC -eq 0 ]]; then
+    if [[ ! -s "$DR_FILE" ]]; then
+        fail "designated requirement file missing or empty: $DR_FILE"
+    else
+        want_dr="$(sed -n '1p' "$DR_FILE")"
+        got_dr="$(codesign -d -r- "$APP" 2>&1 | sed -n 's/^\(# \)\{0,1\}designated => //p')"
+        [[ "$got_dr" == "$want_dr" ]] \
+            || fail "designated requirement is '${got_dr:-none}', expected '$want_dr' (from $DR_FILE)"
+    fi
+fi
+
 if [[ $FAILURES -gt 0 ]]; then
     echo "check-release-app: $FAILURES problem(s) in $APP" >&2
     exit 1
 fi
-echo "check-release-app: OK $APP"
+if [[ $ALLOW_ADHOC -eq 1 ]]; then
+    echo "check-release-app: OK (test mode --allow-adhoc: ad-hoc accepted, designated requirement not checked) $APP"
+else
+    echo "check-release-app: OK $APP"
+fi

@@ -24,6 +24,9 @@ RELEASE = Path(__file__).resolve().parents[1] / "release"
 SIGN = RELEASE / "sign-app.sh"
 CHECK = RELEASE / "check-release-app.sh"
 KEY_FILE = RELEASE / "sparkle-public-key.txt"
+DR_FILE = RELEASE / "designated-requirement.txt"
+RELEASE_DR = ('identifier "app.shelfsmith.stacknest" and certificate leaf = '
+              'H"ebe2da22499939945ab4a6e49a64019cfad905e5"')
 
 FEED = "https://github.com/shelfsmith/stacknest/releases/latest/download/appcast.xml"
 ARCHS = ["-arch", "x86_64", "-arch", "arm64"]
@@ -129,9 +132,9 @@ class Base(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="release-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def run_script(self, script, *args):
+    def run_script(self, script, *args, env=None):
         r = subprocess.run(["bash", str(script), *map(str, args)], capture_output=True,
-                           encoding="utf-8", errors="replace")
+                           encoding="utf-8", errors="replace", env=env)
         return r.returncode, r.stdout + r.stderr
 
     def sign(self, app):
@@ -158,6 +161,9 @@ class SignAndCheck(Base):
     def test_scripts_are_executable(self):
         for script in (SIGN, CHECK):
             self.assertTrue(os.access(script, os.X_OK), script)
+
+    def test_dr_file_holds_the_release_requirement(self):
+        self.assertEqual(DR_FILE.read_text().strip(), RELEASE_DR)
 
     def test_key_file_holds_the_release_public_key(self):
         self.assertEqual(release_key(), "BMbGcbw3DbZUMMc7BntclHoXeEsf9JU3avUeIeTwbAQ=")
@@ -250,6 +256,36 @@ class CheckRejects(Base):
         code, out = self.run_script(CHECK, self.app)
         self.assertEqual(code, 1, out)
         self.assertIn("StackNest Self-Signed", out)
+
+    def actual_dr(self):
+        r = subprocess.run(["codesign", "-d", "-r-", str(self.app)], capture_output=True, text=True)
+        # An ad-hoc signature has only an implicit requirement, printed as "# designated => cdhash …".
+        line = next(l for l in (r.stdout + r.stderr).splitlines() if "designated => " in l)
+        return line.split("designated => ", 1)[1]
+
+    def check_with_dr_file(self, content):
+        # Without --allow-adhoc (the DR check is skipped under it); the expected requirement comes
+        # from a test-only override of the file path, so the comparison runs on the ad-hoc app.
+        dr = self.tmp / "dr.txt"
+        dr.write_text(content + "\n")
+        env = dict(os.environ, STACKNEST_TEST_DR_FILE=str(dr))
+        return self.run_script(CHECK, self.app, env=env)
+
+    def test_designated_requirement_differs(self):
+        code, out = self.check_with_dr_file(RELEASE_DR)
+        self.assertEqual(code, 1, out)
+        self.assertIn("designated requirement", out)
+
+    def test_designated_requirement_matches(self):
+        code, out = self.check_with_dr_file(self.actual_dr())
+        self.assertEqual(code, 1, out)  # still ad-hoc, so the Authority check fails
+        self.assertNotIn("designated requirement", out)
+
+    def test_release_dr_check_is_skipped_only_with_the_test_flag(self):
+        code, out = self.run_script(CHECK, self.app)
+        self.assertIn("designated requirement", out)
+        code, out = self.check(self.app)
+        self.assertEqual(code, 0, out)
 
     def test_get_task_allow(self):
         ent = self.tmp / "debug.entitlements"
