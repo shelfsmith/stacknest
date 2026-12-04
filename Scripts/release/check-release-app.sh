@@ -10,7 +10,8 @@
 # 確かめること（違うものはすべて理由を出し、1 つでもあれば 1 で終わる）:
 #   1. codesign --verify --deep --strict が通る
 #   2. app・Sparkle の Autoupdate・Updater.app・Sparkle.framework・helper と、Contents の下の
-#      すべての Mach-O が Authority=StackNest Self-Signed で署名されている
+#      すべての Mach-O が Authority=StackNest Self-Signed で署名されている（例外は 1 つだけ: 名前の挙がって
+#      いない内側の Mach-O のうち `anchor apple` を満たす、Apple が署名したもの。3・4 も同じ）
 #   3. それらの flags に runtime（Hardened Runtime）がある
 #   4. それらの entitlements に com.apple.security.get-task-allow が無い
 #   5. Sparkle の XPCServices が無い
@@ -107,7 +108,14 @@ while IFS= read -r line; do
     case "$path" in *" (for architecture "*) continue ;; esac
     case "$CHECKED" in *"|$path|"*) continue ;; esac
     case "${line#*|}" in
-        *Mach-O*) check_code "$path" ;;
+        *Mach-O*)
+            # The one exception: nested code that Apple signed (e.g. libswiftCompatibilitySpan) keeps
+            # Apple's signature, which library validation always allows.
+            if codesign --verify -R='anchor apple' "$path" >/dev/null 2>&1; then
+                continue
+            fi
+            check_code "$path"
+            ;;
     esac
 done < <(find "$CONTENTS" -type f -print0 | xargs -0 file -N -F '|' --)
 

@@ -12,7 +12,8 @@
 # 手順:
 #   1. Sparkle.framework の XPCServices（Downloader.xpc・Installer.xpc）と最上位の symlink を外す
 #      （StackNest は sandbox ではないので使わない。spec §4.2）
-#   2. Contents/Frameworks 直下の dylib（Xcode が置く libswiftCompatibilitySpan など）
+#   2. Contents/Frameworks 直下の dylib。Apple が署名したもの（Xcode が置く libswiftCompatibilitySpan など。
+#      `anchor apple` を満たすもの）は Apple の署名のまま残し、それ以外を署名する
 #   3. Sparkle の Autoupdate → Updater.app → Sparkle.framework
 #   4. Contents/Helpers/stacknest-cli
 #   5. app 本体
@@ -44,6 +45,9 @@ XPC_LINK="$SPARKLE/XPCServices"
 
 [[ -d "$APP" ]] || die "app not found: $APP"
 [[ -f "$CONTENTS/Info.plist" ]] || die "Info.plist not found in $APP"
+# Neither the framework nor Versions/B may be a symlink: the XPCServices removal below must never
+# follow a link out of the app.
+[[ ! -L "$SPARKLE" && ! -L "$SPARKLE_B" ]] || die "Sparkle.framework or its Versions/B is a symlink: $SPARKLE"
 [[ -d "$SPARKLE_B" ]] || die "Sparkle.framework/Versions/B not found: $SPARKLE_B"
 [[ -f "$AUTOUPDATE" ]] || die "Sparkle Autoupdate not found: $AUTOUPDATE"
 [[ -d "$UPDATER" ]] || die "Sparkle Updater.app not found: $UPDATER"
@@ -62,6 +66,7 @@ if [[ -e "$XPC_DIR" || -L "$XPC_DIR" ]]; then
         *) die "refusing to remove unexpected path: $XPC_DIR" ;;
     esac
     [[ -d "$XPC_DIR" && ! -L "$XPC_DIR" ]] || die "XPCServices is not a plain directory: $XPC_DIR"
+    [[ ! -L "$SPARKLE" && ! -L "$SPARKLE_B" ]] || die "refusing to remove through a symlink: $XPC_DIR"
     log "removing $XPC_DIR"
     rm -r "$XPC_DIR"
 fi
@@ -76,7 +81,15 @@ if [[ -d "$FRAMEWORKS" ]]; then
     for item in "$FRAMEWORKS"/*; do
         case "$item" in
             "$SPARKLE") ;;
-            *.dylib) sign "$item" ;;
+            *.dylib)
+                # Keep Apple's own signature (e.g. libswiftCompatibilitySpan): library validation always
+                # allows Apple-signed code, while our self-signed identity has no Team ID.
+                if codesign --verify -R='anchor apple' "$item" >/dev/null 2>&1; then
+                    log "kept with Apple's signature: $item"
+                else
+                    sign "$item"
+                fi
+                ;;
             *) die "unexpected item in Contents/Frameworks (sign-app.sh does not know how to sign it): $item" ;;
         esac
     done

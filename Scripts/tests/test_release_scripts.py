@@ -32,6 +32,14 @@ FEED = "https://github.com/shelfsmith/stacknest/releases/latest/download/appcast
 ARCHS = ["-arch", "x86_64", "-arch", "arm64"]
 
 
+def apple_signed_dylib():
+    """Xcode のツールチェーンにある Apple 署名の単体の dylib（macOS 用の libswiftCompatibilitySpan）。"""
+    dev = subprocess.run(["xcode-select", "-p"], capture_output=True, text=True).stdout.strip()
+    found = sorted(Path(dev).glob(
+        "Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-*/macosx/libswiftCompatibilitySpan.dylib"))
+    return found[-1] if found else None
+
+
 def release_key():
     return KEY_FILE.read_text().strip() if KEY_FILE.exists() else "missing-key-file"
 
@@ -225,6 +233,55 @@ class SignAndCheck(Base):
         code, _ = self.run_script(SIGN, self.tmp / "Nope.app", "-")
         self.assertNotEqual(code, 0)
 
+    def add_apple_dylib(self, app):
+        src = apple_signed_dylib()
+        if src is None:
+            self.skipTest("no Apple-signed libswiftCompatibilitySpan.dylib in the Xcode toolchain")
+        dst = app / "Contents" / "Frameworks" / "libswiftCompatibilitySpan.dylib"
+        shutil.copy2(src, dst)
+        return dst
+
+    def test_apple_signed_dylib_keeps_apple_signature(self):
+        app = make_fake_app(self.tmp)
+        lib = self.add_apple_dylib(app)
+        out = self.sign(app)
+        self.assertIn("kept with Apple's signature", out)
+        r = subprocess.run(["codesign", "--verify", "-R=anchor apple", str(lib)], capture_output=True)
+        self.assertEqual(r.returncode, 0, "Apple dylib was re-signed")
+        code, out = self.check(app)
+        self.assertEqual(code, 0, out)
+        # Without the test flag the run fails (ad-hoc parts), but never because of the Apple dylib.
+        code, out = self.run_script(CHECK, app)
+        self.assertNotIn("libswiftCompatibilitySpan", out)
+
+    def test_non_apple_dylib_is_still_resigned(self):
+        app = make_fake_app(self.tmp)
+        lib = app / "Contents" / "Frameworks" / "libswiftCompatibilityFake.dylib"
+        self.sign(app)
+        r = subprocess.run(["codesign", "-dvvv", str(lib)], capture_output=True, text=True)
+        self.assertIn("runtime", r.stderr)
+        self.assertNotIn("Authority=Software Signing", r.stderr)
+
+    def test_sign_refuses_symlinked_sparkle_versions(self):
+        app = make_fake_app(self.tmp)
+        versions = app / "Contents" / "Frameworks" / "Sparkle.framework" / "Versions"
+        outside = self.tmp / "outsideB"
+        shutil.move(str(versions / "B"), str(outside))
+        (versions / "B").symlink_to(outside)
+        code, out = self.run_script(SIGN, app, "-")
+        self.assertNotEqual(code, 0, out)
+        self.assertTrue((outside / "XPCServices").is_dir(), "removal followed the symlink")
+
+    def test_sign_refuses_symlinked_sparkle_framework(self):
+        app = make_fake_app(self.tmp)
+        fw = app / "Contents" / "Frameworks" / "Sparkle.framework"
+        outside = self.tmp / "outside.framework"
+        shutil.move(str(fw), str(outside))
+        fw.symlink_to(outside)
+        code, out = self.run_script(SIGN, app, "-")
+        self.assertNotEqual(code, 0, out)
+        self.assertTrue((outside / "Versions" / "B" / "XPCServices").is_dir(), "removal followed the symlink")
+
     def test_sign_fails_without_the_helper(self):
         app = make_fake_app(self.tmp)
         os.remove(app / "Contents" / "Helpers" / "stacknest-cli")
@@ -357,6 +414,13 @@ class CheckRejects(Base):
         shutil.copyfile(self.app / "Contents" / "Frameworks" / "Sparkle.framework" / "Versions" / "B" / "Sparkle", extra)
         subprocess.run(["codesign", "--remove-signature", str(extra)], check=True, capture_output=True)
         self.assert_rejected("libextra.dylib")
+
+    def test_foreign_signed_extra_dylib_without_runtime(self):
+        # A linker/ad-hoc signed dylib is not Apple-signed, so the anchor-apple exception must not cover it.
+        extra = self.app / "Contents" / "Frameworks" / "libforeign.dylib"
+        shutil.copy2(self.app / "Contents" / "Frameworks" / "Sparkle.framework" / "Versions" / "B" / "Sparkle", extra)
+        subprocess.run(["codesign", "--force", "--sign", "-", str(extra)], check=True, capture_output=True)
+        self.assert_rejected("libforeign.dylib")
 
     def test_unknown_option(self):
         code, _ = self.run_script(CHECK, self.app, "--bogus")
