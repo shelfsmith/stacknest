@@ -26,6 +26,11 @@ settings:
 packages:
   StackNest:
     path: ..
+  # G69: Sparkle の自動アップデート。App ターゲットだけが依存する。
+  # SwiftPM の Sparkle は checksum 付きの binaryTarget なので、exactVersion で中身まで固定される。
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
 
 targets:
   StackNest:
@@ -62,6 +67,17 @@ targets:
         # ブロックする（URLSession が -1 になる）。LAN/VPN 用途のため平文 HTTP を全面許可する。
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        # G69: Sparkle の更新の設定（spec §4.2）。XPC サービス（SUEnableInstallerLauncherService・
+        # SUEnableDownloaderService）と SURequireFeedBundleIdentifier は入れない。
+        SUFeedURL: "https://github.com/shelfsmith/stacknest/releases/latest/download/appcast.xml"
+        SUPublicEDKey: "BMbGcbw3DbZUMMc7BntclHoXeEsf9JU3avUeIeTwbAQ="
+        SUVerifyUpdateBeforeExtraction: true
+        SURequireSignedFeed: true
+        SUSignedFeedFailureExpirationInterval: 0
+        SUEnableAutomaticChecks: true
+        SUAllowsAutomaticUpdates: false
+        SUEnableSystemProfiling: false
+        SUEnableJavaScript: false
         CFBundleDocumentTypes:
           - CFBundleTypeName: "StackNest Library"
             CFBundleTypeRole: Editor
@@ -143,6 +159,7 @@ targets:
       # `VideoPlayer` は struct で AVKit のシンボルを直接参照しないため **autolink が効かない**
       # （修正前の `otool -L` は AVFoundation と _AVKit_SwiftUI だけを載せていた）。明示的にリンクする。
       - sdk: AVKit.framework
+      - package: Sparkle
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.shelfsmith.stacknest
