@@ -8,9 +8,12 @@ YAML 1.1 では `on:` のキーが true になるので、"on" と "true" の両
 """
 
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -19,6 +22,11 @@ sys.dont_write_bytecode = True
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 RELEASE = WORKFLOWS / "release.yml"
 CI = WORKFLOWS / "ci.yml"
+PUBLISH = Path(__file__).resolve().parents[1] / "release" / "publish-release.sh"
+# Tags both scripts must judge the same way (publish-release.sh's rule is the reference).
+TAG_SAMPLES = ("v1.2.3", "v0.18.0", "v10.20.30", "v1.2.3-rc.1", "v1.2.3-beta", "v1.2.3-rc.1.2",
+               "v1.2.3.4", "v1.2.3-", "v1.2.3-rc..1", "v1.2.3-rc.", "v1.2.3-rc_1", "v1.2", "1.2.3",
+               "v1.2.3 ", "v1.2.3;x", "v1.2.3-rc.1/x", "vX.Y.Z")
 SHA_USES = re.compile(r"^\s*(?:-\s+)?uses:\s+[\w.-]+/[\w./-]+@[0-9a-f]{40}\s+#\s+v\d+(?:\.\d+)*\s*$")
 
 
@@ -145,6 +153,80 @@ class ReleaseWorkflowTests(unittest.TestCase):
         for s in self.steps[imp:first_delete]:
             self.assertNotIn("uses", s, s.get("name"))
             self.assertNotRegex(s.get("run", ""), r"(?m)(^|[\s;&|(])gh\s", s.get("name"))
+
+    def run_step(self, index, env, cwd):
+        """Run one step's script with bash -e (as Actions does) in cwd; return the CompletedProcess."""
+        script = self.steps[index]["run"]
+        full_env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", **env}
+        return subprocess.run(["/bin/bash", "-e", "-c", script], capture_output=True, text=True,
+                              env=full_env, cwd=str(cwd))
+
+    def resolve_index(self):
+        return self.index(lambda s: s.get("id") == "tag", "resolves the tag")
+
+    def test_tag_rule_matches_publish_release(self):
+        m = re.search(r"""\[\[ "\$TAG" =~ (\S+) \]\] \|\| usage""", PUBLISH.read_text())
+        self.assertIsNotNone(m, "publish-release.sh's tag rule not found")
+        publish_re = m.group(1)
+        tmp = Path(tempfile.mkdtemp(prefix="release-workflow-test-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for tag in TAG_SAMPLES:
+            with self.subTest(tag=tag):
+                want = subprocess.run(["/bin/bash", "-c", f'[[ "$1" =~ {publish_re} ]]', "_", tag]).returncode == 0
+                out = tmp / "out"
+                out.write_text("")
+                r = self.run_step(self.resolve_index(), {"REF_NAME": tag, "GITHUB_OUTPUT": str(out)}, tmp)
+                self.assertEqual(r.returncode == 0, want, r.stdout + r.stderr)
+                if want:
+                    lines = out.read_text().splitlines()
+                    self.assertIn(f"tag={tag}", lines)
+                    self.assertIn("prerelease=" + ("true" if "-" in tag else "false"), lines)
+
+    def version_check_index(self):
+        return self.index(lambda s: "CFBundleShortVersionString" in s.get("run", ""),
+                          "checks the version against the tag")
+
+    def test_version_and_changelog_are_checked_before_building(self):
+        check = self.version_check_index()
+        self.assertEqual(check, self.resolve_index() + 1)
+        for needle in ("brew install", "fetch-libarchive-headers.sh", "xcodegen generate", "xcodebuild",
+                       "swift build", "security import"):
+            self.assertLess(check, self.run_index(needle), needle)
+        step = self.steps[check]
+        # The tag reaches the script only through env, never as ${{ }} inside run.
+        self.assertEqual(step.get("env"), {"TAG": "${{ steps.tag.outputs.tag }}"})
+        self.assertNotIn("${{", step["run"])
+
+    def check_tree(self, version, ja_heading, en_heading):
+        tmp = Path(tempfile.mkdtemp(prefix="release-workflow-test-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "App").mkdir()
+        (tmp / "App" / "project.yml").write_text(
+            "targets:\n  StackNest:\n    info:\n      properties:\n"
+            f'        CFBundleShortVersionString: "{version}"\n        CFBundleVersion: "19"\n')
+        (tmp / "CHANGELOG.md").write_text(f"# Changelog\n\n{ja_heading}\n\n- x\n\n## [0.17.1] - y\n")
+        (tmp / "CHANGELOG.en.md").write_text(f"# Changelog\n\n{en_heading}\n\n- x\n\n## [0.17.1] - y\n")
+        return tmp
+
+    def test_version_and_changelog_check_behaviour(self):
+        cases = [
+            # (tag, project.yml version, ja heading, en heading, passes)
+            ("v0.18.0", "0.18.0", "## [0.18.0] - d — 日", "## [0.18.0] - d — en", True),
+            ("v0.19.0-rc.1", "0.19.0-rc.1", "## [0.19.0-rc.1] - d", "## [0.19.0-rc.1] - d", True),
+            ("v0.18.0", "0.17.1", "## [0.18.0] - d", "## [0.18.0] - d", False),      # version not bumped
+            ("v0.18.0", "0.18.0", "## [0.17.2] - d", "## [0.18.0] - d", False),      # no Japanese section
+            ("v0.18.0", "0.18.0", "## [0.18.0] - d", "## [0.17.2] - d", False),      # no English section
+            ("v0.18.0", "0.18.0", "## [0.18.0-rc.1] - d", "## [0.18.0] - d", False), # prerelease heading only
+            ("v0.18.0", "0.18.0", "## [0x18y0] - d", "## [0.18.0] - d", False),      # dots are not wildcards
+            ("v0.19.0-rc.1", "0.19.0-rc.1", "## [0.19.0] - d", "## [0.19.0-rc.1] - d", False),
+        ]
+        for tag, version, ja, en, ok in cases:
+            with self.subTest(tag=tag, version=version, ja=ja, en=en):
+                tree = self.check_tree(version, ja, en)
+                r = self.run_step(self.version_check_index(), {"TAG": tag}, tree)
+                self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
+                if not ok:
+                    self.assertIn("::error::", r.stdout + r.stderr)
 
     def test_notes_tell_old_versions_to_update_by_hand(self):
         notes = self.steps[self.run_index("CHANGELOG.md > ")]["run"]

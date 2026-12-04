@@ -40,8 +40,9 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           TAG="$REF_NAME"
-          # 形式検証（vX.Y.Z[-suffix] のみ許可）。
-          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.]+)?$'; then
+          # 形式検証（vX.Y.Z[-suffix] のみ許可）。Scripts/release/publish-release.sh と同じ規則（試験で確かめる）:
+          # 公開できないタグで下書きを作らない。
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'; then
             echo "::error::Invalid tag format: $TAG"
             exit 1
           fi
@@ -52,6 +53,30 @@ jobs:
           else
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
+
+      # ビルドの前に、タグと版・変更の記録が揃っているかを確かめる（揃っていないと、40 分かけた下書きを
+      # publish-release.sh が拒む）。project.yml の CFBundleShortVersionString がタグから v を除いたものと同じこと、
+      # CHANGELOG.md と CHANGELOG.en.md の両方にその版の節（`## [<版>]`）があること。プレリリースも同じ
+      # （「Compose release notes」がもともと CHANGELOG.md の節を要るので、英語の節も揃えて求める）。
+      - name: Check version and changelog against the tag
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          have="$(ruby -ryaml -e 'puts YAML.load_file(ARGV[0]).dig("targets", "StackNest", "info", "properties", "CFBundleShortVersionString")' App/project.yml)"
+          if [ "$have" != "$version" ]; then
+            echo "::error::App/project.yml CFBundleShortVersionString is '$have', expected '$version' (tag $TAG)"
+            exit 1
+          fi
+          for cl in CHANGELOG.md CHANGELOG.en.md; do
+            # Fixed-string match on the heading (dots in the version are not wildcards).
+            if ! awk -v h="## [$version]" 'index($0, h) == 1 { found = 1 } END { exit !found }' "$cl"; then
+              echo "::error::$cl has no section '## [$version]'"
+              exit 1
+            fi
+          done
+          echo "version $version: project.yml and both changelogs agree with $TAG"
 
       # 版は固定しない（bottle の固定は保守が重い）。代わりに版をログに残し、xcodegen は 2.x だけを許す
       # （project.yml の書式が変わる大きな版の上がりで黙って別物を作らないように）。
