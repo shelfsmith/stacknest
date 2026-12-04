@@ -11,12 +11,13 @@
 #
 # 手順（spec §5.5）:
 #   1. gh の active が shelfsmith か・ログインキーチェーンが使えるか
-#   2. タグの下書きがちょうど 1 つ（公開済みのものは無い）であることを確かめ、zip と sha256 を一時の場所へ取る
-#   3. 照合: sha256・gh attestation verify（リポジトリ・release.yml・タグ）・check-release-app.sh（署名者・
+#   2. 手元のタグのコミットと GitHub のタグのコミットが同じかを確かめる（無ければ git fetch --tags）。
+#      タグの下書きがちょうど 1 つ（公開済みのものは無い）であることを確かめ、zip と sha256 を一時の場所へ取る
+#   3. 照合: sha256・gh attestation verify（リポジトリ・release.yml・タグ・タグのコミット）・check-release-app.sh（署名者・
 #      Hardened Runtime・Sparkle のキー・Universal など）・CFBundleShortVersionString がタグと一致・
 #      CFBundleVersion が今の最新の appcast の sparkle:version より大きい（整数）
 #   4. 安定版: キーチェーンの公開鍵が Scripts/release/sparkle-public-key.txt と同じかを確かめ、今の最新の
-#      appcast.xml の署名を sign_update --verify で確かめてから履歴として渡し、CHANGELOG.md（日）と
+#      appcast.xml の署名を sign_update --verify で確かめてから履歴として渡し、タグのコミットの CHANGELOG.md（日）と
 #      CHANGELOG.en.md（英）の節から作った静的な HTML を同梱して generate_appcast で署名する。
 #      中身と署名（sign_update --verify）を確かめてから下書きに添付する
 #   5. 下書きを公開する
@@ -40,6 +41,7 @@ KEY_ACCOUNT="stacknest"
 FEED_URL="https://github.com/${REPO}/releases/latest/download/appcast.xml"
 SITE_URL="https://shelfsmith.github.io/stacknest/"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 GUARD="$(cd "$SCRIPT_DIR/.." && pwd)/gh-guarded.sh"
 CHECK_APP="$SCRIPT_DIR/check-release-app.sh"
 FETCH_TOOLS="$SCRIPT_DIR/fetch-sparkle-tools.sh"
@@ -74,7 +76,34 @@ if ! security show-keychain-info "$LOGIN_KEYCHAIN" >/dev/null 2>&1; then
     exit 1
 fi
 
-# --- 2. the draft ------------------------------------------------------------------------------
+# --- 2. the tag's commit and the draft ---------------------------------------------------------
+
+# The tag name alone does not pin the build: bind everything that follows to one commit, the same here and on GitHub.
+TAG_COMMIT="$(git -C "$REPO_ROOT" rev-parse --verify --quiet "refs/tags/${TAG}^{commit}")" \
+    || die "手元のリポジトリにタグ $TAG がありません。git fetch --tags の後にやり直してください"
+[[ "$TAG_COMMIT" =~ ^[0-9a-f]{40}$ ]] || die "タグ $TAG のコミット（${TAG_COMMIT}）が SHA-1 の形ではありません"
+
+# Prints the commit a tag on GitHub points to, following annotated tag objects (read-only GETs).
+remote_tag_commit() {
+    local ref type sha depth
+    ref="$(gh api "repos/${REPO}/git/ref/tags/${TAG}" --jq '.object.type + " " + .object.sha')" || return 1
+    for depth in 1 2 3 4 5; do
+        type="${ref% *}"
+        sha="${ref#* }"
+        [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+        case "$type" in
+            commit) echo "$sha"; return 0 ;;
+            tag) ref="$(gh api "repos/${REPO}/git/tags/${sha}" --jq '.object.type + " " + .object.sha')" || return 1 ;;
+            *) return 1 ;;
+        esac
+    done
+    return 1
+}
+remote_commit="$(remote_tag_commit)" || die "GitHub のタグ $TAG のコミットを読めませんでした（タグが push されていない可能性）"
+[[ "$remote_commit" == "$TAG_COMMIT" ]] \
+    || die "タグ $TAG のコミットが手元（${TAG_COMMIT}）と GitHub（${remote_commit}）で違います。git fetch --tags --force で確かめてください"
+log "タグ $TAG のコミット ${TAG_COMMIT}（手元と GitHub で一致）"
+
 
 # Prints "<drafts> <published>" for releases carrying this tag.
 release_counts() {
@@ -118,9 +147,10 @@ gh attestation verify "$WORK/dl/$ZIP" \
     --repo "$REPO" \
     --signer-workflow "${REPO}/.github/workflows/release.yml" \
     --source-ref "refs/tags/${TAG}" \
+    --source-digest "$TAG_COMMIT" \
     --deny-self-hosted-runners >/dev/null \
     || die "attestation の照合に失敗しました（このワークフロー・このタグのビルドの zip ではない可能性）"
-log "attestation 一致（${REPO} の release.yml・refs/tags/${TAG}）"
+log "attestation 一致（${REPO} の release.yml・refs/tags/${TAG}・${TAG_COMMIT}）"
 
 ditto -x -k "$WORK/dl/$ZIP" "$WORK/app" || die "$ZIP を展開できません"
 APP="$WORK/app/StackNest.app"
@@ -216,10 +246,11 @@ LOCAL_APPCAST="$WORK/archives/appcast.xml"
 if (( PRERELEASE == 0 )); then
     SPARKLE_BIN="$("$FETCH_TOOLS")" || die "Sparkle のツールを用意できません"
 
-    # Release notes: this version's section of CHANGELOG.md (Japanese) and CHANGELOG.en.md (English), read at the tag.
+    # Release notes: this version's section of CHANGELOG.md (Japanese) and CHANGELOG.en.md (English), read at the
+    # tag's commit (not the tag name, which could be moved after the checks above).
     for cl in CHANGELOG.md CHANGELOG.en.md; do
-        gh api "repos/${REPO}/contents/${cl}?ref=${TAG}" -H "Accept: application/vnd.github.raw" \
-            > "$WORK/$cl" || die "タグ $TAG の $cl を取れませんでした"
+        gh api "repos/${REPO}/contents/${cl}?ref=${TAG_COMMIT}" -H "Accept: application/vnd.github.raw" \
+            > "$WORK/$cl" || die "タグ $TAG のコミット $TAG_COMMIT の $cl を取れませんでした"
         # Same extraction as release.yml's "Compose release notes".
         awk -v v="$VERSION" '
           $0 ~ "^## \\[" v "\\]" { sub(/^## /, "### "); print; inside = 1; next }

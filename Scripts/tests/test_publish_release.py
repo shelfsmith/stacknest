@@ -71,6 +71,8 @@ CHANGELOG_EN = """# Changelog
 """
 
 PUBKEY = "TESTPUBLICKEY0000000000000000000000000000000="
+COMMIT = "1234567890abcdef1234567890abcdef12345678"       # the tag's commit (local and on GitHub)
+TAG_OBJECT = "fedcba0987654321fedcba0987654321fedcba09"   # an annotated tag object pointing at COMMIT
 
 # ---------------------------------------------------------------------------------------------
 # Fakes. Each is a small Python program; all of them log to $FAKE_STATE/calls.jsonl.
@@ -112,12 +114,22 @@ if argv[0] == "api":
             for n in SC["latest_assets"]:
                 print(n)
             sys.exit(0)
-    if ep == f"repos/{SC['repo']}/contents/CHANGELOG.md?ref={tag}":
+    # Read only at the tag's commit (a tag name could be moved between the checks and the read).
+    if ep == f"repos/{SC['repo']}/contents/CHANGELOG.md?ref={SC['commit']}":
         assert flag(argv, "-H") == "Accept: application/vnd.github.raw", argv
         sys.stdout.write(SC["changelog"]); sys.exit(0)
-    if ep == f"repos/{SC['repo']}/contents/CHANGELOG.en.md?ref={tag}":
+    if ep == f"repos/{SC['repo']}/contents/CHANGELOG.en.md?ref={SC['commit']}":
         assert flag(argv, "-H") == "Accept: application/vnd.github.raw", argv
         sys.stdout.write(SC["changelog_en"]); sys.exit(0)
+    # The tag on GitHub: a ref, then (for an annotated tag) the tag objects down to the commit.
+    if ep == f"repos/{SC['repo']}/git/ref/tags/{tag}":
+        assert jq() == '.object.type + " " + .object.sha', jq()
+        if SC["remote_ref"] is None:
+            sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
+        print(" ".join(SC["remote_ref"])); sys.exit(0)
+    if ep.startswith(f"repos/{SC['repo']}/git/tags/"):
+        assert jq() == '.object.type + " " + .object.sha', jq()
+        print(" ".join(SC["tag_objects"][ep.rsplit("/", 1)[1]])); sys.exit(0)
     sys.stderr.write(f"fake gh: unhandled api call {argv}\n"); sys.exit(99)
 if argv[:2] == ["release", "download"]:
     assert argv[2] == tag and flag(argv, "--repo") == SC["repo"], argv
@@ -173,6 +185,17 @@ if fmt:
 sys.exit(0)
 '''
 
+FAKE_GIT = FAKE_COMMON + r'''
+argv = sys.argv[1:]
+log("git")
+# Only: git -C <repo root> rev-parse --verify --quiet refs/tags/<tag>^{commit}
+assert argv[0] == "-C" and argv[2:5] == ["rev-parse", "--verify", "--quiet"], argv
+assert argv[5] == f"refs/tags/{SC['tag']}^{{commit}}", argv
+if SC["local_commit"] is None:
+    sys.exit(1)
+print(SC["local_commit"])
+'''
+
 FAKE_SECURITY = FAKE_COMMON + r'''
 log("security")
 sys.exit(SC["keychain_rc"])
@@ -185,6 +208,7 @@ log("sleep")
 FAKE_CHECK_APP = FAKE_COMMON + r'''
 log("check-release-app")
 assert len(sys.argv) == 2, sys.argv           # no --allow-* options
+assert "STACKNEST_TEST_DR_FILE" not in os.environ, "the test-only DR override reached check-release-app"
 assert os.path.isdir(os.path.join(sys.argv[1], "Contents")), sys.argv
 sys.exit(SC["check_rc"])
 '''
@@ -295,6 +319,7 @@ class PublishReleaseTests(unittest.TestCase):
             path.chmod(0o755)
         py(self.bin / "gh", FAKE_GH)
         py(self.bin / "curl", FAKE_CURL)
+        py(self.bin / "git", FAKE_GIT)
         py(self.bin / "security", FAKE_SECURITY)
         py(self.bin / "sleep", FAKE_SLEEP)
         py(sparkle / "generate_appcast", FAKE_GENERATE_APPCAST)
@@ -316,6 +341,8 @@ class PublishReleaseTests(unittest.TestCase):
             "tag": tag, "repo": REPO, "feed": FEED, "login": "shelfsmith", "releases": [True],
             "attest_rc": 0, "check_rc": 0, "keychain_rc": 0, "latest_assets": ["StackNest-v0.17.1.zip"],
             "changelog": CHANGELOG, "changelog_en": CHANGELOG_EN, "keychain_pubkey": PUBKEY,
+            "commit": COMMIT, "local_commit": COMMIT, "remote_ref": ["tag", TAG_OBJECT],
+            "tag_objects": {TAG_OBJECT: ["commit", COMMIT]},
         }
         sc.update(over)
         (self.state / "scenario.json").write_text(json.dumps(sc))
@@ -341,11 +368,11 @@ class PublishReleaseTests(unittest.TestCase):
         self.zip_path = zip_path
         return sc
 
-    def run_script(self, tag="v0.18.0"):
+    def run_script(self, tag="v0.18.0", **extra_env):
         env = {
             "PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": str(self.home), "TMPDIR": str(self.tmpdir), "FAKE_STATE": str(self.state),
-            "LANG": "en_US.UTF-8",
+            "LANG": "en_US.UTF-8", **extra_env,
         }
         return subprocess.run(["/bin/bash", str(self.script), tag], capture_output=True, text=True,
                               env=env, cwd=str(self.tmp))
@@ -435,6 +462,40 @@ class PublishReleaseTests(unittest.TestCase):
         self.assertEqual(a[a.index("--repo") + 1], REPO)
         self.assertEqual(a[a.index("--signer-workflow") + 1], f"{REPO}/.github/workflows/release.yml")
         self.assertEqual(a[a.index("--source-ref") + 1], "refs/tags/v0.18.0")
+        self.assertEqual(a[a.index("--source-digest") + 1], COMMIT)        # bound to the tag's commit
+        (git,) = self.calls("git")
+        self.assertEqual(os.path.realpath(git["argv"][1]), os.path.realpath(self.root))   # the repo, not the cwd
+
+    def test_lightweightTagOnGitHubIsAccepted(self):
+        self.scenario(remote_ref=["commit", COMMIT])
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.gh_calls("api", f"repos/{REPO}/git/tags/{TAG_OBJECT}"), [])
+
+    def test_refusesWhenLocalTagMissing(self):
+        self.scenario(local_commit=None)
+        r = self.run_script()
+        self.assertRefusedWithoutWrites(r)
+        self.assertIn("git fetch --tags", r.stderr)
+        self.assertEqual(self.gh_calls("release", "download"), [])
+        self.assertEqual(self.gh_calls("attestation", "verify"), [])
+
+    def test_refusesWhenTagCommitDiffersOnGitHub(self):
+        for over in ({"remote_ref": ["commit", "f" * 40]},
+                     {"tag_objects": {TAG_OBJECT: ["commit", "f" * 40]}},
+                     {"remote_ref": None}):
+            with self.subTest(over=over):
+                self.setUp()
+                self.scenario(**over)
+                r = self.run_script()
+                self.assertRefusedWithoutWrites(r)
+                self.assertEqual(self.gh_calls("attestation", "verify"), [])
+                self.assertEqual(self.gh_calls("release", "download"), [])
+
+    def test_refusesMalformedLocalCommit(self):
+        self.scenario(local_commit="HEAD")
+        self.assertRefusedWithoutWrites(self.run_script())
+        self.assertEqual(self.gh_calls("attestation", "verify"), [])
 
     def test_refusesWhenShaMismatch(self):
         self.scenario()
