@@ -140,7 +140,8 @@ extension HelpContent {
                 .para("StackNest is an independent, compatible implementation, unaffiliated with aroma / aromatics soft."),
             ]),
             HelpSection(title: "Open Source and Acknowledgments", blocks: [
-                .para("StackNest uses the following open-source software (see each project's repository, or the bundled LICENSE, for the full license text)."),
+                .para("StackNest uses the following open-source software. The full license texts are in the third-party notices bundled with the app (ThirdPartyNotices.txt)."),
+                .bundledFile(label: "Open the full third-party license texts (ThirdPartyNotices.txt)", resource: HelpContent.thirdPartyNoticesResource),
                 .link(label: "Washi — EPUB parsing and Mac-side rendering (vertical writing, ruby, two-page spreads). MIT / shunnag", url: "https://github.com/shunnag/Washi"),
                 .link(label: "foliate-js — EPUB rendering in the Web reader. MIT / John Factotum", url: "https://github.com/johnfactotum/foliate-js"),
                 .link(label: "zip.js — unpacks EPUB in the Web reader. BSD-3-Clause / Gildas Lormeau", url: "https://github.com/gildas-lormeau/zip.js"),

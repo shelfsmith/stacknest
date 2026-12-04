@@ -46,6 +46,8 @@ struct HelpView: View {
             viewerKeyTable
         case .link(let label, let url):
             link(label, url)
+        case .bundledFile(let label, let resource):
+            bundledFileLink(label, resource)
         }
     }
 
@@ -107,6 +109,21 @@ struct HelpView: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(nsColor: .quaternarySystemFill), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    /// app に同梱したファイルを既定のアプリ（.txt はテキストエディット）で開く。見た目は `link` と揃える。
+    private func bundledFileLink(_ label: String, _ resource: String) -> some View {
+        let name = (resource as NSString).deletingPathExtension
+        let ext = (resource as NSString).pathExtension
+        return Group {
+            if let url = Bundle.main.url(forResource: name, withExtension: ext) {
+                Button(label) { NSWorkspace.shared.open(url) }
+                    .buttonStyle(.link)
+                    .font(.system(size: 12.5))
+            } else {
+                Text(label).font(.system(size: 12.5))
+            }
+        }
     }
 
     private func link(_ label: String, _ urlString: String) -> some View {

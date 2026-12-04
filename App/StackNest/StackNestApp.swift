@@ -281,7 +281,7 @@ struct StackNestApp: App {
             "Hummingbird (Apache-2.0) — " + String(localized: "内蔵サーバ"),
             "swift-argument-parser (Apache-2.0)",
             "libarchive (BSD-2-Clause) — ZIP / RAR / 7z",
-            "Sparkle (MIT) — " + String(localized: "アプリの自動更新") + " — github.com/sparkle-project/Sparkle",
+            "Sparkle (MIT) — " + String(localized: "アプリのアップデート") + " — github.com/sparkle-project/Sparkle",
         ] {
             credits.append(NSAttributedString(string: line + "\n", attributes: body))
         }

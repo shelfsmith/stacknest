@@ -13,6 +13,7 @@ struct HelpContentParityTests {
             case .keyRow: "keyRow"
             case .viewerKeyTable: "viewerKeyTable"
             case .link(_, let url): "link:\(url)"
+            case .bundledFile(_, let resource): "bundledFile:\(resource)"
             }
         } }
     }

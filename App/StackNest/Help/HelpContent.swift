@@ -10,6 +10,8 @@ enum HelpBlock: Equatable {
     /// 内蔵ビューアのキー表（`ViewerHelpOverlayView.grouped`）を動的に描画する印。本文を持たない。
     case viewerKeyTable
     case link(label: String, url: String)
+    /// app に同梱したファイル（`resource` は Resources の中のファイル名）を既定のアプリで開くリンク。
+    case bundledFile(label: String, resource: String)
 }
 
 /// ヘルプの 1 節（見出し＋ブロック列）。
@@ -42,4 +44,7 @@ enum HelpContent {
     }
 
     static let repoURL = "https://github.com/shelfsmith/stacknest"
+
+    /// 第三者のライセンスの全文（`Scripts/release/generate-third-party-notices.py` が作り、app に同梱する）。
+    static let thirdPartyNoticesResource = "ThirdPartyNotices.txt"
 }

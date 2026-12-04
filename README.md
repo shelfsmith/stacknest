@@ -383,6 +383,8 @@ MIT — `LICENSE` を参照。
 | [Hummingbird](https://github.com/hummingbird-project/hummingbird) | 内蔵サーバ | Apache-2.0 |
 | [swift-argument-parser](https://github.com/apple/swift-argument-parser) | コマンドライン | Apache-2.0 |
 | [libarchive](https://www.libarchive.org) | ZIP / CBZ / RAR / CBR / 7z の読み込み（macOS 同梱の dylib と上流のヘッダ） | BSD-2-Clause |
-| [Sparkle](https://github.com/sparkle-project/Sparkle) | アプリの自動更新（新しい版の確認・署名の検証・入れ替え） | MIT |
+| [Sparkle](https://github.com/sparkle-project/Sparkle) | アプリのアップデート（新しい版の確認・署名の検証・入れ替え） | MIT |
 
 アプリ内では「StackNest について」（About）の Credits と、ヘルプの「オープンソースと謝辞」に同じ一覧があります。
+ライセンスの全文は、アプリに同梱の `ThirdPartyNotices.txt`（ヘルプの「オープンソースと謝辞」から開けます）にまとめています。
+このファイルは `Scripts/release/generate-third-party-notices.py` が SwiftPM の checkouts から作ります（依存の版を変えたら作り直す）。
