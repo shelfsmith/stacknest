@@ -7,6 +7,38 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 > **About versioning:** Tagged releases start at `0.8.0`. Earlier work was developed by phase (2.1–2.6) without explicit version numbers. The history before tagging is summarized under "Before 0.8.0 (phase-based, untagged)" at the end of this file.
 
+## [0.18.0] - 2026-12-06 — In-app automatic updates, handing several books to an external viewer at once, Washi 1.28.0 (Phase G67–G69)
+
+> StackNest now tells you inside the app when a new version is out and can install it for you.
+> **If you are on 0.17.1 or earlier, replace the app by hand this one time.** From the next version on, StackNest will let you know.
+> Most of the external-viewer improvements come from pull requests by [@qoo-oji](https://github.com/qoo-oji), the author of [qooViewer](https://github.com/qoo-oji/qooViewer). Thank you.
+
+### Added
+
+- **★ Automatic updates** ([Sparkle](https://sparkle-project.org) 2.10.1). StackNest checks for a new version about once a day and tells you when one is found. You choose whether to install it; nothing is replaced silently.
+  - StackNest menu ▸ **Check for Updates…** checks at any time.
+  - Settings ▸ General ▸ **Automatically Check for Updates** turns the automatic check off. The time of the last check is shown in the same section.
+  - The check connects to GitHub (where StackNest is published) to fetch the list of versions and the new version. No information about your Mac is sent.
+  - New versions and the version list are signed with the author's key (EdDSA); anything whose signature does not match is not installed.
+- **Opening several books in an external viewer now hands the books for the same viewer over in one open**, as when you select several books in the Finder and open them.
+  When the books take time to prepare (an archive on the network, for example), the ones that are ready are handed over every 2 seconds (PR #9 by qoo-oji).
+  - Supporting apps are also told which books were handed over together and in what order you selected them. An app can, for example, open the first book and let you step to the next and previous ones (PR #10).
+  - The notice about books that have not loaded is one per selection, even when the books are handed over in several batches (PR #8).
+- The reference file handed to external viewers now carries the book's identity, and StackNest returns the page names when a viewer asks for them (PR #6, #7).
+- Help has a new "Updates" section and opens the full bundled license text (ThirdPartyNotices.txt).
+
+### Changed
+
+- Updated [Washi](https://github.com/shunnag/Washi), used to show e-books, from 1.24.0 to **1.28.0**. It is more robust against broken or malicious EPUB files and opens them faster.
+- Updated [StackNestViewerKit](https://github.com/shelfsmith/StackNestViewerKit), the component for external viewers, to 0.3.0.
+- Opening a book at a page deep inside an archive now skips far pages and shows the page sooner (PR #12).
+
+### Fixed
+
+- A corrupt entry in the middle of an archive no longer stops the later pages from being read (PR #13).
+- Stopping an e-book import partway could wrongly record the book as "not an image book", "no cover" or "cannot open".
+- The released app no longer carries the development entitlement `get-task-allow`.
+
 ## [0.17.1] - 2026-10-19 — StackNestViewerKit 0.2.0, the package for external viewers
 
 > StackNest itself behaves the same. This update is for external viewer authors.
