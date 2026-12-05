@@ -119,7 +119,7 @@ check_code() {
         fi
     fi
     if [[ -n "$LEAF_REQ" ]] && ! codesign --verify "-R=$LEAF_REQ" "$part" >/dev/null 2>&1; then
-        fail "($LEAF_REQ) does not satisfy the release certificate leaf: $part"
+        fail "$part does not satisfy $LEAF_REQ"
     fi
     if ! grep -E '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)' <<<"$info" >/dev/null; then
         fail "hardened runtime flag (runtime) missing: $part"

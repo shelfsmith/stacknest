@@ -54,7 +54,7 @@ STAGE="$(mktemp -d "${TMP_ROOT%/}/stacknest-sparkle-${SPARKLE_VERSION}.XXXXXX")"
 cp "$ARCHIVE" "$STAGE/Sparkle.tar.xz" || die "cannot copy the archive to ${STAGE}"
 actual="$(sha_of "$STAGE/Sparkle.tar.xz")"
 [[ "$actual" == "$SPARKLE_SHA256" ]] || die "sha256 mismatch of the staged copy: expected ${SPARKLE_SHA256}, got ${actual}"
-mkdir "$STAGE/sparkle"
+mkdir "$STAGE/sparkle" || die "cannot create ${STAGE}/sparkle"
 tar -xJf "$STAGE/Sparkle.tar.xz" -C "$STAGE/sparkle" || die "extraction failed (stage left at ${STAGE})"
 
 SPARKLE_BIN="$STAGE/sparkle/bin"

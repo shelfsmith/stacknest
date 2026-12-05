@@ -28,6 +28,7 @@
 # 署名後の検査は check-release-app.sh。
 
 set -euo pipefail
+unset CDPATH   # a relative path given to cd must never be looked up elsewhere (the checks below compare paths)
 
 log() { echo "sign-app: $*" >&2; }
 die() { log "error: $*"; exit 1; }
@@ -35,7 +36,7 @@ die() { log "error: $*"; exit 1; }
 [[ $# -ge 1 && $# -le 2 ]] || die "usage: sign-app.sh <StackNest.app> [identity]"
 APP="${1%/}"
 IDENTITY="${2:-StackNest Self-Signed}"
-ENTITLEMENTS="$(cd "$(dirname "$0")" && pwd)/StackNest.entitlements"
+ENTITLEMENTS="$(cd -- "$(dirname -- "$0")" >/dev/null && pwd)/StackNest.entitlements"
 
 CONTENTS="$APP/Contents"
 FRAMEWORKS="$CONTENTS/Frameworks"
@@ -77,8 +78,8 @@ if [[ -e "$XPC_DIR" || -L "$XPC_DIR" ]]; then
         [[ ! -L "$dir" ]] || die "refusing to remove through a symlink: $dir"
     done
     # The physical location must be inside the physical app, at exactly this place.
-    app_phys="$(cd "$APP" && pwd -P)" || die "cannot resolve $APP"
-    xpc_phys="$(cd "$XPC_DIR" && pwd -P)" || die "cannot resolve $XPC_DIR"
+    app_phys="$(cd -- "$APP" >/dev/null && pwd -P)" || die "cannot resolve $APP"
+    xpc_phys="$(cd -- "$XPC_DIR" >/dev/null && pwd -P)" || die "cannot resolve $XPC_DIR"
     [[ "$xpc_phys" == "$app_phys/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices" ]] \
         || die "refusing to remove $XPC_DIR: it resolves to $xpc_phys, outside $app_phys/Contents/Frameworks/Sparkle.framework/Versions/B"
     log "removing $XPC_DIR"

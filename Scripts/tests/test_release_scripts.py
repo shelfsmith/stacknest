@@ -338,6 +338,35 @@ class SignAndCheck(Base):
         self.assertTrue((outside / "Frameworks" / "Sparkle.framework" / "Versions" / "B" / "XPCServices").is_dir(),
                         "removal followed the symlink")
 
+    def test_sign_refuses_an_app_path_that_resolves_elsewhere(self):
+        # "<dir>/link/.." names <dir> to cd (logical), but the kernel resolves link first, so Contents is
+        # looked up in the link target's parent. No component checked with -L is a symlink: only the
+        # physical-path comparison before the removal can refuse it.
+        real_parent = self.tmp / "real"
+        real_parent.mkdir()
+        app = make_fake_app(real_parent)
+        named = self.tmp / "named"
+        named.mkdir()
+        (named / "link").symlink_to(app)                 # named/link/.. -> real/ physically, named/ logically
+        (named / "StackNest.app").mkdir()                # what a logical cd finds
+        weird = f"{named}/link/../StackNest.app"
+        code, out = self.run_script(SIGN, weird, "-")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("resolves to", out)
+        xpc = app / "Contents" / "Frameworks" / "Sparkle.framework" / "Versions" / "B" / "XPCServices"
+        self.assertTrue(xpc.is_dir(), "removed although the path resolves elsewhere")
+
+    def test_sign_ignores_cdpath(self):
+        app = make_fake_app(self.tmp)
+        # A relative app path is looked up in CDPATH first; a same-named directory there must not be used.
+        decoy = self.tmp / "cdpath"
+        (decoy / "StackNest.app" / "Contents").mkdir(parents=True)
+        env = dict(os.environ, CDPATH=str(decoy))
+        r = subprocess.run(["bash", str(SIGN), "StackNest.app", "-"], capture_output=True, text=True,
+                           env=env, cwd=str(app.parent))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((app / "Contents" / "Frameworks" / "Sparkle.framework" / "XPCServices").exists())
+
     def test_sign_refuses_symlinked_sparkle_framework(self):
         app = make_fake_app(self.tmp)
         fw = app / "Contents" / "Frameworks" / "Sparkle.framework"
@@ -433,7 +462,7 @@ class CheckRejects(Base):
         for part in (self.app / "Contents" / "Helpers" / "stacknest-cli", fw, fw / "Versions" / "B" / "Autoupdate",
                      fw / "Versions" / "B" / "Updater.app",
                      self.app / "Contents" / "Frameworks" / "libswiftCompatibilityFake.dylib"):
-            self.assertIn(f"does not satisfy the release certificate leaf: {part}\n", out + "\n")
+            self.assertIn(f"{part} does not satisfy certificate leaf = H\"", out)
         self.assertIn('certificate leaf = H"ebe2da22499939945ab4a6e49a64019cfad905e5"', out)
 
     def test_certificate_leaf_check_is_skipped_with_the_test_flag(self):
