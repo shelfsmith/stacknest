@@ -107,14 +107,22 @@ def asset_file(name):
             return p
     return None
 def as_json(r):
+    # digest_override / omit_digest: the published release; draft_digest_override / omit_draft_digest: drafts.
+    # omit_digest also drops the digests of drafts.
     out = dict(r, assets=[])
+    draft = r["draft"]
+    override = SC.get("draft_digest_override" if draft else "digest_override", {})
+    omit = SC.get("omit_digest") or (draft and SC.get("omit_draft_digest"))
     for n in r["assets"]:
         a = {"name": n}
         f = asset_file(n)
-        if not SC.get("omit_digest"):
-            a["digest"] = SC.get("digest_override", {}).get(
+        if not omit:
+            a["digest"] = override.get(
                 n, "sha256:" + hashlib.sha256(open(f, "rb").read()).hexdigest() if f else None)
         out["assets"].append(a)
+    if not draft:
+        out["id"] = SC.get("published_id_override", out["id"])
+        out["tag_name"] = SC.get("published_tag_override", out["tag_name"])
     return out
 def bump(name):
     p = os.path.join(STATE, "count-" + name)
@@ -147,6 +155,8 @@ if argv[0] == "api":
             sys.exit(0)
     if ep.startswith(f"repos/{SC['repo']}/releases/tags/"):
         assert jq() is None, argv
+        if bump("tags-read") <= SC.get("tags_read_failures", 0):
+            sys.stderr.write("gh: HTTP 502\n"); sys.exit(1)
         want = ep.rsplit("/", 1)[1]
         for r in rels():
             if r["tag_name"] == want and not r["draft"]:      # drafts are not served by tag
@@ -155,8 +165,11 @@ if argv[0] == "api":
     if ep.startswith(f"repos/{SC['repo']}/releases/") and ep.rsplit("/", 1)[1].isdigit():
         assert jq() is None, argv
         rid = int(ep.rsplit("/", 1)[1])
+        n = bump("id-read")
         for r in rels():
             if r["id"] == rid:
+                if r["draft"] and n >= SC.get("asset_added_on_draft_read", 10**9):
+                    r = dict(r, assets=r["assets"] + ["StackNest.dmg"])     # attached after the first read
                 print(json.dumps(as_json(r))); sys.exit(0)
         sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
     if ep == f"repos/{SC['repo']}/releases/latest":
@@ -713,6 +726,70 @@ class PublishReleaseTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn("公開済み", r.stderr)
         self.assertIn("digest", r.stderr)
+
+    def test_refusesWhenAnAssetIsAddedToTheDraftAfterTheFirstRead(self):
+        for tag, build in (("v0.18.0", "19"), ("v0.19.0-rc.1", "20")):
+            with self.subTest(tag=tag):
+                self.setUp()
+                self.scenario(tag=tag, build=build, asset_added_on_draft_read=2)
+                r = self.run_script(tag)
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertEqual(self.gh_calls("release", "edit"), [])
+                self.assertIn("StackNest.dmg", r.stderr)
+                if tag == "v0.18.0":     # appcast.xml is already attached: say how to clear it before a re-run
+                    self.assertIn("下書きから appcast.xml を外して", r.stderr)
+
+    def test_failsWhenThePublishedReleaseHasAnotherIdOrTag(self):
+        for over, needle in (({"published_id_override": 4242}, "4242"),
+                             ({"published_tag_override": "v9.9.9"}, "v9.9.9")):
+            with self.subTest(over=over):
+                self.setUp()
+                self.scenario(**over)
+                r = self.run_script()
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertEqual(len(self.gh_calls("release", "edit")), 1)
+                self.assertIn("公開済み", r.stderr)
+                self.assertIn(needle, r.stderr)
+
+    def test_publishedReleaseReadIsRetried(self):
+        self.scenario(tags_read_failures=2)
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(self.gh_calls("api", f"repos/{REPO}/releases/tags/v0.18.0")), 3)
+
+    def test_publishedReleaseThatCannotBeReadIsNotAMismatch(self):
+        self.scenario(tags_read_failures=99)
+        r = self.run_script()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("公開済み", r.stderr)
+        self.assertIn("読めません", r.stderr)
+        self.assertNotIn("照合したもの", r.stderr)
+        self.assertGreater(len(self.gh_calls("api", f"repos/{REPO}/releases/tags/v0.18.0")), 1)
+
+    def test_refusesBeforePublishingWhenTheDraftZipDigestDiffers(self):
+        for tag, build in (("v0.18.0", "19"), ("v0.19.0-rc.1", "20")):
+            with self.subTest(tag=tag):
+                self.setUp()
+                self.scenario(tag=tag, build=build,
+                              draft_digest_override={f"StackNest-{tag}.zip": "sha256:" + "0" * 64})
+                r = self.run_script(tag)
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertEqual(self.gh_calls("release", "edit"), [])
+                self.assertIn("digest", r.stderr)
+
+    def test_draftWithoutDigestStillPublishes(self):
+        # The draft's digest is checked only when GitHub reports one; the published release must have it.
+        self.scenario(omit_draft_digest=True)
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_prereleaseFailureDoesNotTalkAboutTheAppcast(self):
+        tag = "v0.19.0-rc.1"
+        self.scenario(tag=tag, build="20", digest_override={f"StackNest-{tag}.zip": "sha256:" + "0" * 64})
+        r = self.run_script(tag)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("公開済み", r.stderr)
+        self.assertNotIn("appcast.xml", r.stderr)
 
     def test_failsWhenAnAssetAppearsAtPublishing(self):
         self.scenario(assets_added_at_publish=["StackNest.dmg"])

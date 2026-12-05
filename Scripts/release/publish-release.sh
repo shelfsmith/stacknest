@@ -132,8 +132,9 @@ require_single_draft() {
 }
 
 # Checks one release read with `gh api` (JSON in $1): its id, tag, draft state, exactly these asset names,
-# and (unless "-") the digest GitHub reports for the zip. Prints the reasons and returns 1 on any mismatch.
-#   check_release <json> <id> <tag> <true|false> <zip name> <sha256:hex|-> <asset name>...
+# and the digest GitHub reports for the zip: "sha256:<hex>" requires it, "?sha256:<hex>" compares it only
+# when GitHub reports one, "-" skips it. Prints the reasons and returns 1 on any mismatch.
+#   check_release <json> <id> <tag> <true|false> <zip name> <[?]sha256:hex|-> <asset name>...
 check_release() {
     python3 -I - "$@" <<'PY'
 import json, sys
@@ -153,10 +154,14 @@ assets = r.get("assets") or []
 got = sorted(str(a.get("name")) for a in assets)
 if got != sorted(names):
     errs.append(f"添付が {', '.join(got) or 'なし'}（期待 {', '.join(sorted(names))} だけ）")
+optional = want_digest.startswith("?")
+want_digest = want_digest.lstrip("?")
 if want_digest != "-":
     zips = [a for a in assets if a.get("name") == zip_name]
     digest = zips[0].get("digest") if len(zips) == 1 else None
-    if not digest:
+    if not digest and optional:
+        pass
+    elif not digest:
         errs.append(f"{zip_name} の digest を API が返しません（照合できないので止めます）")
     elif digest != want_digest:
         errs.append(f"{zip_name} の digest が {digest}（照合した zip は {want_digest}）")
@@ -475,21 +480,30 @@ fi
 
 # --- 5. publish --------------------------------------------------------------------------------
 
+# After a stable run attached appcast.xml, a re-run refuses the draft until it is removed (see the draft check).
+RERUN_HINT=""
+if (( PRERELEASE == 0 )); then
+    RERUN_HINT="（下書きには appcast.xml が添付済みです。やり直す前に、GitHub の画面で下書きから appcast.xml を外してください）"
+fi
+
 # The same draft as the one checked above, still carrying only the expected assets.
 require_single_draft
 [[ "$DRAFT_ID" == "$FIRST_DRAFT_ID" ]] \
-    || die "$TAG の下書きの id が変わりました（${FIRST_DRAFT_ID} → ${DRAFT_ID}）。照合した下書きではないので公開しません"
+    || die "$TAG の下書きの id が変わりました（${FIRST_DRAFT_ID} → ${DRAFT_ID}）。照合した下書きではないので公開しません${RERUN_HINT}"
 WANT_ASSETS=("$ZIP" "$SHA")
 if (( PRERELEASE == 0 )); then
     WANT_ASSETS+=(appcast.xml)
 fi
 gh api "repos/${REPO}/releases/${DRAFT_ID}" > "$WORK/draft-before-publish.json" \
-    || die "$TAG の下書き（id ${DRAFT_ID}）を読めませんでした"
-check_release "$WORK/draft-before-publish.json" "$DRAFT_ID" "$TAG" true "$ZIP" - "${WANT_ASSETS[@]}" \
-    || die "公開の直前の下書き（id ${DRAFT_ID}）の添付が想定（${WANT_ASSETS[*]}）と違います。公開しません"
+    || die "$TAG の下書き（id ${DRAFT_ID}）を読めませんでした${RERUN_HINT}"
+# The zip's digest is compared here only when GitHub reports one for the draft asset: whether drafts carry a
+# digest is not guaranteed, and the check after publishing requires it (fails closed) in any case. A digest
+# that differs from the verified sha256 means the zip was replaced after it was checked: do not publish.
+check_release "$WORK/draft-before-publish.json" "$DRAFT_ID" "$TAG" true "$ZIP" "?sha256:${got_hash}" "${WANT_ASSETS[@]}" \
+    || die "公開の直前の下書き（id ${DRAFT_ID}）が照合したもの（${WANT_ASSETS[*]}・$ZIP の sha256 ${got_hash}）と違います。公開しません${RERUN_HINT}"
 if (( PRERELEASE == 0 )); then
     (cd "$WORK" && "$GUARD" release edit "$TAG" --repo "$REPO" --draft=false --latest) \
-        || die "公開に失敗しました（下書きのまま・appcast.xml は添付済み）"
+        || die "公開に失敗しました（下書きのまま）${RERUN_HINT}"
 else
     (cd "$WORK" && "$GUARD" release edit "$TAG" --repo "$REPO" --draft=false --prerelease --latest=false) \
         || die "公開に失敗しました（下書きのまま）"
@@ -504,18 +518,30 @@ published_fail() {
         echo "  $TAG はすでに公開済みです。次を確かめてください:"
         echo "  - https://github.com/${REPO}/releases/tag/${TAG} の添付が ${WANT_ASSETS[*]} だけで、$ZIP の sha256 が ${got_hash} か"
         echo "    （違うときは、そのリリースを下書きに戻すか消して、利用者に配られないようにする）"
-        echo "  - https://github.com/${REPO}/releases/tag/${TAG} に appcast.xml が添付されているか"
-        echo "  - 添付が違う・無いときは、作業の場所の appcast.xml（${LOCAL_APPCAST}）を"
-        echo "    (cd $WORK/archives && $GUARD release upload $TAG appcast.xml --repo $REPO --clobber) で入れ直す"
-        echo "  - 直せないときは、一つ前の安定版を Latest に戻す（$GUARD release edit <前のタグ> --repo $REPO --latest）と、"
-        echo "    利用者のフィードは前の appcast に戻ります"
+        if (( PRERELEASE == 0 )); then
+            echo "  - https://github.com/${REPO}/releases/tag/${TAG} に appcast.xml が添付されているか"
+            echo "  - 添付が違う・無いときは、作業の場所の appcast.xml（${LOCAL_APPCAST}）を"
+            echo "    (cd $WORK/archives && $GUARD release upload $TAG appcast.xml --repo $REPO --clobber) で入れ直す"
+            echo "  - 直せないときは、一つ前の安定版を Latest に戻す（$GUARD release edit <前のタグ> --repo $REPO --latest）と、"
+            echo "    利用者のフィードは前の appcast に戻ります"
+        fi
     } >&2
     exit 1
 }
 
 # The published release is the draft that was checked: same id and tag, only the expected assets, and the
 # zip GitHub serves has the sha256 verified above (GitHub's asset digest; no digest means it cannot be checked).
-gh api "repos/${REPO}/releases/tags/${TAG}" > "$WORK/published.json" || published_fail "公開した $TAG を読めません"
+# Read by tag (only a published release is served there), retrying: right after publishing it may not be served yet.
+read_ok=0
+for attempt in 1 2 3 4 5; do
+    if gh api "repos/${REPO}/releases/tags/${TAG}" > "$WORK/published.json"; then
+        read_ok=1
+        break
+    fi
+    log "公開した $TAG をまだ読めません（$attempt 回目）。待ってから読み直します"
+    sleep 5
+done
+(( read_ok == 1 )) || published_fail "公開した $TAG を読めません（5 回）。照合はできていません"
 check_release "$WORK/published.json" "$DRAFT_ID" "$TAG" false "$ZIP" "sha256:${got_hash}" "${WANT_ASSETS[@]}" \
     || published_fail "公開した $TAG が照合したもの（下書き id ${DRAFT_ID}・${WANT_ASSETS[*]}・$ZIP の digest sha256:${got_hash}）と違います（理由は上の行）"
 log "公開した $TAG は照合した下書き（id ${DRAFT_ID}）で、$ZIP の digest も一致"
