@@ -100,6 +100,21 @@ class ValidationTests(unittest.TestCase):
         self.run_script(str(self.tmp / "out"), FEED)
         self.assertEqual(list(self.tmp.iterdir()), [])
 
+    def test_signatures_are_captured_before_the_expectations(self):
+        # A failing $(enclosure_signature …) passed as an argument would be swallowed: the empty signature then
+        # makes expect_ng "pass". Each signature is assigned first (so set -e and || die see the failure).
+        text = SCRIPT.read_text()
+        calls = [l for l in text.splitlines() if l.lstrip().startswith(("expect_ok ", "expect_ng "))]
+        self.assertEqual(len(calls), 6, calls)
+        for line in calls:
+            self.assertNotIn("$(", line)
+        assigns = [l.strip() for l in text.splitlines() if "=\"$(enclosure_signature " in l]
+        self.assertEqual(len(assigns), 3, assigns)
+        for line in assigns:
+            self.assertRegex(line, r'^[A-Z_]+="\$\(enclosure_signature "[^"]+"\)" \|\| die ')
+            var = line.split("=", 1)[0]
+            self.assertIn(f'[[ -n "${var}" ]] || die', text)
+
     def test_script_is_executable(self):
         self.assertTrue(SCRIPT.stat().st_mode & 0o111)
 

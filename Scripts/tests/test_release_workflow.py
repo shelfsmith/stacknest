@@ -228,6 +228,19 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 if not ok:
                     self.assertIn("::error::", r.stdout + r.stderr)
 
+    def test_notes_take_the_section_by_its_exact_heading(self):
+        # "## [0x18y0]" matches "^## \\[0.18.0\\]" as a regex; the notes must hold only the real section.
+        tmp = Path(tempfile.mkdtemp(prefix="release-workflow-test-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "CHANGELOG.md").write_text("# Changelog\n\n## [0x18y0] - decoy\n\n- DECOY ITEM\n\n"
+                                          "## [0.18.0] - d\n\n- REAL ITEM\n\n## [0.17.1] - y\n\n- OLD ITEM\n")
+        r = self.run_step(self.run_index("CHANGELOG.md > "), {"TAG": "v0.18.0", "RUNNER_TEMP": str(tmp)}, tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        notes = (tmp / "notes.md").read_text()
+        self.assertIn("REAL ITEM", notes)
+        self.assertNotIn("DECOY ITEM", notes)
+        self.assertNotIn("OLD ITEM", notes)
+
     def test_notes_tell_old_versions_to_update_by_hand(self):
         notes = self.steps[self.run_index("CHANGELOG.md > ")]["run"]
         self.assertIn("0.18.0", notes)
@@ -256,6 +269,7 @@ class AllWorkflowsTests(unittest.TestCase):
         self.assertIn("python3 -m unittest Scripts/tests/test_release_workflow.py", text)
         self.assertIn("python3 -m unittest Scripts/tests/test_third_party_notices.py", text)
         self.assertIn("python3 -m unittest Scripts/tests/test_update_smoke_builds.py", text)
+        self.assertIn("python3 -m unittest Scripts/tests/test_publish_release.py", text)
 
 
 if __name__ == "__main__":

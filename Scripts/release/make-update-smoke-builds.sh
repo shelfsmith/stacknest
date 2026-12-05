@@ -257,12 +257,20 @@ strip_feed_signature "$UNSIGNED/appcast.xml"
 verify() { "$SIGN_UPDATE" --ed-key-file "$TEST_KEY" --verify "$@" >/dev/null 2>&1; }
 expect_ok() { verify "${@:2}" || die "expected to verify: $1"; log "verified: $1"; }
 expect_ng() { if verify "${@:2}"; then die "expected NOT to verify: $1"; fi; log "rejected as expected: $1"; }
+# Read each signature first: inside an argument a failing $(…) is ignored, and an empty signature would make
+# expect_ng pass for the wrong reason.
+GOOD_SIG="$(enclosure_signature "$OUT/appcast.xml")" || die "cannot read the enclosure signature of $OUT/appcast.xml"
+[[ -n "$GOOD_SIG" ]] || die "empty enclosure signature in $OUT/appcast.xml"
+WRONG_SIG="$(enclosure_signature "$WRONG/appcast.xml")" || die "cannot read the enclosure signature of $WRONG/appcast.xml"
+[[ -n "$WRONG_SIG" ]] || die "empty enclosure signature in $WRONG/appcast.xml"
+UNSIGNED_SIG="$(enclosure_signature "$UNSIGNED/appcast.xml")" || die "cannot read the enclosure signature of $UNSIGNED/appcast.xml"
+[[ -n "$UNSIGNED_SIG" ]] || die "empty enclosure signature in $UNSIGNED/appcast.xml"
 expect_ok "good feed signature" "$OUT/appcast.xml"
-expect_ok "good zip signature" "$OUT/StackNest-9999.zip" "$(enclosure_signature "$OUT/appcast.xml")"
+expect_ok "good zip signature" "$OUT/StackNest-9999.zip" "$GOOD_SIG"
 expect_ok "wrong-key fixture: feed signature" "$WRONG/appcast.xml"
-expect_ng "wrong-key fixture: zip signature" "$WRONG/StackNest-9999.zip" "$(enclosure_signature "$WRONG/appcast.xml")"
+expect_ng "wrong-key fixture: zip signature" "$WRONG/StackNest-9999.zip" "$WRONG_SIG"
 expect_ng "unsigned fixture: feed signature" "$UNSIGNED/appcast.xml"
-expect_ok "unsigned fixture: zip signature" "$UNSIGNED/StackNest-9999.zip" "$(enclosure_signature "$UNSIGNED/appcast.xml")"
+expect_ok "unsigned fixture: zip signature" "$UNSIGNED/StackNest-9999.zip" "$UNSIGNED_SIG"
 grep -Fq "url=\"${FEED_BASE}StackNest-9999.zip\"" "$OUT/appcast.xml" || die "enclosure URL is not ${FEED_BASE}StackNest-9999.zip"
 
 # --- 9. README.
