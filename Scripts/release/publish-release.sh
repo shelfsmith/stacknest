@@ -517,14 +517,14 @@ published_fail() {
         echo "publish-release: 失敗: $*"
         echo "  $TAG はすでに公開済みです。次を確かめてください:"
         echo "  - https://github.com/${REPO}/releases/tag/${TAG} の添付が ${WANT_ASSETS[*]} だけで、$ZIP の sha256 が ${got_hash} か"
-        echo "    （違うときは、そのリリースを下書きに戻すか消して、利用者に配られないようにする）"
         if (( PRERELEASE == 0 )); then
-            echo "  - https://github.com/${REPO}/releases/tag/${TAG} に appcast.xml が添付されているか"
-            echo "  - 添付が違う・無いときは、作業の場所の appcast.xml（${LOCAL_APPCAST}）を"
-            echo "    (cd $WORK/archives && $GUARD release upload $TAG appcast.xml --repo $REPO --clobber) で入れ直す"
-            echo "  - 直せないときは、一つ前の安定版を Latest に戻す（$GUARD release edit <前のタグ> --repo $REPO --latest）と、"
+            echo "  - https://github.com/${REPO}/releases/tag/${TAG} の appcast.xml が作業の場所のもの（${LOCAL_APPCAST}）と同じか"
+            echo "  - 添付が違う・無いときは、一つ前の安定版を Latest に戻す（$GUARD release edit <前のタグ> --repo $REPO --latest）。"
             echo "    利用者のフィードは前の appcast に戻ります"
+        else
+            echo "  - 添付が違うときは、リリースのページに注意を書き、利用者に入れないよう知らせる"
         fi
+        echo "  公開したリリースは immutable releases により下書きにも戻せず、添付も変えられません。直すには版を上げて出し直す"
     } >&2
     exit 1
 }
@@ -554,15 +554,18 @@ if (( PRERELEASE == 1 )); then
 fi
 
 PUBLISHED="$WORK/published-appcast.xml"
+# GitHub keeps redirecting releases/latest/download to the previous release for a few minutes after a
+# publish (2026-12-06, 0.18.0: about 5 minutes). Wait up to 20 x 30 s before calling it a failure.
 ok=0
-for attempt in 1 2 3 4 5; do
+for attempt in $(seq 1 20); do
     pcode="$(curl -sSL --retry 2 -o "$PUBLISHED" -w '%{http_code}' "$FEED_URL")" || pcode="error"
     if [[ "$pcode" == 200 ]] && cmp -s "$PUBLISHED" "$LOCAL_APPCAST"; then
         ok=1
         break
     fi
-    log "公開後の appcast がまだ一致しません（HTTP ${pcode}・$attempt 回目）。待ってから取り直します"
-    sleep 5
+    (( attempt == 1 )) && log "GitHub は公開の後しばらく releases/latest の転送先を前のリリースのままにします。最長 10 分待ちます"
+    log "公開後の appcast がまだ一致しません（HTTP ${pcode}・$attempt 回目）。30 秒待って取り直します"
+    sleep 30
 done
 (( ok == 1 )) || published_fail "$FEED_URL が添付した appcast.xml と一致しません"
 load_appcast "$PUBLISHED" "公開後の appcast"

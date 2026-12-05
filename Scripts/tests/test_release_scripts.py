@@ -212,7 +212,7 @@ class SignAndCheck(Base):
 
     def test_signed_app_launches_with_its_framework(self):
         # The app's disable-library-validation entitlement must let dyld load the self-signed Sparkle
-        # under the hardened runtime. This host (Hackintosh, boot-arg -amfipassbeta) does not enforce
+        # under the hardened runtime. Some development hosts do not enforce
         # library validation, so here the test proves nothing; it is kept as a guard for CI and real
         # Macs (on the M4, 2026-12-04, Sparkle without the entitlement was refused: different Team IDs).
         app = make_fake_app(self.tmp)

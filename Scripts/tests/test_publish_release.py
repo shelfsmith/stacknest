@@ -230,6 +230,7 @@ if argv[:2] == ["release", "edit"]:
         served = os.path.join(STATE, "served-appcast.xml")
         if os.path.exists(up):
             shutil.copy(up, served)
+            open(os.path.join(STATE, "stale-left"), "w").write(str(SC.get("stale_feed_reads", 0)))
             if SC.get("corrupt_after_publish"):
                 with open(served, "a") as f:
                     f.write("<!-- changed -->\n")
@@ -250,7 +251,13 @@ if url != SC["feed"]:
 served = os.path.join(STATE, "served-appcast.xml")
 if SC.get("feed_network_error"):
     sys.stderr.write("curl: (6) Could not resolve host\n"); sys.exit(6)
-if os.path.exists(served):
+stale = os.path.join(STATE, "stale-left")
+left = int(open(stale).read()) if os.path.exists(served) and os.path.exists(stale) else 0
+if left > 0:
+    # GitHub keeps redirecting releases/latest to the previous release for a while after publishing.
+    open(stale, "w").write(str(left - 1))
+    open(out, "w").write("Not Found"); code = "404"
+elif os.path.exists(served):
     shutil.copy(served, out); code = "200"
 else:
     open(out, "w").write("Not Found"); code = "404"
@@ -1026,8 +1033,29 @@ class PublishReleaseTests(unittest.TestCase):
         self.assertGreater(len(self.calls("sleep")), 0)                 # it retried before giving up
         # The recovery commands name the guard by its absolute path (they are run after a cd).
         guard = f"{self.root}/Scripts/gh-guarded.sh"
-        self.assertIn(f"{guard} release upload v0.18.0 appcast.xml --repo {REPO} --clobber", r.stderr)
         self.assertIn(f"{guard} release edit <前のタグ> --repo {REPO} --latest", r.stderr)
+        # Immutable releases (enabled after 0.18.0): a published release cannot be turned back into a draft
+        # or have its assets replaced, so the advice is to move Latest back and publish a new version.
+        self.assertNotIn("--clobber", r.stderr)
+        self.assertNotIn("下書きに戻す", r.stderr)
+        self.assertIn("版を上げて出し直す", r.stderr)
+
+    def test_waitsMinutesForTheLatestRedirectToMove(self):
+        # 2026-12-06 (0.18.0): GitHub served releases/latest/download from the previous release for a few
+        # minutes after publishing; five reads 5 s apart gave up although the release was fine.
+        self.scenario(stale_feed_reads=12)
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        waited = sum(int(c["argv"][0]) for c in self.calls("sleep"))
+        self.assertGreaterEqual(waited, 300)
+
+    def test_feedWaitIsBounded(self):
+        self.scenario(stale_feed_reads=1000)
+        r = self.run_script()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("公開済み", r.stderr)
+        waited = sum(int(c["argv"][0]) for c in self.calls("sleep"))
+        self.assertLessEqual(waited, 1200)
 
     def test_testDrOverrideNeverReachesTheCheck(self):
         # The fake check-release-app.sh asserts STACKNEST_TEST_DR_FILE is not in its environment.
