@@ -11,6 +11,7 @@ check-release-app.sh には試験専用の --allow-adhoc を付ける（付け�
 
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -93,8 +94,12 @@ def compile_exe(src, out, archs=ARCHS, dylib=False, install_name=None, link=None
     os.chmod(out, 0o755)
 
 
-def make_fake_app(root, info_extra=None, helper_archs=ARCHS):
-    """偽の StackNest.app を root の下に作り、そのパスを返す。"""
+def make_fake_app(root, info_extra=None, helper_archs=ARCHS, sparkle_archs=None):
+    """偽の StackNest.app を root の下に作り、そのパスを返す。
+
+    sparkle_archs: Sparkle の部品（"Sparkle"・"Autoupdate"・"Updater"）ごとの arch の指定（既定は Universal）。
+    """
+    sparkle_archs = sparkle_archs or {}
     src = root / "main.c"
     src.write_text("int main(void) { return 0; }\n")
     lib_src = root / "lib.c"
@@ -116,9 +121,10 @@ def make_fake_app(root, info_extra=None, helper_archs=ARCHS):
     write_plist(contents / "Info.plist", info)
     fw = contents / "Frameworks" / "Sparkle.framework"
     b = fw / "Versions" / "B"
-    compile_exe(lib_src, b / "Sparkle", dylib=True,
+    compile_exe(lib_src, b / "Sparkle", archs=sparkle_archs.get("Sparkle", ARCHS), dylib=True,
                 install_name="@rpath/Sparkle.framework/Versions/B/Sparkle")
-    compile_exe(main_src, contents / "MacOS" / "StackNest", link=b / "Sparkle")
+    compile_exe(main_src, contents / "MacOS" / "StackNest", archs=sparkle_archs.get("Sparkle", ARCHS),
+                link=b / "Sparkle")
     compile_exe(src, contents / "Helpers" / "stacknest-cli", archs=helper_archs)
     # Xcode copies a loose Swift back-deployment dylib next to the framework (libswiftCompatibilitySpan).
     compile_exe(lib_src, contents / "Frameworks" / "libswiftCompatibilityFake.dylib", dylib=True,
@@ -128,7 +134,7 @@ def make_fake_app(root, info_extra=None, helper_archs=ARCHS):
         "CFBundleExecutable": "Sparkle", "CFBundleIdentifier": "test.sparkle.fake",
         "CFBundlePackageType": "FMWK", "CFBundleShortVersionString": "2.10.1", "CFBundleVersion": "1",
     })
-    compile_exe(src, b / "Autoupdate")
+    compile_exe(src, b / "Autoupdate", archs=sparkle_archs.get("Autoupdate", ARCHS))
     for bundle, ident, ext in (("Updater.app", "test.sparkle.updater", "APPL"),
                                ("XPCServices/Downloader.xpc", "test.sparkle.downloader", "XPC!"),
                                ("XPCServices/Installer.xpc", "test.sparkle.installer", "XPC!")):
@@ -137,7 +143,7 @@ def make_fake_app(root, info_extra=None, helper_archs=ARCHS):
             "CFBundleExecutable": name, "CFBundleIdentifier": ident, "CFBundlePackageType": ext,
             "CFBundleShortVersionString": "2.10.1", "CFBundleVersion": "1",
         })
-        compile_exe(src, b / bundle / "Contents" / "MacOS" / name)
+        compile_exe(src, b / bundle / "Contents" / "MacOS" / name, archs=sparkle_archs.get(name, ARCHS))
     (fw / "Versions" / "Current").symlink_to("B")
     for top in ("Sparkle", "Resources", "Autoupdate", "Updater.app", "XPCServices"):
         (fw / top).symlink_to(f"Versions/Current/{top}")
@@ -300,6 +306,38 @@ class SignAndCheck(Base):
         self.assertNotEqual(code, 0, out)
         self.assertTrue((outside / "XPCServices").is_dir(), "removal followed the symlink")
 
+    def test_sign_refuses_symlinked_versions_directory(self):
+        # Versions itself is a link; B and Sparkle.framework are real directories, so checking only those passes.
+        app = make_fake_app(self.tmp)
+        fw = app / "Contents" / "Frameworks" / "Sparkle.framework"
+        outside = self.tmp / "outsideVersions"
+        shutil.move(str(fw / "Versions"), str(outside))
+        (fw / "Versions").symlink_to(outside)
+        code, out = self.run_script(SIGN, app, "-")
+        self.assertNotEqual(code, 0, out)
+        self.assertTrue((outside / "B" / "XPCServices").is_dir(), "removal followed the symlink")
+
+    def test_sign_refuses_symlinked_frameworks_directory(self):
+        app = make_fake_app(self.tmp)
+        frameworks = app / "Contents" / "Frameworks"
+        outside = self.tmp / "outsideFrameworks"
+        shutil.move(str(frameworks), str(outside))
+        frameworks.symlink_to(outside)
+        code, out = self.run_script(SIGN, app, "-")
+        self.assertNotEqual(code, 0, out)
+        self.assertTrue((outside / "Sparkle.framework" / "Versions" / "B" / "XPCServices").is_dir(),
+                        "removal followed the symlink")
+
+    def test_sign_refuses_symlinked_contents(self):
+        app = make_fake_app(self.tmp)
+        outside = self.tmp / "outsideContents"
+        shutil.move(str(app / "Contents"), str(outside))
+        (app / "Contents").symlink_to(outside)
+        code, out = self.run_script(SIGN, app, "-")
+        self.assertNotEqual(code, 0, out)
+        self.assertTrue((outside / "Frameworks" / "Sparkle.framework" / "Versions" / "B" / "XPCServices").is_dir(),
+                        "removal followed the symlink")
+
     def test_sign_refuses_symlinked_sparkle_framework(self):
         app = make_fake_app(self.tmp)
         fw = app / "Contents" / "Frameworks" / "Sparkle.framework"
@@ -385,6 +423,23 @@ class CheckRejects(Base):
         self.assertEqual(code, 1, out)
         self.assertIn("does not satisfy its designated requirement", out)
         self.assertNotIn("designated requirement is '", out)       # the text compare alone would pass
+
+    def test_every_part_must_carry_the_release_certificate_leaf(self):
+        # Without the test flag, each part (not only the app) must satisfy the certificate leaf of
+        # designated-requirement.txt; an ad-hoc part does not.
+        code, out = self.run_script(CHECK, self.app)
+        self.assertEqual(code, 1, out)
+        fw = self.app / "Contents" / "Frameworks" / "Sparkle.framework"
+        for part in (self.app / "Contents" / "Helpers" / "stacknest-cli", fw, fw / "Versions" / "B" / "Autoupdate",
+                     fw / "Versions" / "B" / "Updater.app",
+                     self.app / "Contents" / "Frameworks" / "libswiftCompatibilityFake.dylib"):
+            self.assertIn(f"does not satisfy the release certificate leaf: {part}\n", out + "\n")
+        self.assertIn('certificate leaf = H"ebe2da22499939945ab4a6e49a64019cfad905e5"', out)
+
+    def test_certificate_leaf_check_is_skipped_with_the_test_flag(self):
+        code, out = self.check(self.app)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("certificate leaf", out)
 
     def test_release_dr_check_is_skipped_only_with_the_test_flag(self):
         code, out = self.run_script(CHECK, self.app)
@@ -483,6 +538,18 @@ class CheckRejects(Base):
         self.assertIn("stacknest-cli", out)
         self.assertIn("arm64", out)
 
+    def test_sparkle_parts_not_universal(self):
+        for name, needle in (("Sparkle", "Versions/B/Sparkle"), ("Autoupdate", "Autoupdate"),
+                             ("Updater", "Updater.app/Contents/MacOS/Updater")):
+            with self.subTest(part=name):
+                root = self.tmp / f"thin-{name}"
+                root.mkdir()
+                app = make_fake_app(root, sparkle_archs={name: ["-arch", "x86_64"]})
+                self.sign(app)
+                code, out = self.check(app)
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"{needle} lacks arm64", out)
+
     def test_modified_after_signing(self):
         with open(self.app / "Contents" / "MacOS" / "StackNest", "ab") as f:
             f.write(b"\0")
@@ -504,6 +571,114 @@ class CheckRejects(Base):
     def test_unknown_option(self):
         code, _ = self.run_script(CHECK, self.app, "--bogus")
         self.assertNotEqual(code, 0)
+
+
+FETCH = RELEASE / "fetch-sparkle-tools.sh"
+GOOD_ARCHIVE = b"GOOD-SPARKLE-ARCHIVE"
+
+# Fakes for fetch-sparkle-tools.sh (no network, no real archive). shasum reports the pinned hash only for the
+# good archive's bytes; tar "extracts" the three tools as scripts that print "genuine".
+FAKE_FETCH = {
+    "curl": r"""
+import sys, os
+open(os.path.join(os.environ["FAKE_LOG"]), "a").write("curl\n")
+argv = sys.argv[1:]
+open(argv[argv.index("-o") + 1], "wb").write(os.environ["FAKE_DOWNLOAD"].encode())
+""",
+    "shasum": r"""
+import sys, hashlib, os
+data = open(sys.argv[-1], "rb").read()
+h = os.environ["FAKE_PINNED"] if data == b"GOOD-SPARKLE-ARCHIVE" else hashlib.sha256(data).hexdigest()
+print(f"{h}  {sys.argv[-1]}")
+""",
+    "tar": r"""
+import sys, os
+open(os.environ["FAKE_LOG"], "a").write("tar\n")
+argv = sys.argv[1:]
+assert argv[0] == "-xJf", argv
+assert open(argv[1], "rb").read() == b"GOOD-SPARKLE-ARCHIVE", "extracting an unverified archive"
+dest = argv[argv.index("-C") + 1]
+os.makedirs(os.path.join(dest, "bin"))
+for t in ("generate_keys", "generate_appcast", "sign_update"):
+    p = os.path.join(dest, "bin", t)
+    open(p, "w").write("#!/bin/sh\necho genuine\n")
+    os.chmod(p, 0o755)
+""",
+}
+
+
+class FetchSparkleTools(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="fetch-sparkle-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        for name, body in FAKE_FETCH.items():
+            (self.bin / name).write_text(f"#!{sys.executable}\n" + body)
+            (self.bin / name).chmod(0o755)
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.tmpdir = self.tmp / "t"
+        self.tmpdir.mkdir()
+        self.log = self.tmp / "log"
+        self.log.write_text("")
+        pinned = re.search(r'^SPARKLE_SHA256="([0-9a-f]{64})"$', FETCH.read_text(), re.M)
+        self.assertIsNotNone(pinned)
+        self.pinned = pinned.group(1)
+        self.cache = self.home / "Library" / "Caches" / "StackNest"
+
+    def run_fetch(self, download=GOOD_ARCHIVE):
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.home),
+               "TMPDIR": str(self.tmpdir), "FAKE_LOG": str(self.log), "FAKE_PINNED": self.pinned,
+               "FAKE_DOWNLOAD": download.decode()}
+        return subprocess.run(["/bin/bash", str(FETCH)], capture_output=True, text=True, env=env)
+
+    def calls(self):
+        return self.log.read_text().split()
+
+    def test_prints_one_fresh_bin_directory(self):
+        r = self.run_fetch()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 1, r.stdout)
+        out = Path(lines[0])
+        self.assertTrue(os.path.realpath(out).startswith(os.path.realpath(self.tmpdir)), out)
+        for t in ("generate_keys", "generate_appcast", "sign_update"):
+            self.assertEqual(subprocess.run([str(out / t)], capture_output=True, text=True).stdout, "genuine\n")
+        self.assertEqual(self.calls(), ["curl", "tar"])
+        self.assertEqual((self.cache / "Sparkle-2.10.1.tar.xz").read_bytes(), GOOD_ARCHIVE)
+
+    def test_tampered_extracted_tools_are_not_reused(self):
+        first = Path(self.run_fetch().stdout.strip())
+        (first / "sign_update").write_text("#!/bin/sh\necho TAMPERED\n")
+        # A tree left by an older version of the script at the fixed cache path, also tampered.
+        legacy = self.cache / "sparkle-2.10.1" / "bin"
+        legacy.mkdir(parents=True, exist_ok=True)
+        for t in ("generate_keys", "generate_appcast", "sign_update"):
+            (legacy / t).write_text("#!/bin/sh\necho TAMPERED\n")
+            (legacy / t).chmod(0o755)
+        r = self.run_fetch()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        second = Path(r.stdout.strip())
+        self.assertNotEqual(os.path.realpath(second), os.path.realpath(first))
+        self.assertNotEqual(os.path.realpath(second), os.path.realpath(legacy))
+        self.assertEqual(subprocess.run([str(second / "sign_update")], capture_output=True, text=True).stdout,
+                         "genuine\n")
+        self.assertEqual(self.calls(), ["curl", "tar", "tar"])      # the verified archive is kept, not re-fetched
+
+    def test_tampered_cached_archive_is_fetched_again(self):
+        self.cache.mkdir(parents=True)
+        (self.cache / "Sparkle-2.10.1.tar.xz").write_bytes(b"TAMPERED")
+        r = self.run_fetch()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.calls(), ["curl", "tar"])
+
+    def test_download_with_a_wrong_hash_is_not_extracted(self):
+        r = self.run_fetch(download=b"EVIL")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, "")
+        self.assertEqual(self.calls(), ["curl"])
+        self.assertIn("sha256 mismatch", r.stderr)
 
 
 def tearDownModule():

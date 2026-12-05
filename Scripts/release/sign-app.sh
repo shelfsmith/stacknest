@@ -50,9 +50,11 @@ XPC_LINK="$SPARKLE/XPCServices"
 [[ -d "$APP" ]] || die "app not found: $APP"
 [[ -f "$ENTITLEMENTS" ]] || die "entitlements file not found: $ENTITLEMENTS"
 [[ -f "$CONTENTS/Info.plist" ]] || die "Info.plist not found in $APP"
-# Neither the framework nor Versions/B may be a symlink: the XPCServices removal below must never
-# follow a link out of the app.
-[[ ! -L "$SPARKLE" && ! -L "$SPARKLE_B" ]] || die "Sparkle.framework or its Versions/B is a symlink: $SPARKLE"
+# No directory on the way to XPCServices may be a symlink (Contents, Frameworks, Sparkle.framework,
+# Versions, B): the XPCServices removal below must never follow a link out of the app.
+for dir in "$CONTENTS" "$FRAMEWORKS" "$SPARKLE" "$SPARKLE/Versions" "$SPARKLE_B"; do
+    [[ ! -L "$dir" ]] || die "refusing a symlink on the way to Sparkle's XPCServices: $dir"
+done
 [[ -d "$SPARKLE_B" ]] || die "Sparkle.framework/Versions/B not found: $SPARKLE_B"
 [[ -f "$AUTOUPDATE" ]] || die "Sparkle Autoupdate not found: $AUTOUPDATE"
 [[ -d "$UPDATER" ]] || die "Sparkle Updater.app not found: $UPDATER"
@@ -71,7 +73,14 @@ if [[ -e "$XPC_DIR" || -L "$XPC_DIR" ]]; then
         *) die "refusing to remove unexpected path: $XPC_DIR" ;;
     esac
     [[ -d "$XPC_DIR" && ! -L "$XPC_DIR" ]] || die "XPCServices is not a plain directory: $XPC_DIR"
-    [[ ! -L "$SPARKLE" && ! -L "$SPARKLE_B" ]] || die "refusing to remove through a symlink: $XPC_DIR"
+    for dir in "$CONTENTS" "$FRAMEWORKS" "$SPARKLE" "$SPARKLE/Versions" "$SPARKLE_B"; do
+        [[ ! -L "$dir" ]] || die "refusing to remove through a symlink: $dir"
+    done
+    # The physical location must be inside the physical app, at exactly this place.
+    app_phys="$(cd "$APP" && pwd -P)" || die "cannot resolve $APP"
+    xpc_phys="$(cd "$XPC_DIR" && pwd -P)" || die "cannot resolve $XPC_DIR"
+    [[ "$xpc_phys" == "$app_phys/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices" ]] \
+        || die "refusing to remove $XPC_DIR: it resolves to $xpc_phys, outside $app_phys/Contents/Frameworks/Sparkle.framework/Versions/B"
     log "removing $XPC_DIR"
     rm -r "$XPC_DIR"
 fi

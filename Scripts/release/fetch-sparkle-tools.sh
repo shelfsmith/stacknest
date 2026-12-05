@@ -3,17 +3,18 @@
 # fetch-sparkle-tools.sh
 #
 # 更新の署名と appcast の生成に使う Sparkle のコマンドラインツール
-# （generate_keys / generate_appcast / sign_update）を、版と sha256 を固定して
-# ~/Library/Caches/StackNest/sparkle-2.10.1/ に展開する。
-# 成功すると標準出力に bin ディレクトリ（SPARKLE_BIN）のパスを 1 行だけ書く。
+# （generate_keys / generate_appcast / sign_update）を、版と sha256 を固定して用意する。
+# アーカイブは ~/Library/Caches/StackNest/ に置いて使い回し、ツールは実行のたびに新しい一時の場所
+# （mktemp -d）へ展開する。成功すると標準出力にその bin ディレクトリ（SPARKLE_BIN）のパスを 1 行だけ書く。
 #
 #   SPARKLE_BIN="$(Scripts/release/fetch-sparkle-tools.sh)"
 #
 # 安全設計:
 #   - 取得したアーカイブの sha256 が固定値と一致しなければ、展開せずに非ゼロで止まる。
-#   - キャッシュに検証済みのアーカイブと展開済みのツールがあれば、取得せずに再利用する
-#     （再利用の前にもアーカイブの sha256 を確かめ直す）。
-#   - 展開は同じディレクトリ内の一時ディレクトリで行い、揃ってから mv で置く。
+#   - 展開済みのツールは再利用しない（キャッシュは利用者が書ける場所で、これらのツールにはキーチェーンの
+#     鍵を使う許可を出すため）。毎回、確かめたアーカイブから新しい一時の場所へ展開する。
+#   - 展開するのは一時の場所へ写したアーカイブで、その写しの sha256 を確かめ直してから展開する。
+#   - 一時の場所は消さずに残す（OS の一時ファイルの掃除に任せる）。
 
 set -euo pipefail
 
@@ -23,8 +24,6 @@ SPARKLE_URL="https://github.com/sparkle-project/Sparkle/releases/download/${SPAR
 
 CACHE_ROOT="${HOME}/Library/Caches/StackNest"
 ARCHIVE="${CACHE_ROOT}/Sparkle-${SPARKLE_VERSION}.tar.xz"
-DEST="${CACHE_ROOT}/sparkle-${SPARKLE_VERSION}"
-SPARKLE_BIN="${DEST}/bin"
 TOOLS=(generate_keys generate_appcast sign_update)
 
 log() { echo "fetch-sparkle-tools: $*" >&2; }
@@ -32,22 +31,9 @@ die() { log "error: $*"; exit 1; }
 
 sha_of() { shasum -a 256 "$1" | awk '{print $1}'; }
 
-tools_present() {
-    local t
-    for t in "${TOOLS[@]}"; do
-        [[ -x "${SPARKLE_BIN}/${t}" ]] || return 1
-    done
-}
-
 mkdir -p "$CACHE_ROOT" || die "cannot create ${CACHE_ROOT}"
 
-# Reuse the cached copy only when the archive still matches the pinned hash.
-if [[ -f "$ARCHIVE" ]] && [[ "$(sha_of "$ARCHIVE")" == "$SPARKLE_SHA256" ]] && tools_present; then
-    log "reusing verified Sparkle ${SPARKLE_VERSION} in ${DEST}"
-    echo "$SPARKLE_BIN"
-    exit 0
-fi
-
+# The archive is the only thing cached; fetch it again when it is missing or no longer matches the pinned hash.
 if [[ ! -f "$ARCHIVE" ]] || [[ "$(sha_of "$ARCHIVE")" != "$SPARKLE_SHA256" ]]; then
     log "downloading ${SPARKLE_URL}"
     TMP_ARCHIVE="$(mktemp "${CACHE_ROOT}/Sparkle-${SPARKLE_VERSION}.XXXXXX")"
@@ -62,17 +48,18 @@ if [[ ! -f "$ARCHIVE" ]] || [[ "$(sha_of "$ARCHIVE")" != "$SPARKLE_SHA256" ]]; t
     log "sha256 verified"
 fi
 
-if [[ -e "$DEST" ]]; then
-    # An incomplete or stale extraction: move it aside instead of deleting it.
-    stale="${DEST}.stale.$(date +%Y%m%d%H%M%S)"
-    log "moving incomplete ${DEST} aside to ${stale}"
-    mv "$DEST" "$stale"
-fi
+# A fresh, private stage on every run: never trust a previously extracted (user-writable) tree.
+TMP_ROOT="${TMPDIR:-/tmp}"
+STAGE="$(mktemp -d "${TMP_ROOT%/}/stacknest-sparkle-${SPARKLE_VERSION}.XXXXXX")" || die "cannot create a stage directory"
+cp "$ARCHIVE" "$STAGE/Sparkle.tar.xz" || die "cannot copy the archive to ${STAGE}"
+actual="$(sha_of "$STAGE/Sparkle.tar.xz")"
+[[ "$actual" == "$SPARKLE_SHA256" ]] || die "sha256 mismatch of the staged copy: expected ${SPARKLE_SHA256}, got ${actual}"
+mkdir "$STAGE/sparkle"
+tar -xJf "$STAGE/Sparkle.tar.xz" -C "$STAGE/sparkle" || die "extraction failed (stage left at ${STAGE})"
 
-STAGE="$(mktemp -d "${CACHE_ROOT}/sparkle-${SPARKLE_VERSION}.stage.XXXXXX")"
-tar -xJf "$ARCHIVE" -C "$STAGE" || die "extraction failed (stage left at ${STAGE})"
-mv "$STAGE" "$DEST"
-
-tools_present || die "extracted archive lacks ${TOOLS[*]} in ${SPARKLE_BIN}"
-log "Sparkle ${SPARKLE_VERSION} ready in ${DEST}"
+SPARKLE_BIN="$STAGE/sparkle/bin"
+for t in "${TOOLS[@]}"; do
+    [[ -x "${SPARKLE_BIN}/${t}" ]] || die "extracted archive lacks ${t} in ${SPARKLE_BIN}"
+done
+log "Sparkle ${SPARKLE_VERSION} extracted to ${STAGE}"
 echo "$SPARKLE_BIN"

@@ -19,7 +19,11 @@
 #   6. Info.plist の Sparkle のキーが決めた値（spec §4.2）。SUPublicEDKey は
 #      Scripts/release/sparkle-public-key.txt と一致。--allow-test-feed のときだけ
 #      SUFeedURL と SUPublicEDKey に別の値を許す（ほかのキーは同じく確かめる）
-#   7. 主バイナリと helper が x86_64 と arm64 の両方を持つ
+#   2'. --allow-adhoc でないときは、2 の部品と Mach-O のそれぞれが designated-requirement.txt の
+#      `certificate leaf = H"…"` を満たす（codesign --verify -R。名前だけ同じ別の証明書を拒む。
+#      Apple が署名したものは 2 の例外のまま、この確かめも飛ばす）
+#   7. 主バイナリ・helper・Sparkle の Versions/B/Sparkle・Autoupdate・Updater.app の実行ファイルが
+#      x86_64 と arm64 の両方を持つ
 #   8. app の designated requirement が Scripts/release/designated-requirement.txt と完全に一致し、
 #      app の署名がその requirement を実際に満たす（codesign --verify -R）。文字の一致だけでは、
 #      -r で好きな requirement を書き込んだ ad-hoc の署名も通ってしまう
@@ -92,6 +96,14 @@ else
     fail "entitlements file not found: $ENT_FILE"
 fi
 
+# The certificate leaf clause of the release requirement, checked on every part below (step 8 checks the
+# whole requirement on the app only, and -R is not evaluated on nested code).
+LEAF_REQ=""
+if [[ $ALLOW_ADHOC -eq 0 ]]; then
+    LEAF_REQ="$(grep -oE 'certificate leaf = H"[0-9A-Fa-f]{40}"' "$DR_FILE" 2>/dev/null | head -1 || true)"
+    [[ -n "$LEAF_REQ" ]] || fail "no 'certificate leaf = H\"…\"' clause in $DR_FILE"
+fi
+
 # 2-4. Signature of each part.
 check_code() {
     local part="$1" info ents
@@ -105,6 +117,9 @@ check_code() {
         else
             fail "not signed by Authority=$AUTHORITY: $part"
         fi
+    fi
+    if [[ -n "$LEAF_REQ" ]] && ! codesign --verify "-R=$LEAF_REQ" "$part" >/dev/null 2>&1; then
+        fail "($LEAF_REQ) does not satisfy the release certificate leaf: $part"
     fi
     if ! grep -E '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)' <<<"$info" >/dev/null; then
         fail "hardened runtime flag (runtime) missing: $part"
@@ -210,6 +225,15 @@ check_archs() {
 }
 check_archs "$CONTENTS/MacOS/$EXE"
 check_archs "$HELPER"
+# Sparkle is loaded by the app and runs the update: a thinned part breaks launching or updating on one arch.
+check_archs "$SPARKLE_B/Sparkle"
+check_archs "$SPARKLE_B/Autoupdate"
+UPDATER_EXE="$(plutil -extract CFBundleExecutable raw -o - "$SPARKLE_B/Updater.app/Contents/Info.plist" 2>/dev/null || true)"
+if [[ -n "$UPDATER_EXE" && "$UPDATER_EXE" != */* ]]; then
+    check_archs "$SPARKLE_B/Updater.app/Contents/MacOS/$UPDATER_EXE"
+else
+    fail "cannot read CFBundleExecutable of $SPARKLE_B/Updater.app"
+fi
 
 # 8. Designated requirement of the app (identifier + certificate leaf hash), not just the name.
 if [[ $ALLOW_ADHOC -eq 0 ]]; then
