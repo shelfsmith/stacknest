@@ -91,9 +91,36 @@ def flag(argv, name):
 '''
 
 FAKE_GH = FAKE_COMMON + r'''
+import hashlib
 argv = sys.argv[1:]
 log("gh")
 tag = SC["tag"]
+RELS = os.path.join(STATE, "releases.json")
+def rels():
+    return json.load(open(RELS))
+def save(rs):
+    json.dump(rs, open(RELS, "w"))
+def asset_file(name):
+    for d in ("uploaded", "assets"):
+        p = os.path.join(STATE, d, name)
+        if os.path.exists(p):
+            return p
+    return None
+def as_json(r):
+    out = dict(r, assets=[])
+    for n in r["assets"]:
+        a = {"name": n}
+        f = asset_file(n)
+        if not SC.get("omit_digest"):
+            a["digest"] = SC.get("digest_override", {}).get(
+                n, "sha256:" + hashlib.sha256(open(f, "rb").read()).hexdigest() if f else None)
+        out["assets"].append(a)
+    return out
+def bump(name):
+    p = os.path.join(STATE, "count-" + name)
+    n = int(open(p).read()) + 1 if os.path.exists(p) else 1
+    open(p, "w").write(str(n))
+    return n
 def jq():
     return flag(argv, "--jq")
 if argv[:2] == ["api", "user"]:
@@ -102,18 +129,40 @@ if argv[0] == "api":
     ep = next(a for a in argv[1:] if not a.startswith("-") and a != jq() and a != flag(argv, "-H"))
     if ep == f"repos/{SC['repo']}/releases":
         assert "--paginate" in argv, argv
-        assert jq() == f'.[] | select(.tag_name == "{tag}") | .draft', jq()
-        for d in SC["releases"]:
-            print("true" if d else "false")
-        sys.exit(0)
+        rs = rels()
+        if jq() == f'.[] | select(.tag_name == "{tag}") | "\\(.id) \\(.draft)"':
+            n = bump("list")
+            for r in rs:
+                if r["tag_name"] == tag:
+                    rid = r["id"]
+                    if r["draft"] and SC.get("draft_id_changes") and n > 1:
+                        rid = 7777           # the draft was replaced by another one with the same tag
+                    print(f"{rid} {'true' if r['draft'] else 'false'}")
+            sys.exit(0)
+        if jq() == ".[] | select(.draft == false) | .assets[].name":
+            for r in rs:
+                if not r["draft"]:
+                    for n in r["assets"]:
+                        print(n)
+            sys.exit(0)
+    if ep.startswith(f"repos/{SC['repo']}/releases/tags/"):
+        assert jq() is None, argv
+        want = ep.rsplit("/", 1)[1]
+        for r in rels():
+            if r["tag_name"] == want and not r["draft"]:      # drafts are not served by tag
+                print(json.dumps(as_json(r))); sys.exit(0)
+        sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
+    if ep.startswith(f"repos/{SC['repo']}/releases/") and ep.rsplit("/", 1)[1].isdigit():
+        assert jq() is None, argv
+        rid = int(ep.rsplit("/", 1)[1])
+        for r in rels():
+            if r["id"] == rid:
+                print(json.dumps(as_json(r))); sys.exit(0)
+        sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
     if ep == f"repos/{SC['repo']}/releases/latest":
         latest = open(os.path.join(STATE, "latest_tag")).read()
         if jq() == ".tag_name":
             print(latest); sys.exit(0)
-        if jq() == ".assets[].name":
-            for n in SC["latest_assets"]:
-                print(n)
-            sys.exit(0)
     # Read only at the tag's commit (a tag name could be moved between the checks and the read).
     if ep == f"repos/{SC['repo']}/contents/CHANGELOG.md?ref={SC['commit']}":
         assert flag(argv, "-H") == "Accept: application/vnd.github.raw", argv
@@ -145,11 +194,23 @@ if argv[:2] == ["attestation", "verify"]:
     sys.exit(SC["attest_rc"])
 if argv[:2] == ["release", "upload"]:
     os.makedirs(os.path.join(STATE, "uploaded"), exist_ok=True)
+    rs = rels()
+    draft = next(r for r in rs if r["tag_name"] == tag and r["draft"])
     for a in argv[3:]:
         if not a.startswith("-") and a != flag(argv, "--repo"):
             shutil.copy(os.path.join(os.getcwd(), a), os.path.join(STATE, "uploaded", os.path.basename(a)))
+            if os.path.basename(a) not in draft["assets"]:
+                draft["assets"].append(os.path.basename(a))
+    save(rs)
     sys.exit(0)
 if argv[:2] == ["release", "edit"]:
+    if "--draft=false" in argv:
+        rs = rels()
+        for r in rs:
+            if r["tag_name"] == tag and r["draft"]:
+                r["draft"] = False
+                r["assets"] += SC.get("assets_added_at_publish", [])
+        save(rs)
     if "--draft=false" in argv and "--latest" in argv:
         open(os.path.join(STATE, "latest_tag"), "w").write(tag)
         up = os.path.join(STATE, "uploaded", "appcast.xml")
@@ -345,12 +406,20 @@ class PublishReleaseTests(unittest.TestCase):
             "tag_objects": {TAG_OBJECT: ["commit", COMMIT]},
         }
         sc.update(over)
-        (self.state / "scenario.json").write_text(json.dumps(sc))
         (self.state / "latest_tag").write_text("v0.17.1")
         if prev:
             (self.state / "served-appcast.xml").write_text(appcast(prev))
             sc["latest_assets"] = sc["latest_assets"] + ["appcast.xml"]
-            (self.state / "scenario.json").write_text(json.dumps(sc))
+        (self.state / "scenario.json").write_text(json.dumps(sc))
+        zip_name = f"StackNest-{tag}.zip"
+        # Releases on GitHub: the previous stable release (Latest), any extra ones, and this tag's releases
+        # (drafts carry the zip and its checksum, plus any extra assets of the scenario).
+        rels = [{"id": 900, "tag_name": "v0.17.1", "draft": False, "assets": sc["latest_assets"]}]
+        rels += sc.get("other_releases", [])
+        for i, draft in enumerate(sc["releases"]):
+            rels.append({"id": 1000 + i, "tag_name": tag, "draft": draft,
+                         "assets": [zip_name, f"{zip_name}.sha256"] + sc.get("extra_draft_assets", [])})
+        (self.state / "releases.json").write_text(json.dumps(rels))
         # The draft's zip: StackNest.app with the given versions.
         work = self.tmp / "zipwork"
         app = work / "StackNest.app" / "Contents"
@@ -358,7 +427,6 @@ class PublishReleaseTests(unittest.TestCase):
         with open(app / "Info.plist", "wb") as f:
             plistlib.dump({"CFBundleShortVersionString": short, "CFBundleVersion": build,
                            "CFBundleIdentifier": "app.shelfsmith.stacknest"}, f)
-        zip_name = f"StackNest-{tag}.zip"
         zip_path = self.state / "assets" / zip_name
         subprocess.run(["ditto", "-c", "-k", "--keepParent", str(work / "StackNest.app"), str(zip_path)],
                        check=True)
@@ -491,6 +559,8 @@ class PublishReleaseTests(unittest.TestCase):
                 self.assertRefusedWithoutWrites(r)
                 self.assertEqual(self.gh_calls("attestation", "verify"), [])
                 self.assertEqual(self.gh_calls("release", "download"), [])
+                # Force-fetching would make the moved tag look right: the advice must not suggest it.
+                self.assertNotIn("--force", r.stderr)
 
     def test_refusesMalformedLocalCommit(self):
         self.scenario(local_commit="HEAD")
@@ -553,6 +623,114 @@ class PublishReleaseTests(unittest.TestCase):
     def test_refusesAppcastWithWrongLength(self):
         self.scenario(ga_length_delta=1)
         self.assertRefusedWithoutWrites(self.run_script())
+
+    # -- the first Sparkle release is the only one without a feed (A) ----------------------------
+
+    def test_feedMissingRefusedAfterTheFirstSparkleRelease(self):
+        for tag, build in (("v0.18.1", "20"), ("v0.19.0-rc.1", "20")):
+            with self.subTest(tag=tag):
+                self.setUp()
+                self.scenario(tag=tag, build=build, prev=None)
+                r = self.run_script(tag)
+                self.assertRefusedWithoutWrites(r)
+                self.assertIn("履歴", r.stderr)
+                self.assertEqual(self.calls("generate_appcast"), [])
+
+    def test_feedMissingRefusedWhenAnOlderReleaseHadAnAppcast(self):
+        # Latest (v0.17.1) has no appcast, but an older published release does: the feed history exists.
+        self.scenario(prev=None, other_releases=[
+            {"id": 800, "tag_name": "v0.17.0", "draft": False, "assets": ["StackNest-v0.17.0.zip", "appcast.xml"]}])
+        r = self.run_script()
+        self.assertRefusedWithoutWrites(r)
+        self.assertEqual(self.calls("generate_appcast"), [])
+
+    def test_feedMissingAllowedForAPrereleaseOfTheFirstSparkleRelease(self):
+        self.scenario(tag="v0.18.0-rc.1", prev=None)
+        r = self.run_script("v0.18.0-rc.1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    # -- the feed's values cannot inject lines (B) ----------------------------------------------
+
+    def test_rejectsNewlineInjectedFeedValue(self):
+        # "&#10;" decodes to a newline; it must not add a max_version=0 line that lowers the check.
+        self.scenario(build="18", prev=((18, "0.17.1"),))
+        served = self.state / "served-appcast.xml"
+        served.write_text(served.read_text().replace(
+            "<sparkle:shortVersionString>0.17.1<", "<sparkle:shortVersionString>0.17.1&#10;max_version=0<"))
+        r = self.run_script()
+        self.assertRefusedWithoutWrites(r)
+        self.assertEqual(self.calls("generate_appcast"), [])
+
+    # -- the draft and the published release are the ones that were checked (C) ----------------
+
+    def test_refusesDraftWithExtraAssets(self):
+        for extra in (["StackNest.dmg"], ["appcast.xml"]):
+            with self.subTest(extra=extra):
+                self.setUp()
+                self.scenario(extra_draft_assets=extra)
+                r = self.run_script()
+                self.assertRefusedWithoutWrites(r)
+                self.assertIn(extra[0], r.stderr)
+                self.assertEqual(self.gh_calls("release", "download"), [])
+
+    def test_prereleaseDraftWithAnAppcastIsRefused(self):
+        self.scenario(tag="v0.19.0-rc.1", build="20", extra_draft_assets=["appcast.xml"])
+        self.assertRefusedWithoutWrites(self.run_script("v0.19.0-rc.1"))
+
+    def test_refusesWhenTheDraftIsReplacedBeforePublishing(self):
+        self.scenario(draft_id_changes=True)
+        r = self.run_script()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(self.gh_calls("release", "edit"), [])
+        self.assertIn("7777", r.stderr)
+
+    def test_publishedReleaseIsReadBackAfterPublishing(self):
+        for tag, build in (("v0.18.0", "19"), ("v0.19.0-rc.1", "20")):
+            with self.subTest(tag=tag):
+                self.setUp()
+                self.scenario(tag=tag, build=build)
+                r = self.run_script(tag)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                gh = self.calls("gh")
+                edit = next(i for i, c in enumerate(gh) if c["argv"][:2] == ["release", "edit"])
+                reads = [i for i, c in enumerate(gh) if c["argv"][:2] == ["api", f"repos/{REPO}/releases/tags/{tag}"]]
+                self.assertTrue(reads and reads[0] > edit, reads)
+
+    def test_failsWhenThePublishedZipDigestDiffers(self):
+        for tag, build in (("v0.18.0", "19"), ("v0.19.0-rc.1", "20")):
+            with self.subTest(tag=tag):
+                self.setUp()
+                self.scenario(tag=tag, build=build, digest_override={f"StackNest-{tag}.zip": "sha256:" + "0" * 64})
+                r = self.run_script(tag)
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertEqual(len(self.gh_calls("release", "edit")), 1)
+                self.assertIn("公開済み", r.stderr)
+                self.assertIn("digest", r.stderr)
+
+    def test_failsClosedWhenTheApiGivesNoDigest(self):
+        self.scenario(omit_digest=True)
+        r = self.run_script()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("公開済み", r.stderr)
+        self.assertIn("digest", r.stderr)
+
+    def test_failsWhenAnAssetAppearsAtPublishing(self):
+        self.scenario(assets_added_at_publish=["StackNest.dmg"])
+        r = self.run_script()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("公開済み", r.stderr)
+        self.assertIn("StackNest.dmg", r.stderr)
+
+    # -- release notes: the heading is a fixed string (H) ---------------------------------------
+
+    def test_releaseNotesIgnoreADecoyHeading(self):
+        decoy = CHANGELOG.replace("## [0.18.0]", "## [0x18y0] - おとり\n\n- おとりの項目。\n\n## [0.18.0]", 1)
+        self.scenario(changelog=decoy)
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        uploaded = (self.state / "uploaded" / "appcast.xml").read_text()
+        self.assertNotIn("おとり", uploaded)
+        self.assertIn("アップデートの確認", uploaded)
 
     # -- success paths ------------------------------------------------------------------------
 

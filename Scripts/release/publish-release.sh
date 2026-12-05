@@ -12,16 +12,19 @@
 # 手順（spec §5.5）:
 #   1. gh の active が shelfsmith か・ログインキーチェーンが使えるか
 #   2. 手元のタグのコミットと GitHub のタグのコミットが同じかを確かめる（無ければ git fetch --tags）。
-#      タグの下書きがちょうど 1 つ（公開済みのものは無い）であることを確かめ、zip と sha256 を一時の場所へ取る
+#      タグの下書きがちょうど 1 つ（公開済みのものは無い）で、その添付が zip と sha256 の 2 つだけであることを
+#      確かめ（下書きの id を覚える）、zip と sha256 を一時の場所へ取る
 #   3. 照合: sha256・gh attestation verify（リポジトリ・release.yml・タグ・タグのコミット）・check-release-app.sh（署名者・
 #      Hardened Runtime・Sparkle のキー・Universal など）・CFBundleShortVersionString がタグと一致・
-#      CFBundleVersion が今の最新の appcast の sparkle:version より大きい（整数）
+#      CFBundleVersion が今の最新の appcast の sparkle:version より大きい（整数）。今の appcast が無い（404）のは
+#      Sparkle の最初の版（SPARKLE_FIRST_VERSION）で、appcast.xml を持つ公開済みのリリースが 1 つも無いときだけ
 #   4. 安定版: キーチェーンの公開鍵が Scripts/release/sparkle-public-key.txt と同じかを確かめ、今の最新の
 #      appcast.xml の署名を sign_update --verify で確かめてから履歴として渡し、タグのコミットの CHANGELOG.md（日）と
 #      CHANGELOG.en.md（英）の節から作った静的な HTML を同梱して generate_appcast で署名する。
 #      中身と署名（sign_update --verify）を確かめてから下書きに添付する
-#   5. 下書きを公開する
-#   6. 公開の後に releases/latest/download/appcast.xml を取り直し、添付したものと同じかを確かめる
+#   5. 下書きの id が変わっていないこと・添付が想定どおりであることを確かめてから公開する
+#   6. 公開したリリースを読み直し、同じ id・タグで、添付が想定どおり、zip の digest が照合した sha256 と同じかを
+#      確かめる。安定版は releases/latest/download/appcast.xml を取り直し、添付したものと同じかを確かめる
 #
 # 決まり:
 #   - gh の書き込みはすべて Scripts/gh-guarded.sh 経由。添付のファイルは作業の場所に cd して相対パスで渡す
@@ -40,6 +43,8 @@ REPO="shelfsmith/stacknest"
 EXPECTED_LOGIN="shelfsmith"
 KEY_ACCOUNT="stacknest"
 FEED_URL="https://github.com/${REPO}/releases/latest/download/appcast.xml"
+# The first release that ships Sparkle: the only version allowed to start without a published feed.
+SPARKLE_FIRST_VERSION="0.18.0"
 SITE_URL="https://shelfsmith.github.io/stacknest/"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -102,33 +107,77 @@ remote_tag_commit() {
 }
 remote_commit="$(remote_tag_commit)" || die "GitHub のタグ $TAG のコミットを読めませんでした（タグが push されていない可能性）"
 [[ "$remote_commit" == "$TAG_COMMIT" ]] \
-    || die "タグ $TAG のコミットが手元（${TAG_COMMIT}）と GitHub（${remote_commit}）で違います。git fetch --tags --force で確かめてください"
+    || die "タグ $TAG のコミットが手元（${TAG_COMMIT}）と GitHub（${remote_commit}）で違います。手元のタグを GitHub に合わせて上書きしないでください（それではタグが動かされていても通ってしまいます）。どちらが正しいかを先に調べてください: git rev-parse ${TAG}^{commit} の値と、GitHub のタグのコミット・その release.yml の実行が使ったコミットを比べ、正しくない方のタグを意図して消して作り直してからやり直してください"
 log "タグ $TAG のコミット ${TAG_COMMIT}（手元と GitHub で一致）"
 
 
-# Prints "<drafts> <published>" for releases carrying this tag.
-release_counts() {
-    local states
-    states="$(gh api "repos/${REPO}/releases" --paginate --jq ".[] | select(.tag_name == \"${TAG}\") | .draft")" \
-        || die "リリースの一覧を取れませんでした"
-    echo "$(grep -c '^true$' <<<"$states" || true) $(grep -c '^false$' <<<"$states" || true)"
-}
-
+# Requires exactly one release for this tag, a draft, and sets DRAFT_ID to its numeric id.
 require_single_draft() {
-    local counts drafts published
-    counts="$(release_counts)"
-    drafts="${counts% *}"
-    published="${counts#* }"
+    local rows id draft drafts=0 published=0 found=""
+    rows="$(gh api "repos/${REPO}/releases" --paginate --jq ".[] | select(.tag_name == \"${TAG}\") | \"\(.id) \(.draft)\"")" \
+        || die "リリースの一覧を取れませんでした"
+    while read -r id draft; do
+        [[ -n "$id" ]] || continue
+        [[ "$id" =~ ^[0-9]+$ ]] || die "リリースの id（${id}）が数字ではありません"
+        case "$draft" in
+            true) drafts=$((drafts + 1)); found="$id" ;;
+            false) published=$((published + 1)) ;;
+            *) die "リリース ${id} の draft の値（${draft}）を読めません" ;;
+        esac
+    done <<<"$rows"
     [[ "$published" == 0 ]] || die "$TAG は公開済みのリリースがあります（${published} 件）"
     [[ "$drafts" == 1 ]] \
         || die "$TAG の下書きがちょうど 1 つではありません（${drafts} 件）。ワークフローの再実行で重複した下書きは GitHub の画面で整理してください"
+    DRAFT_ID="$found"
+}
+
+# Checks one release read with `gh api` (JSON in $1): its id, tag, draft state, exactly these asset names,
+# and (unless "-") the digest GitHub reports for the zip. Prints the reasons and returns 1 on any mismatch.
+#   check_release <json> <id> <tag> <true|false> <zip name> <sha256:hex|-> <asset name>...
+check_release() {
+    python3 -I - "$@" <<'PY'
+import json, sys
+path, want_id, want_tag, want_draft, zip_name, want_digest, *names = sys.argv[1:]
+try:
+    r = json.load(open(path, encoding="utf-8"))
+except ValueError as e:
+    sys.exit(f"リリースの JSON を読めません: {e}")
+errs = []
+if str(r.get("id")) != want_id:
+    errs.append(f"id が {r.get('id')}（期待 {want_id}）")
+if r.get("tag_name") != want_tag:
+    errs.append(f"タグが {r.get('tag_name')}（期待 {want_tag}）")
+if r.get("draft") is not (want_draft == "true"):
+    errs.append(f"draft が {r.get('draft')}（期待 {want_draft}）")
+assets = r.get("assets") or []
+got = sorted(str(a.get("name")) for a in assets)
+if got != sorted(names):
+    errs.append(f"添付が {', '.join(got) or 'なし'}（期待 {', '.join(sorted(names))} だけ）")
+if want_digest != "-":
+    zips = [a for a in assets if a.get("name") == zip_name]
+    digest = zips[0].get("digest") if len(zips) == 1 else None
+    if not digest:
+        errs.append(f"{zip_name} の digest を API が返しません（照合できないので止めます）")
+    elif digest != want_digest:
+        errs.append(f"{zip_name} の digest が {digest}（照合した zip は {want_digest}）")
+if errs:
+    print("; ".join(errs), file=sys.stderr)
+    sys.exit(1)
+PY
 }
 
 require_single_draft
+FIRST_DRAFT_ID="$DRAFT_ID"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/stacknest-publish-${TAG}.XXXXXX")"
 log "作業の場所: $WORK （消さずに残します）"
 mkdir "$WORK/dl" "$WORK/app" "$WORK/archives"
+
+# The draft must carry only what CI attached: the zip and its checksum (an appcast.xml is added below, stable only).
+gh api "repos/${REPO}/releases/${DRAFT_ID}" > "$WORK/draft.json" || die "$TAG の下書き（id ${DRAFT_ID}）を読めませんでした"
+check_release "$WORK/draft.json" "$DRAFT_ID" "$TAG" true "$ZIP" - "$ZIP" "$SHA" \
+    || die "$TAG の下書き（id ${DRAFT_ID}）の中身が想定（$ZIP と $SHA の 2 つだけ）と違います。前の実行で appcast.xml を添付したまま止まったときは、GitHub の画面で下書きから appcast.xml を外してからやり直してください。それ以外の添付は、誰が付けたかを確かめてください"
+log "下書き（id ${DRAFT_ID}）の添付は $ZIP と $SHA だけ"
 
 (cd "$WORK/dl" && gh release download "$TAG" --repo "$REPO" --pattern "$ZIP" --pattern "$SHA" --dir .) \
     || die "下書きから $ZIP と $SHA を取れませんでした"
@@ -184,30 +233,44 @@ def version(it):
         v = enc.get(SP + "version") if enc is not None else None
     return (v or "").strip()
 vs = [version(it) for it in items]
-print(f"items={len(items)}")
-print(f"max_version={max((int(v) for v in vs), default=0) if all(v.isdigit() for v in vs) else 'invalid'}")
+out = [("items", str(len(items))),
+       ("max_version", str(max((int(v) for v in vs), default=0)) if all(v.isdigit() for v in vs) else "invalid")]
 if items:
     top = items[0]
     enc = top.find("enclosure")
-    print(f"top_version={vs[0]}")
-    print(f"top_short={(top.findtext(SP + 'shortVersionString') or '').strip()}")
-    print(f"top_url={enc.get('url', '') if enc is not None else ''}")
-    print(f"top_length={enc.get('length', '') if enc is not None else ''}")
-    print(f"top_ed={'yes' if enc is not None and enc.get(SP + 'edSignature') else 'no'}")
+    out += [("top_version", vs[0]),
+            ("top_short", (top.findtext(SP + "shortVersionString") or "").strip()),
+            ("top_url", enc.get("url", "") if enc is not None else ""),
+            ("top_length", enc.get("length", "") if enc is not None else ""),
+            ("top_ed", "yes" if enc is not None and enc.get(SP + "edSignature") else "no")]
 signed = re.search(r"<!-- sparkle-signatures:\s*\nedSignature: \S+", text) is not None
 # Active content: a script element, or a link/source that is not plain https (javascript:, data:, ...).
 links = re.findall(r"""(?:href|src)\s*=\s*["']([^"']*)""", text, re.I)
 script = re.search(r"<script", text, re.I) is not None or any(not l.startswith("https://") for l in links)
-print("signed=" + ("yes" if signed else "no"))
-print("script=" + ("yes" if script else "no"))
+out += [("signed", "yes" if signed else "no"), ("script", "yes" if script else "no")]
+# One line per value: a line break inside a value (e.g. "&#10;") would add a forged key=value line.
+for k, v in out:
+    if "\n" in v or "\r" in v:
+        sys.exit(f"a line break in {k} of the feed")
+for k, v in out:
+    print(f"{k}={v}")
 PY
 }
 
-# Load appcast_info output into AC_<key> variables.
+# Load appcast_info output into AC_<key> variables. Every known key is reset first (nothing is left over
+# from an earlier feed; empty, not unset, because of set -u), and only the known keys are accepted.
+AC_KEYS=(items max_version top_version top_short top_url top_length top_ed signed script)
 load_appcast() {
     local out k v
-    out="$(appcast_info "$1")" || die "$2 を XML として読めません"
+    for k in "${AC_KEYS[@]}"; do
+        printf -v "AC_$k" '%s' ""
+    done
+    out="$(appcast_info "$1")" || die "$2 を XML として読めません（または値に改行があります）"
     while IFS='=' read -r k v; do
+        case "$k" in
+            items|max_version|top_version|top_short|top_url|top_length|top_ed|signed|script) ;;
+            *) die "$2 の読み取りに知らない項目（${k}）があります" ;;
+        esac
         printf -v "AC_$k" '%s' "$v"
     done <<<"$out"
 }
@@ -227,11 +290,14 @@ case "$code" in
         log "CFBundleVersion $build > 公開中の $AC_max_version"
         ;;
     404)
-        # Only acceptable when the latest release really has no appcast (the first Sparkle release, 0.18.0).
-        assets="$(gh api "repos/${REPO}/releases/latest" --jq '.assets[].name')" \
-            || die "最新のリリースを読めませんでした"
-        if grep -qx 'appcast.xml' <<<"$assets"; then
-            die "最新のリリースに appcast.xml があるのに $FEED_URL が 404 です。状況を確かめてからやり直してください"
+        # Only the first Sparkle release (and its prereleases) may start without a feed, and only when no
+        # published release has ever carried an appcast.xml. Otherwise the signed history was lost: stop.
+        [[ "${VERSION%%-*}" == "$SPARKLE_FIRST_VERSION" ]] \
+            || die "$FEED_URL が 404 です（公開中の appcast がありません）。$SPARKLE_FIRST_VERSION の後の版を履歴なしで出すと、これまでの署名済みの履歴が落ちます。前の安定版を Latest に戻すか、その appcast.xml を添付し直して署名済みのフィードの履歴を戻してからやり直してください"
+        published_assets="$(gh api "repos/${REPO}/releases" --paginate --jq '.[] | select(.draft == false) | .assets[].name')" \
+            || die "リリースの一覧を取れませんでした"
+        if grep -qx 'appcast.xml' <<<"$published_assets"; then
+            die "公開済みのリリースに appcast.xml があるのに $FEED_URL が 404 です。署名済みのフィードの履歴を戻して（そのリリースを Latest に戻すなど）からやり直してください"
         fi
         prev_items=0
         log "公開中の appcast はまだありません（Sparkle の最初のリリース）。履歴なしで作ります"
@@ -254,7 +320,7 @@ if (( PRERELEASE == 0 )); then
             > "$WORK/$cl" || die "タグ $TAG のコミット $TAG_COMMIT の $cl を取れませんでした"
         # Same extraction as release.yml's "Compose release notes".
         awk -v v="$VERSION" '
-          $0 ~ "^## \\[" v "\\]" { sub(/^## /, "### "); print; inside = 1; next }
+          index($0, "## [" v "]") == 1 { sub(/^## /, "### "); print; inside = 1; next }
           inside && /^## / { exit }
           inside && /^\[[^]]+\]: / { next }
           inside { print }
@@ -409,7 +475,18 @@ fi
 
 # --- 5. publish --------------------------------------------------------------------------------
 
+# The same draft as the one checked above, still carrying only the expected assets.
 require_single_draft
+[[ "$DRAFT_ID" == "$FIRST_DRAFT_ID" ]] \
+    || die "$TAG の下書きの id が変わりました（${FIRST_DRAFT_ID} → ${DRAFT_ID}）。照合した下書きではないので公開しません"
+WANT_ASSETS=("$ZIP" "$SHA")
+if (( PRERELEASE == 0 )); then
+    WANT_ASSETS+=(appcast.xml)
+fi
+gh api "repos/${REPO}/releases/${DRAFT_ID}" > "$WORK/draft-before-publish.json" \
+    || die "$TAG の下書き（id ${DRAFT_ID}）を読めませんでした"
+check_release "$WORK/draft-before-publish.json" "$DRAFT_ID" "$TAG" true "$ZIP" - "${WANT_ASSETS[@]}" \
+    || die "公開の直前の下書き（id ${DRAFT_ID}）の添付が想定（${WANT_ASSETS[*]}）と違います。公開しません"
 if (( PRERELEASE == 0 )); then
     (cd "$WORK" && "$GUARD" release edit "$TAG" --repo "$REPO" --draft=false --latest) \
         || die "公開に失敗しました（下書きのまま・appcast.xml は添付済み）"
@@ -425,6 +502,8 @@ published_fail() {
     {
         echo "publish-release: 失敗: $*"
         echo "  $TAG はすでに公開済みです。次を確かめてください:"
+        echo "  - https://github.com/${REPO}/releases/tag/${TAG} の添付が ${WANT_ASSETS[*]} だけで、$ZIP の sha256 が ${got_hash} か"
+        echo "    （違うときは、そのリリースを下書きに戻すか消して、利用者に配られないようにする）"
         echo "  - https://github.com/${REPO}/releases/tag/${TAG} に appcast.xml が添付されているか"
         echo "  - 添付が違う・無いときは、作業の場所の appcast.xml（${LOCAL_APPCAST}）を"
         echo "    (cd $WORK/archives && $GUARD release upload $TAG appcast.xml --repo $REPO --clobber) で入れ直す"
@@ -433,6 +512,13 @@ published_fail() {
     } >&2
     exit 1
 }
+
+# The published release is the draft that was checked: same id and tag, only the expected assets, and the
+# zip GitHub serves has the sha256 verified above (GitHub's asset digest; no digest means it cannot be checked).
+gh api "repos/${REPO}/releases/tags/${TAG}" > "$WORK/published.json" || published_fail "公開した $TAG を読めません"
+check_release "$WORK/published.json" "$DRAFT_ID" "$TAG" false "$ZIP" "sha256:${got_hash}" "${WANT_ASSETS[@]}" \
+    || published_fail "公開した $TAG が照合したもの（下書き id ${DRAFT_ID}・${WANT_ASSETS[*]}・$ZIP の digest sha256:${got_hash}）と違います（理由は上の行）"
+log "公開した $TAG は照合した下書き（id ${DRAFT_ID}）で、$ZIP の digest も一致"
 
 if (( PRERELEASE == 1 )); then
     latest="$(gh api "repos/${REPO}/releases/latest" --jq .tag_name)" || published_fail "最新のリリースを読めません"
