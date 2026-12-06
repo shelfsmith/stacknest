@@ -135,7 +135,7 @@ let package = Package(
         ),
         .testTarget(
             name: "AppCoreTests",
-            dependencies: ["AppCore", "LibraryStore", "StackroomFormat", "LibraryServerAPI", "ArchiveAdapter", "EPUBAdapter", "StackNestL10n"],
+            dependencies: ["AppCore", "LibraryStore", "StackroomFormat", "LibraryServerAPI", "ArchiveAdapter", "EPUBAdapter", "StackNestL10n", "StackNestTestSupport"],
             path: "Tests/AppCoreTests",
             resources: [.copy("PDFFixtures"), .copy("VideoFixtures")]
         ),
@@ -146,6 +146,7 @@ let package = Package(
                 "LibraryStore",
                 "StackroomFormat",
                 "AppCore",
+                "StackNestTestSupport",
                 .product(name: "HummingbirdTesting", package: "hummingbird"),
             ],
             path: "Tests/LibraryServerTests",

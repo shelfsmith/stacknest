@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 import Testing
+import StackNestTestSupport
 @testable import AppCore
 
 @Suite("G60: 本専用の読み取りトークンの保存")
@@ -9,8 +10,8 @@ struct ViewerTokenStoreTests {
     private let day: TimeInterval = 24 * 60 * 60
 
     private func freshDefaults() -> (UserDefaults, String) {
-        let name = "g60-tokens-\(UUID().uuidString)"
-        return (UserDefaults(suiteName: name)!, name)
+        let temp = TemporaryDefaults("g60-tokens")
+        return (temp.defaults, temp.suiteName)
     }
 
     /// `.valid` の中身を ID で確かめる（Date の往復誤差に左右されないため）。
@@ -20,7 +21,7 @@ struct ViewerTokenStoreTests {
     }
 
     @Test func issuedTokenIsValidForItsBookAndIssuer() {
-        let (d, n) = freshDefaults(); defer { d.removePersistentDomain(forName: n) }
+        let (d, n) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: n) }
         let store = ViewerTokenStore(defaults: d)
         let issued = store.issue(libraryUUID: "LIB-1", bookID: 7, issuer: .sharedServer,
                                  lockCredential: nil, now: t0)
@@ -36,7 +37,7 @@ struct ViewerTokenStoreTests {
 
     /// 平文のトークンは print・dump・失敗メッセージに出さない。
     @Test func issuedTokenDescriptionsRedactThePlaintext() {
-        let (d, n) = freshDefaults(); defer { d.removePersistentDomain(forName: n) }
+        let (d, n) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: n) }
         let issued = ViewerTokenStore(defaults: d).issue(
             libraryUUID: "LIB-1", bookID: 7, issuer: .sharedServer, lockCredential: nil)
         #expect(!String(describing: issued).contains(issued.token))
@@ -45,7 +46,7 @@ struct ViewerTokenStoreTests {
     }
 
     @Test func onlyTheHashIsStored() throws {
-        let (d, n) = freshDefaults(); defer { d.removePersistentDomain(forName: n) }
+        let (d, n) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: n) }
         let store = ViewerTokenStore(defaults: d)
         let issued = store.issue(libraryUUID: "LIB-1", bookID: 7, issuer: .sharedServer,
                                  lockCredential: nil, now: t0)
@@ -58,7 +59,7 @@ struct ViewerTokenStoreTests {
     }
 
     @Test func anotherIssuerCannotUseTheToken() {
-        let (d, n) = freshDefaults(); defer { d.removePersistentDomain(forName: n) }
+        let (d, n) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: n) }
         let store = ViewerTokenStore(defaults: d)
         let issued = store.issue(libraryUUID: "LIB-1", bookID: 7, issuer: .localEndpoint,
                                  lockCredential: nil, now: t0)
@@ -67,7 +68,7 @@ struct ViewerTokenStoreTests {
     }
 
     @Test func expiredTokenIsReportedAsExpired() {
-        let (d, n) = freshDefaults(); defer { d.removePersistentDomain(forName: n) }
+        let (d, n) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: n) }
         let store = ViewerTokenStore(defaults: d)
         let issued = store.issue(libraryUUID: "LIB-1", bookID: 7, issuer: .sharedServer,
                                  lockCredential: nil, now: t0)
@@ -77,13 +78,13 @@ struct ViewerTokenStoreTests {
     }
 
     @Test func unknownTokenIsUnknown() {
-        let (d, n) = freshDefaults(); defer { d.removePersistentDomain(forName: n) }
+        let (d, n) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: n) }
         let store = ViewerTokenStore(defaults: d)
         #expect(store.lookup(token: "not-issued", issuer: .sharedServer, now: t0) == .unknown)
     }
 
     @Test func tokensSurviveARestart() {
-        let (d, n) = freshDefaults(); defer { d.removePersistentDomain(forName: n) }
+        let (d, n) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: n) }
         let issued = ViewerTokenStore(defaults: d)
             .issue(libraryUUID: "LIB-1", bookID: 7, issuer: .sharedServer, lockCredential: nil, now: t0)
         let reopened = ViewerTokenStore(defaults: d)
@@ -91,7 +92,7 @@ struct ViewerTokenStoreTests {
     }
 
     @Test func reopeningIssuesANewTokenAndKeepsTheOld() {
-        let (d, n) = freshDefaults(); defer { d.removePersistentDomain(forName: n) }
+        let (d, n) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: n) }
         let store = ViewerTokenStore(defaults: d)
         let a = store.issue(libraryUUID: "LIB-1", bookID: 7, issuer: .sharedServer, lockCredential: nil, now: t0)
         let b = store.issue(libraryUUID: "LIB-1", bookID: 7, issuer: .sharedServer, lockCredential: nil, now: t0)
@@ -101,7 +102,7 @@ struct ViewerTokenStoreTests {
     }
 
     @Test func pruneDropsOnlyExpiredAndPersists() {
-        let (d, n) = freshDefaults(); defer { d.removePersistentDomain(forName: n) }
+        let (d, n) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: n) }
         let store = ViewerTokenStore(defaults: d)
         let old = store.issue(libraryUUID: "LIB-1", bookID: 1, issuer: .sharedServer, lockCredential: nil, now: t0)
         let fresh = store.issue(libraryUUID: "LIB-1", bookID: 2, issuer: .sharedServer, lockCredential: nil,
@@ -113,7 +114,7 @@ struct ViewerTokenStoreTests {
     }
 
     @Test func issuingAlsoDropsExpired() {
-        let (d, n) = freshDefaults(); defer { d.removePersistentDomain(forName: n) }
+        let (d, n) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: n) }
         let store = ViewerTokenStore(defaults: d)
         _ = store.issue(libraryUUID: "LIB-1", bookID: 1, issuer: .sharedServer, lockCredential: nil, now: t0)
         let later = store.issue(libraryUUID: "LIB-1", bookID: 2, issuer: .sharedServer, lockCredential: nil,
@@ -123,7 +124,7 @@ struct ViewerTokenStoreTests {
 
     /// I-3: 共有サーバで発行したトークンは発行元のグラントを覚える。アプリが手元で出したものは nil。
     @Test func recordsTheIssuingGrant() {
-        let (d, n) = freshDefaults(); defer { d.removePersistentDomain(forName: n) }
+        let (d, n) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: n) }
         let store = ViewerTokenStore(defaults: d)
         let byGrant = store.issue(libraryUUID: "LIB-1", bookID: 7, issuer: .sharedServer,
                                   lockCredential: nil, issuedByGrantID: "grant-1", now: t0)
@@ -136,7 +137,7 @@ struct ViewerTokenStoreTests {
     }
 
     @Test func lockFingerprintFollowsTheCredential() {
-        let (d, n) = freshDefaults(); defer { d.removePersistentDomain(forName: n) }
+        let (d, n) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: n) }
         #expect(ViewerTokenStore.lockFingerprint(for: nil) == nil)
         let a = ViewerTokenStore.lockFingerprint(for: "hash-1")
         #expect(a != nil)
@@ -158,7 +159,7 @@ struct ViewerTokenStoreTests {
     }
 
     @Test func firstUseIsWrittenOnce() {
-        let (d, n) = freshDefaults(); defer { d.removePersistentDomain(forName: n) }
+        let (d, n) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: n) }
         let store = ViewerTokenStore(defaults: d)
         let issued = store.issue(libraryUUID: "LIB-1", bookID: 7, issuer: .sharedServer, lockCredential: nil, now: t0)
         #expect(store.record(id: issued.record.id)?.firstUsedAt == nil, "発行しただけでは使っていない")
@@ -178,7 +179,7 @@ struct ViewerTokenStoreTests {
     }
 
     @Test func firstUseIsWrittenOnceUnderConcurrency() {
-        let (d, n) = freshDefaults(); defer { d.removePersistentDomain(forName: n) }
+        let (d, n) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: n) }
         let store = ViewerTokenStore(defaults: d)
         let issued = store.issue(libraryUUID: "LIB-1", bookID: 7, issuer: .sharedServer, lockCredential: nil, now: t0)
         let wins = Wins()
@@ -191,7 +192,7 @@ struct ViewerTokenStoreTests {
     }
 
     @Test func storeKeepsOnlyTheSanitizedViewer() {
-        let (d, n) = freshDefaults(); defer { d.removePersistentDomain(forName: n) }
+        let (d, n) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: n) }
         let store = ViewerTokenStore(defaults: d)
         let issued = store.issue(libraryUUID: "LIB-1", bookID: 7, issuer: .sharedServer, lockCredential: nil, now: t0)
         store.recordFirstUse(id: issued.record.id, viewer: "com.example.viewer/1.0\u{7}\n; format=1 ", now: t0)
@@ -205,7 +206,7 @@ struct ViewerTokenStoreTests {
     /// v2 のビルドが保存した記録（`firstUsedAt`・`viewer` が無い JSON）も読める。
     /// 読めないと `init` が記録を空にし、配った参照ファイルのトークンが全部 401 になる。
     @Test func recordsSavedByV2StillDecode() throws {
-        let (d, n) = freshDefaults(); defer { d.removePersistentDomain(forName: n) }
+        let (d, n) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: n) }
         let v2 = """
         [{"id":"R1","tokenHash":"\(ViewerTokenStore.hash("T"))","libraryUUID":"LIB-1","bookID":7,\
         "issuer":"sharedServer","issuedAt":0,"expiresAt":2000000000,"issuedByGrantID":"g"}]

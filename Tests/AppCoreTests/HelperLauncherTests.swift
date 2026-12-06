@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 @testable import AppCore
 import LibraryStore
@@ -48,9 +49,9 @@ struct HelperLauncherTests {
 
     @Test @MainActor
     func returnsErrorWhenViewerNotSet() throws {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let calls = RecordedCalls()
         let originalLaunch = HelperLauncher.launch
         defer { HelperLauncher.launch = originalLaunch }
@@ -79,9 +80,9 @@ struct HelperLauncherTests {
 
     @Test @MainActor
     func returnsErrorWhenBookHasNoPath() {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let calls = RecordedCalls()
         let originalLaunch = HelperLauncher.launch
         defer { HelperLauncher.launch = originalLaunch }
@@ -104,9 +105,9 @@ struct HelperLauncherTests {
 
     @Test @MainActor
     func returnsErrorWhenViewerMissing() throws {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let calls = RecordedCalls()
         let originalLaunch = HelperLauncher.launch
         defer { HelperLauncher.launch = originalLaunch }
@@ -135,9 +136,9 @@ struct HelperLauncherTests {
 
     @Test @MainActor
     func returnsErrorWhenFileMissing() {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let calls = RecordedCalls()
         let originalLaunch = HelperLauncher.launch
         defer { HelperLauncher.launch = originalLaunch }
@@ -160,9 +161,9 @@ struct HelperLauncherTests {
 
     @Test @MainActor
     func dispatchesToCategoryOverrideForArchive() throws {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let settings = ViewerSettings(defaults: suite)
         settings.externalViewerAppPath = "/System/Applications/Preview.app"
         settings.categoryViewerPaths[.archive] = "/System/Applications/TextEdit.app"
@@ -172,9 +173,9 @@ struct HelperLauncherTests {
 
     @Test @MainActor
     func dispatchesToDefaultWhenCategoryUnset() throws {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let settings = ViewerSettings(defaults: suite)
         settings.externalViewerAppPath = "/System/Applications/Preview.app"
         // image category は未設定 → default に fallback
@@ -183,9 +184,9 @@ struct HelperLauncherTests {
 
     @Test @MainActor
     func errorMessageMentionsCategoryWhenUnset() throws {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let calls = RecordedCalls()
         let originalLaunch = HelperLauncher.launch
         defer { HelperLauncher.launch = originalLaunch }
@@ -209,9 +210,9 @@ struct HelperLauncherTests {
     @Test("G54-S2b: EPUB は専用指定のアプリで開く")
     @MainActor
     func epubUsesItsOwnViewer() throws {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let calls = RecordedCalls()
         let originalLaunch = HelperLauncher.launch
         defer { HelperLauncher.launch = originalLaunch }
@@ -247,9 +248,9 @@ struct HelperLauncherTests {
     @Test("G54-S2b: EPUB の専用指定が実在しなければ、category 側ではなく専用指定側のエラーになる")
     @MainActor
     func epubUsesItsOwnViewerNotCategoryOverride() throws {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let calls = RecordedCalls()
         let originalLaunch = HelperLauncher.launch
         defer { HelperLauncher.launch = originalLaunch }
@@ -283,9 +284,9 @@ struct HelperLauncherTests {
 
     @Test @MainActor
     func errorMessageMentionsFolderCategory() throws {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let calls = RecordedCalls()
         let originalLaunch = HelperLauncher.launch
         defer { HelperLauncher.launch = originalLaunch }
@@ -328,9 +329,9 @@ struct HelperLauncherTests {
 
     @Test @MainActor
     func referenceViewerForALocalBookIsTheBooksViewer() throws {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let calls = RecordedCalls()
         let originalLaunch = HelperLauncher.launch
         defer { HelperLauncher.launch = originalLaunch }
@@ -353,9 +354,9 @@ struct HelperLauncherTests {
     /// リモートの画像の EPUB は「画像の本」の外部ビューア（アーカイブの指定）で開く。EPUB 用の指定は使わない。
     @Test @MainActor
     func referenceViewerForImageEPUBIsTheArchiveViewer() throws {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let archiveViewer = try makeFakeViewer("ArchiveViewer")
         let epubViewer = try makeFakeViewer("EPUBViewer")
         defer {
@@ -374,9 +375,9 @@ struct HelperLauncherTests {
 
     @Test @MainActor
     func referenceViewerWithoutAViewerIsNil() {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let settings = ViewerSettings(defaults: suite)
 
         #expect(HelperLauncher.referenceViewer(bookPath: "/lib/a.zip", settings: settings) == nil)
@@ -385,9 +386,9 @@ struct HelperLauncherTests {
     /// PDF は .text に分類されるが、参照ファイルはアーカイブの外部ビューアで開く（テキストの指定は使わない）。
     @Test @MainActor
     func referenceViewerForPDFIsTheArchiveViewer() throws {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let archiveViewer = try makeFakeViewer("ArchiveViewer")
         let textViewer = try makeFakeViewer("TextViewer")
         defer {
@@ -407,9 +408,9 @@ struct HelperLauncherTests {
     /// G60 v3: 起動は確かめたビューア（`viewer.appURL`）そのもの。設定を引き直さない（設定が変わっても確かめたアプリへ）。
     @Test @MainActor
     func openReferenceWithAViewerLaunchesThatViewerNotTheSettings() throws {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let calls = RecordedCalls()
         let originalLaunch = HelperLauncher.launch
         defer { HelperLauncher.launch = originalLaunch }
@@ -436,9 +437,9 @@ struct HelperLauncherTests {
     /// 確かめた後でビューアが消えていたら起動しない（理由付きで失敗する）。
     @Test @MainActor
     func openReferenceWithAVanishedViewerFails() throws {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let calls = RecordedCalls()
         let originalLaunch = HelperLauncher.launch
         defer { HelperLauncher.launch = originalLaunch }
@@ -478,9 +479,9 @@ struct HelperLauncherTests {
     /// （リモートのフォルダの本は filename に拡張子が無く、パスから決めるとアーカイブに倒れていた）。
     @Test @MainActor
     func referenceViewerWithFolderCategoryIsTheFolderViewer() throws {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let archiveViewer = try makeFakeViewer("ArchiveViewer")
         let folderViewer = try makeFakeViewer("FolderViewer")
         defer {
@@ -502,9 +503,9 @@ struct HelperLauncherTests {
     /// 種類で引くとき、そのビューアが未設定・実在しない・対応を宣言していなければ nil。
     @Test @MainActor
     func referenceViewerByCategory() throws {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let settings = ViewerSettings(defaults: suite)
         #expect(HelperLauncher.referenceViewer(category: .folder, settings: settings) == nil, "何も設定していない")
         settings.categoryViewerPaths[.folder] = FileManager.default.temporaryDirectory

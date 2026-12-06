@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 @testable import AppCore
 @testable import LibraryStore
@@ -31,7 +32,9 @@ struct RemoteBrowseStatePersistenceTests {
     }
 
     @Test func prefsSaveLoadIsPerLibrary() {
-        let suite = UserDefaults(suiteName: "test.remote.browsestate.\(UUID().uuidString)")!
+        let temp = TemporaryDefaults("test.remote.browsestate")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let prefs = RemoteBrowsePreferences(defaults: suite)
         let sid1 = UUID(); let sid2 = UUID()
         let s = sample()

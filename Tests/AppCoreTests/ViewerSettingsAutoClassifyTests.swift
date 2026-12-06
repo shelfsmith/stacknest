@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 @testable import AppCore
 
@@ -7,13 +8,13 @@ import Foundation
 @MainActor
 struct ViewerSettingsAutoClassifyTests {
     private func makeSuite() -> (UserDefaults, String) {
-        let name = "test-\(UUID().uuidString)"
-        return (UserDefaults(suiteName: name)!, name)
+        let temp = TemporaryDefaults("test")
+        return (temp.defaults, temp.suiteName)
     }
 
     @Test func defaultsAreEnabledAndTwenty() {
         let (suite, name) = makeSuite()
-        defer { suite.removePersistentDomain(forName: name) }
+        defer { TemporaryDefaults.remove(suiteName: name) }
         let s = ViewerSettings(defaults: suite)
         #expect(s.autoClassifyEnabled == true)
         #expect(s.thickBookThreshold == 20)
@@ -21,7 +22,7 @@ struct ViewerSettingsAutoClassifyTests {
 
     @Test func persistsToggleAndThreshold() {
         let (suite, name) = makeSuite()
-        defer { suite.removePersistentDomain(forName: name) }
+        defer { TemporaryDefaults.remove(suiteName: name) }
         do {
             let s = ViewerSettings(defaults: suite)
             s.autoClassifyEnabled = false
@@ -34,7 +35,7 @@ struct ViewerSettingsAutoClassifyTests {
 
     @Test func recoversFromOutOfRangeStoredThreshold() {
         let (suite, name) = makeSuite()
-        defer { suite.removePersistentDomain(forName: name) }
+        defer { TemporaryDefaults.remove(suiteName: name) }
         suite.set(500, forKey: "thickBookThreshold")  // out of [5...100]
         let s = ViewerSettings(defaults: suite)
         #expect(s.thickBookThreshold == 20)  // default
@@ -42,7 +43,7 @@ struct ViewerSettingsAutoClassifyTests {
 
     @Test func clampsAboveRangeOnAssignment() {
         let (suite, name) = makeSuite()
-        defer { suite.removePersistentDomain(forName: name) }
+        defer { TemporaryDefaults.remove(suiteName: name) }
         let s = ViewerSettings(defaults: suite)
         s.thickBookThreshold = 200
         #expect(s.thickBookThreshold == 100)
@@ -51,7 +52,7 @@ struct ViewerSettingsAutoClassifyTests {
 
     @Test func clampsBelowRangeOnAssignment() {
         let (suite, name) = makeSuite()
-        defer { suite.removePersistentDomain(forName: name) }
+        defer { TemporaryDefaults.remove(suiteName: name) }
         let s = ViewerSettings(defaults: suite)
         s.thickBookThreshold = 0
         #expect(s.thickBookThreshold == 5)
@@ -61,7 +62,7 @@ struct ViewerSettingsAutoClassifyTests {
 
     @Test func keepsInRangeAssignmentVerbatim() {
         let (suite, name) = makeSuite()
-        defer { suite.removePersistentDomain(forName: name) }
+        defer { TemporaryDefaults.remove(suiteName: name) }
         let s = ViewerSettings(defaults: suite)
         s.thickBookThreshold = 5
         #expect(s.thickBookThreshold == 5)

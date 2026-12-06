@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 import StackNestL10n
 @testable import AppCore
@@ -41,9 +42,9 @@ struct StoredSeedDisplayLabelTests {
 
     @Test("GrantStore の種まきは言語に依らず日本語の既定ラベルを保存する")
     func grantSeedStoredVerbatim() throws {
-        let suite = "G55-grant-seed-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let temp = TemporaryDefaults("G55-grant-seed")
+        defer { temp.remove() }
+        let defaults = temp.defaults
         L10nLang.$requestOverride.withValue(.en) {
             GrantStore.migrateIfNeeded(readToken: "R", editToken: "W", defaults: defaults)
         }

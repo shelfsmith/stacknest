@@ -1,21 +1,19 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 import Testing
+import StackNestTestSupport
 import EPUBAdapter
 @testable import AppCore
 
 @Suite("G56/G57: EPUB の書体・背景色・ホイールの設定")
 @MainActor
 struct ViewerSettingsEPUBAppearanceTests {
-    private func freshDefaults() -> UserDefaults {
-        let name = "G56-S3-\(UUID().uuidString)"
-        let d = UserDefaults(suiteName: name)!
-        d.removePersistentDomain(forName: name)
-        return d
-    }
+    private func freshDefaults() -> TemporaryDefaults { TemporaryDefaults("G56-S3") }
 
     @Test func defaultsAreStandard() {
-        let s = ViewerSettings(defaults: freshDefaults())
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let s = ViewerSettings(defaults: temp.defaults)
         #expect(s.epubJapaneseFontFamily == nil)
         #expect(s.epubLatinFontFamily == nil)
         #expect(s.epubLightPalette == .standard)
@@ -25,7 +23,9 @@ struct ViewerSettingsEPUBAppearanceTests {
     }
 
     @Test func persistsAndReloads() {
-        let d = freshDefaults()
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let d = temp.defaults
         let s = ViewerSettings(defaults: d)
         s.epubJapaneseFontFamily = "Hiragino Mincho ProN"
         s.epubLatinFontFamily = "Georgia"
@@ -43,7 +43,9 @@ struct ViewerSettingsEPUBAppearanceTests {
     }
 
     @Test func unknownStoredValuesFallBackToStandard() {
-        let d = freshDefaults()
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let d = temp.defaults
         d.set("magenta", forKey: "epubLightPalette")
         d.set(42, forKey: "epubDarkPalette")
         d.set("", forKey: "epubJapaneseFontFamily")
@@ -56,7 +58,9 @@ struct ViewerSettingsEPUBAppearanceTests {
     }
 
     @Test func migratesG56FontFamily() {
-        let d = freshDefaults()
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let d = temp.defaults
         d.set("YuMincho", forKey: "epubFontFamily")
         let s = ViewerSettings(defaults: d)
         #expect(s.epubJapaneseFontFamily == "YuMincho")
@@ -66,7 +70,9 @@ struct ViewerSettingsEPUBAppearanceTests {
     }
 
     @Test func doesNotOverwriteExistingJapanese() {
-        let d = freshDefaults()
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let d = temp.defaults
         d.set("YuMincho", forKey: "epubFontFamily")
         d.set("Hiragino Sans", forKey: "epubJapaneseFontFamily")
         let s = ViewerSettings(defaults: d)
@@ -79,14 +85,18 @@ struct ViewerSettingsEPUBAppearanceTests {
     }
 
     @Test func removesEmptyLegacyFontFamily() {
-        let d = freshDefaults()
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let d = temp.defaults
         d.set("", forKey: "epubFontFamily")
         #expect(ViewerSettings(defaults: d).epubJapaneseFontFamily == nil)
         #expect(d.object(forKey: "epubFontFamily") == nil)
     }
 
     @Test func customColorsPersistAndBrokenFallsBack() {
-        let d = freshDefaults()
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let d = temp.defaults
         let s = ViewerSettings(defaults: d)
         s.epubDarkPalette = .custom
         s.epubDarkCustomColors = EPUBPaletteColors(background: EPUBRGB(hex: 0x102030), text: EPUBRGB(hex: 0xE0E0E0))
@@ -98,7 +108,9 @@ struct ViewerSettingsEPUBAppearanceTests {
     }
 
     @Test func ensureCustomColorsSeedsFromCurrentPreset() {
-        let s = ViewerSettings(defaults: freshDefaults())
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let s = ViewerSettings(defaults: temp.defaults)
         s.epubLightPalette = .sepia
         s.ensureCustomColors(dark: false)
         #expect(s.epubLightCustomColors == EPUBLightPalette.sepia.colors)
@@ -110,7 +122,9 @@ struct ViewerSettingsEPUBAppearanceTests {
     }
 
     @Test func wheelDefaultsAndPersist() {
-        let d = freshDefaults()
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let d = temp.defaults
         let s = ViewerSettings(defaults: d)
         #expect(s.wheelTurnsPages == true)
         #expect(s.horizontalWheelTurnsPages == true)
@@ -125,7 +139,9 @@ struct ViewerSettingsEPUBAppearanceTests {
 
     /// G59: 横方向の 2 設定は名前を変えたが、保存のキーは G57 のまま（今の値を引き継ぐ）。
     @Test func horizontalWheelSettingsKeepTheirG57Keys() {
-        let d = freshDefaults()
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let d = temp.defaults
         d.set(false, forKey: "epubHorizontalWheelTurnsPages")
         d.set(true, forKey: "epubReversesHorizontalWheelTurn")
         let s = ViewerSettings(defaults: d)
@@ -137,7 +153,9 @@ struct ViewerSettingsEPUBAppearanceTests {
     }
 
     @Test func changesPostPresentationNotification() {
-        let s = ViewerSettings(defaults: freshDefaults())
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let s = ViewerSettings(defaults: temp.defaults)
         var count = 0
         let o = NotificationCenter.default.addObserver(forName: .viewerEPUBPresentationChanged, object: nil, queue: nil) { _ in count += 1 }
         defer { NotificationCenter.default.removeObserver(o) }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 import Testing
+import StackNestTestSupport
 @testable import AppCore
 
 /// G63 段 4（spec §11.2 の契約の試験）: StackNest（作る側・受ける側）と StackNestViewerKit（読む側の部品）の約束が
@@ -10,9 +11,9 @@ struct ViewerKitContractTests {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func freshDefaults() -> (UserDefaults, () -> Void) {
-        let name = "g63-contract-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
-        return (defaults, { defaults.removePersistentDomain(forName: name) })
+        let temp = TemporaryDefaults("g63-contract")
+        let defaults = temp.defaults
+        return (defaults, { temp.remove() })
     }
 
     /// ⑤ StackNest が書ける版は、すべて部品が読める（宣言から選んだ版で、部品の型がいつも作れる）。

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 import HTTPTypes
 import Hummingbird
@@ -13,9 +14,9 @@ import AppCore
 @Suite("G60: 本専用トークンの認証")
 struct ViewerTokenAuthTests {
     private func makeStore() -> (ViewerTokenStore, () -> Void) {
-        let name = "g60-auth-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
-        return (ViewerTokenStore(defaults: defaults), { defaults.removePersistentDomain(forName: name) })
+        let temp = TemporaryDefaults("g60-auth")
+        let defaults = temp.defaults
+        return (ViewerTokenStore(defaults: defaults), { temp.remove() })
     }
 
     /// 本の今の印（発行の 2 か所と同じく、書庫の DB の追加日時から作る）。

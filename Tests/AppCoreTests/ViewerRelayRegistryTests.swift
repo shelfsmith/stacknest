@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 import Testing
+import StackNestTestSupport
 @testable import AppCore
 
 /// G60 v3（spec §5.8・試用）: リモートの本を 127.0.0.1 の口で中継するための記録と、中継の鍵。
@@ -13,9 +14,9 @@ struct ViewerRelayRegistryTests {
     }
 
     private func freshDefaults() -> (UserDefaults, () -> Void) {
-        let name = "g60v3-relay-\(UUID().uuidString)"
-        let d = UserDefaults(suiteName: name)!
-        return (d, { d.removePersistentDomain(forName: name) })
+        let temp = TemporaryDefaults("g60v3-relay")
+        let d = temp.defaults
+        return (d, { temp.remove() })
     }
 
     @Test func registersAndLooksUp() {

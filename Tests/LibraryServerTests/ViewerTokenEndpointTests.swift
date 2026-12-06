@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 import Hummingbird
 import HummingbirdTesting
@@ -11,9 +12,9 @@ import AppCore
 @Suite("G60: viewer-token の発行")
 struct ViewerTokenEndpointTests {
     private func makeStore() -> (ViewerTokenStore, () -> Void) {
-        let name = "g60-issue-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
-        return (ViewerTokenStore(defaults: defaults), { defaults.removePersistentDomain(forName: name) })
+        let temp = TemporaryDefaults("g60-issue")
+        let defaults = temp.defaults
+        return (ViewerTokenStore(defaults: defaults), { temp.remove() })
     }
 
     private func readGrant(_ scope: GrantScope) -> Grant {

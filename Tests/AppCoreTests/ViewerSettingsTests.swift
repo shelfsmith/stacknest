@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 @testable import AppCore
 import EPUBAdapter
@@ -7,18 +8,18 @@ import EPUBAdapter
 @Suite struct ViewerSettingsTests {
     @Test @MainActor
     func defaultIsNil() {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let settings = ViewerSettings(defaults: suite)
         #expect(settings.externalViewerAppPath == nil)
     }
 
     @Test @MainActor
     func setPersists() {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
 
         let settings = ViewerSettings(defaults: suite)
         settings.externalViewerAppPath = "/Applications/cooViewer.app"
@@ -30,9 +31,9 @@ import EPUBAdapter
 
     @Test @MainActor
     func setNilClears() {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let settings = ViewerSettings(defaults: suite)
         settings.externalViewerAppPath = "/Applications/cooViewer.app"
         settings.externalViewerAppPath = nil
@@ -42,18 +43,18 @@ import EPUBAdapter
 
     @Test @MainActor
     func categoryViewerPathsDefaultEmpty() {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let settings = ViewerSettings(defaults: suite)
         #expect(settings.categoryViewerPaths.isEmpty)
     }
 
     @Test @MainActor
     func categoryViewerPathsPersists() {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let settings = ViewerSettings(defaults: suite)
         settings.categoryViewerPaths[.archive] = "/Applications/ArchiveApp.app"
         settings.categoryViewerPaths[.image] = "/Applications/ImageApp.app"
@@ -66,9 +67,9 @@ import EPUBAdapter
 
     @Test @MainActor
     func categoryViewerPathsEmptyDictRemovesKey() {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let settings = ViewerSettings(defaults: suite)
         settings.categoryViewerPaths[.archive] = "/Applications/A.app"
         settings.categoryViewerPaths = [:]
@@ -79,9 +80,9 @@ import EPUBAdapter
 
     @Test @MainActor
     func resolvedViewerPathUsesCategoryOverride() {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let settings = ViewerSettings(defaults: suite)
         settings.externalViewerAppPath = "/Applications/Default.app"
         settings.categoryViewerPaths[.archive] = "/Applications/ArchiveOverride.app"
@@ -90,9 +91,9 @@ import EPUBAdapter
 
     @Test @MainActor
     func resolvedViewerPathFallsBackToDefault() {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let settings = ViewerSettings(defaults: suite)
         settings.externalViewerAppPath = "/Applications/Default.app"
         // category override 未設定 → default に fallback
@@ -102,9 +103,9 @@ import EPUBAdapter
 
     @Test @MainActor
     func resolvedViewerPathReturnsNilWhenBothUnset() {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let settings = ViewerSettings(defaults: suite)
         // 全て nil
         #expect(settings.resolvedViewerPath(for: .archive) == nil)
@@ -112,9 +113,9 @@ import EPUBAdapter
 
     @Test @MainActor
     func categoryViewerPathsEncodesAsJSONObject() throws {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let settings = ViewerSettings(defaults: suite)
         settings.categoryViewerPaths[.archive] = "/Applications/A.app"
         settings.categoryViewerPaths[.image] = "/Applications/I.app"
@@ -132,7 +133,9 @@ import EPUBAdapter
     @Test("G54-S2: EPUB 側のキーが無いときは画像側の値を写す（true）")
     @MainActor
     func epubSwitchSeedsFromImageWhenTrue() {
-        let suite = UserDefaults(suiteName: "g54s2-seed-true-\(UUID().uuidString)")!
+        let temp = TemporaryDefaults("g54s2-seed-true")
+        defer { temp.remove() }
+        let suite = temp.defaults
         suite.set(true, forKey: "useBuiltInViewer")
         let s = ViewerSettings(defaults: suite)
         #expect(s.useBuiltInImageViewer == true)
@@ -143,7 +146,9 @@ import EPUBAdapter
     @Test("G54-S2: EPUB 側のキーが無いときは画像側の値を写す（false）")
     @MainActor
     func epubSwitchSeedsFromImageWhenFalse() {
-        let suite = UserDefaults(suiteName: "g54s2-seed-false-\(UUID().uuidString)")!
+        let temp = TemporaryDefaults("g54s2-seed-false")
+        defer { temp.remove() }
+        let suite = temp.defaults
         suite.set(false, forKey: "useBuiltInViewer")
         let s = ViewerSettings(defaults: suite)
         #expect(s.useBuiltInImageViewer == false)
@@ -153,7 +158,9 @@ import EPUBAdapter
     @Test("G54-S2: 両方のキーが無いときは両方 true")
     @MainActor
     func bothDefaultTrueOnFirstRun() {
-        let suite = UserDefaults(suiteName: "g54s2-firstrun-\(UUID().uuidString)")!
+        let temp = TemporaryDefaults("g54s2-firstrun")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let s = ViewerSettings(defaults: suite)
         #expect(s.useBuiltInImageViewer == true)
         #expect(s.useBuiltInEPUBViewer == true)
@@ -162,8 +169,9 @@ import EPUBAdapter
     @Test("G54-S2: 一度写したら画像側を変えても EPUB 側は追従しない")
     @MainActor
     func epubSwitchDoesNotFollowAfterSeeding() {
-        let name = "g54s2-independent-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: name)!
+        let temp = TemporaryDefaults("g54s2-independent")
+        defer { temp.remove() }
+        let suite = temp.defaults
         suite.set(true, forKey: "useBuiltInViewer")
         _ = ViewerSettings(defaults: suite)          // ここで EPUB 側が true で書かれる
         suite.set(false, forKey: "useBuiltInViewer") // 画像側だけ外部にする
@@ -175,8 +183,9 @@ import EPUBAdapter
     @Test("G54-S2: EPUB 側の変更が永続化される")
     @MainActor
     func epubSwitchPersists() {
-        let name = "g54s2-persist-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: name)!
+        let temp = TemporaryDefaults("g54s2-persist")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let s = ViewerSettings(defaults: suite)
         s.useBuiltInEPUBViewer = false
         #expect(suite.bool(forKey: "useBuiltInEPUBViewer") == false)
@@ -187,15 +196,18 @@ import EPUBAdapter
     @Test("G54-S2b: EPUB の配色の既定はシステムに合わせる")
     @MainActor
     func epubThemeDefaultsToSystem() {
-        let s = ViewerSettings(defaults: UserDefaults(suiteName: "g54s2b-theme-\(UUID().uuidString)")!)
+        let temp = TemporaryDefaults("g54s2b-theme")
+        defer { temp.remove() }
+        let s = ViewerSettings(defaults: temp.defaults)
         #expect(s.epubTheme == .system)
     }
 
     @Test("G54-S2b: EPUB の配色が永続化される")
     @MainActor
     func epubThemePersists() {
-        let name = "g54s2b-theme-persist-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: name)!
+        let temp = TemporaryDefaults("g54s2b-theme-persist")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let s = ViewerSettings(defaults: suite)
         s.epubTheme = .dark
         #expect(suite.string(forKey: "epubTheme") == "dark")
@@ -205,7 +217,9 @@ import EPUBAdapter
     @Test("G54-S2b: 壊れた値はシステムに倒す")
     @MainActor
     func epubThemeFallsBackOnGarbage() {
-        let suite = UserDefaults(suiteName: "g54s2b-theme-garbage-\(UUID().uuidString)")!
+        let temp = TemporaryDefaults("g54s2b-theme-garbage")
+        defer { temp.remove() }
+        let suite = temp.defaults
         suite.set("sepia", forKey: "epubTheme")
         #expect(ViewerSettings(defaults: suite).epubTheme == .system)
     }
@@ -213,8 +227,9 @@ import EPUBAdapter
     @Test("G54-S2b: 3 択とも往復できる")
     @MainActor
     func epubThemeRoundTripsAllCases() {
-        let name = "g54s2b-theme-roundtrip-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: name)!
+        let temp = TemporaryDefaults("g54s2b-theme-roundtrip")
+        defer { temp.remove() }
+        let suite = temp.defaults
         for theme in [EPUBReaderThemeValue.system, .light, .dark] {
             let s = ViewerSettings(defaults: suite)
             s.epubTheme = theme
@@ -226,7 +241,9 @@ import EPUBAdapter
 @Suite("ViewerSettings allowMultipleViewerWindows")
 struct ViewerSettingsAllowMultipleTests {
     @Test @MainActor func defaultsFalseAndPersists() {
-        let suite = UserDefaults(suiteName: "g15-\(UUID().uuidString)")!
+        let temp = TemporaryDefaults("g15")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let s = ViewerSettings(defaults: suite)
         #expect(s.allowMultipleViewerWindows == false)          // 既定 OFF
         s.allowMultipleViewerWindows = true

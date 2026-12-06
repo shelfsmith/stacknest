@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 import LibraryServerAPI
 @testable import AppCore
 
 @Suite("GrantStore", .serialized)
 struct GrantStoreTests {
-    private func suite() -> UserDefaults { UserDefaults(suiteName: "grant-\(UUID().uuidString)")! }
+    private func suite() -> TemporaryDefaults { TemporaryDefaults("grant") }
 
     /// トークン再生成・編集トークン無効化が既定グラントへ反映され旧トークンが失効する（rotation 修復）。
     @Test func syncDefaultGrantsRotatesAndRevokes() {
-        let d = suite()
+        let temp = suite()
+        defer { temp.remove() }
+        let d = temp.defaults
         GrantStore.migrateIfNeeded(readToken: "R-old", editToken: "W-old", defaults: d)
         // R トークン再生成 → 旧 R 失効・新 R 有効
         GrantStore.syncDefaultGrants(readToken: "R-new", editToken: "W-old", defaults: d)
@@ -30,7 +33,9 @@ struct GrantStoreTests {
     }
 
     @Test func addFindDelete() {
-        let d = suite()
+        let temp = suite()
+        defer { temp.remove() }
+        let d = temp.defaults
         let g = Grant(id: "g1", label: "家族", token: "T1", tier: .read, scope: .libraries(["A"]), createdAt: Date(timeIntervalSince1970: 0))
         GrantStore.add(g, defaults: d)
         #expect(GrantStore.find(token: "T1", defaults: d)?.id == "g1")
@@ -44,7 +49,9 @@ struct GrantStoreTests {
         #expect(!GrantScope.libraries(["A"]).allows("B"))
     }
     @Test func migrateCreatesDefaultsOnce() {
-        let d = suite()
+        let temp = suite()
+        defer { temp.remove() }
+        let d = temp.defaults
         GrantStore.migrateIfNeeded(readToken: "R", editToken: "W", defaults: d)
         #expect(GrantStore.list(defaults: d).count == 2)
         GrantStore.migrateIfNeeded(readToken: "R", editToken: "W", defaults: d)
@@ -55,7 +62,9 @@ struct GrantStoreTests {
     }
     /// C-③b-2: 全トークン削除後に再起動しても既定トークンが復活しない（一度きりマーカー）。
     @Test func migrateDoesNotReviveAfterFullDelete() {
-        let d = suite()
+        let temp = suite()
+        defer { temp.remove() }
+        let d = temp.defaults
         GrantStore.migrateIfNeeded(readToken: "R", editToken: "W", defaults: d)
         #expect(GrantStore.list(defaults: d).count == 2)
         // ユーザーが全共有トークンを削除
@@ -69,7 +78,9 @@ struct GrantStoreTests {
 
     /// C-③b-2: 既存インストール（grant 既存・マーカー未設定）は種まきせずマーカーだけ立てる。
     @Test func migrateSkipsSeedWhenGrantsExist() {
-        let d = suite()
+        let temp = suite()
+        defer { temp.remove() }
+        let d = temp.defaults
         GrantStore.add(Grant(id: "custom", label: "c", token: "T", tier: .read, scope: .all, createdAt: Date(timeIntervalSince1970: 0)), defaults: d)
         GrantStore.migrateIfNeeded(readToken: "R", editToken: "W", defaults: d)
         #expect(GrantStore.list(defaults: d).count == 1)                    // custom のみ・default は作らない

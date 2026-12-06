@@ -1,12 +1,11 @@
 import Testing
+import StackNestTestSupport
 import Foundation
 @testable import AppCore
 
 @MainActor
 @Suite struct LastReadBookTests {
-    private func fresh(_ n: String) -> UserDefaults {
-        let d = UserDefaults(suiteName: n)!; d.removePersistentDomain(forName: n); return d
-    }
+    private func fresh(_ n: String) -> TemporaryDefaults { TemporaryDefaults(n) }
     @Test func roundTripAllKinds() throws {
         let cases: [LastReadBook] = [
             .local(bundlePath: "/x.snlib", bookID: 3, title: "L"),
@@ -19,7 +18,9 @@ import Foundation
         }
     }
     @Test func trackerPersistsAndLoads() {
-        let d = fresh("lrb.persist")
+        let temp = fresh("lrb.persist")
+        defer { temp.remove() }
+        let d = temp.defaults
         let t = LastReadTracker(defaults: d)
         #expect(t.last == nil)
         let ref = LastReadBook.offline(bookID: 9, title: "Z")

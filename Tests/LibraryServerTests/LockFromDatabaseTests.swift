@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 import Hummingbird
 import HummingbirdTesting
@@ -128,9 +129,9 @@ struct LockFromDatabaseTests {
         let fx = try TestLibraryFixture(name: "G62-v2", bookCount: 0, locked: true, password: "pw"); defer { fx.cleanup() }
         let (bookID, _) = try fx.addFolderBook(imageCount: 1)
         let lib = stale(fx, isLocked: false)
-        let suite = "g62-viewer-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let temp = TemporaryDefaults("g62-viewer")
+        defer { temp.remove() }
+        let defaults = temp.defaults
         let store = ViewerTokenStore(defaults: defaults)
         let credential = try #require(try lib.readLockCredential())
 

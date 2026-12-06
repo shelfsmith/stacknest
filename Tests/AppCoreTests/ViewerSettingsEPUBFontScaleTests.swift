@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 @testable import AppCore
 
@@ -9,18 +10,18 @@ import Foundation
 @MainActor
 struct ViewerSettingsEPUBFontScaleTests {
     private func freshDefaults() -> (UserDefaults, String) {
-        let name = "test.\(UUID().uuidString)"
-        return (UserDefaults(suiteName: name)!, name)
+        let temp = TemporaryDefaults("test")
+        return (temp.defaults, temp.suiteName)
     }
 
     @Test func firstRunUsesTheDefault() {
-        let (ud, name) = freshDefaults(); defer { ud.removePersistentDomain(forName: name) }
+        let (ud, name) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: name) }
         #expect(ViewerSettings(defaults: ud).epubFontScale == EPUBFontScale.defaultValue)
     }
 
     /// 範囲外を代入したら即座に畳まれること。同一値を往復（永続化）で保持できること。
     @Test func assigningOutOfRangeClampsAndValuesSurviveARoundTrip() {
-        let (ud, name) = freshDefaults(); defer { ud.removePersistentDomain(forName: name) }
+        let (ud, name) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: name) }
         let s = ViewerSettings(defaults: ud)
 
         s.epubFontScale = 99
@@ -35,7 +36,7 @@ struct ViewerSettingsEPUBFontScaleTests {
 
     /// 保存済みの値が壊れていても（範囲外・別アプリが書いた等）、読み出しで畳む。
     @Test func loadingAStoredOutOfRangeValueClampsIt() {
-        let (ud, name) = freshDefaults(); defer { ud.removePersistentDomain(forName: name) }
+        let (ud, name) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: name) }
         ud.set(42.0, forKey: "epubFontScale")
         #expect(ViewerSettings(defaults: ud).epubFontScale == EPUBFontScale.range.upperBound)
     }

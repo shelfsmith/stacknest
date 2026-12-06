@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 import Testing
+import StackNestTestSupport
 @testable import AppCore
 
 /// G60 v3: 確認できた対応ビューアの記録と、設定に出す状態（spec §5.7）。
@@ -9,9 +10,9 @@ struct ConfirmedViewerStoreTests {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func freshDefaults() -> (UserDefaults, () -> Void) {
-        let name = "g60v3-confirmed-\(UUID().uuidString)"
-        let d = UserDefaults(suiteName: name)!
-        return (d, { d.removePersistentDomain(forName: name) })
+        let temp = TemporaryDefaults("g60v3-confirmed")
+        let d = temp.defaults
+        return (d, { temp.remove() })
     }
 
     @Test func recordsByTheAppsBundleIdentifierWithTheHeadersVersion() {

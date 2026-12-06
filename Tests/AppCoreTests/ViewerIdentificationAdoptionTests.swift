@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 import Testing
+import StackNestTestSupport
 @testable import AppCore
 
 /// G63 段 4（Task 3）: 名乗りの整え方と読み方を部品の `StackNestViewerIdentification` に替えても、
@@ -13,9 +14,9 @@ struct ViewerIdentificationAdoptionTests {
     private let t0 = Date(timeIntervalSinceReferenceDate: 800_000_000)
 
     private func freshDefaults() -> (UserDefaults, () -> Void) {
-        let name = "g63-identification-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
-        return (defaults, { defaults.removePersistentDomain(forName: name) })
+        let temp = TemporaryDefaults("g63-identification")
+        let defaults = temp.defaults
+        return (defaults, { temp.remove() })
     }
 
     /// G60 の `ViewerTokenStore` が書いた形の `viewer_tokens`（手で書いた JSON）。3 件目は v2 の記録

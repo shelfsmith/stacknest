@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 import Testing
+import StackNestTestSupport
 @testable import AppCore
 
 @Suite("G60: 127.0.0.1 の口の動き方と同期の設定")
@@ -26,9 +27,9 @@ struct LocalEndpointModeTests {
     }
 
     @Test @MainActor func syncSettingDefaultsOffAndPersists() {
-        let name = "g60-sync-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: name)!
-        defer { suite.removePersistentDomain(forName: name) }
+        let temp = TemporaryDefaults("g60-sync")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let s = ViewerSettings(defaults: suite)
         #expect(s.syncsReadingPositionWithExternalViewer == false)
         s.syncsReadingPositionWithExternalViewer = true

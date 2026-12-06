@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 import HTTPTypes
 import Hummingbird
@@ -15,9 +16,9 @@ struct ViewerTokenStatusTests {
     private static let viewerHeader = HTTPField.Name("X-StackNest-Viewer")!
 
     private func makeStore() -> (ViewerTokenStore, () -> Void) {
-        let name = "g60v3-status-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
-        return (ViewerTokenStore(defaults: defaults), { defaults.removePersistentDomain(forName: name) })
+        let temp = TemporaryDefaults("g60v3-status")
+        let defaults = temp.defaults
+        return (ViewerTokenStore(defaults: defaults), { temp.remove() })
     }
 
     private func grant(_ id: String, token: String, scope: GrantScope = .all) -> Grant {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 @testable import AppCore
 
@@ -28,7 +29,9 @@ struct BiometricArmingTests {
 
     @Test
     func storeRoundTrip() {
-        let defaults = UserDefaults(suiteName: "arm-test-\(UUID().uuidString)")!
+        let temp = TemporaryDefaults("arm-test")
+        defer { temp.remove() }
+        let defaults = temp.defaults
         let store = BiometricArmStore(defaults: defaults)
         #expect(store.armedHash(forLibrary: "lib1") == nil)
         store.arm(library: "lib1", hash: "h1")
@@ -39,7 +42,9 @@ struct BiometricArmingTests {
 
     @Test
     func storeIsolatesKeys() {
-        let defaults = UserDefaults(suiteName: "arm-test-\(UUID().uuidString)")!
+        let temp = TemporaryDefaults("arm-test")
+        defer { temp.remove() }
+        let defaults = temp.defaults
         let store = BiometricArmStore(defaults: defaults)
         store.arm(library: "lib1", hash: "h1")
         store.arm(library: "lib2", hash: "h2")

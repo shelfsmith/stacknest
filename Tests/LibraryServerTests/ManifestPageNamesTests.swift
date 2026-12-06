@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 import HTTPTypes
 import Hummingbird
@@ -102,9 +103,9 @@ struct ManifestPageNamesTests {
         defer { fixture.cleanup() }
         let (id, _) = try fixture.addFolderBook(imageCount: 2)
         let lib = fixture.servedLibrary()
-        let suite = "pn3-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let temp = TemporaryDefaults("pn3")
+        defer { temp.remove() }
+        let defaults = temp.defaults
         let store = ViewerTokenStore(defaults: defaults)
         let stamp = ViewerTokenRecord.bookStamp(dateAdded: try #require(try lib.db.fetchBook(id: id)).dateAdded)
         let issued = store.issue(libraryUUID: lib.uuid, bookID: id, bookStamp: stamp, issuer: .sharedServer,

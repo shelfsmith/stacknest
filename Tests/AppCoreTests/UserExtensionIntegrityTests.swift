@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 import ArchiveAdapter
 @testable import AppCore
@@ -70,9 +71,9 @@ struct UserExtensionIntegrityTests {
         let dir = try G64Fixtures.tempDir("qi"); defer { try? FileManager.default.removeItem(at: dir) }
         let db = try setupDB(try makeFiles(dir))
         // 一覧は走査の始めに 1 回だけ読む: 作った後に store から消しても、この走査は「足した」まま。
-        let suiteName = "g64-qi-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("g64-qi")
+        defer { temp.remove() }
+        let defaults = temp.defaults
         let store = UserExtensionStore(defaults: defaults)
         store.add("djvu", category: .archive); store.add("foo", category: .archive)
         let deps = QuickIntegrityScanner.liveDependencies(archiveExtractor: LibarchiveCoverExtractor(),

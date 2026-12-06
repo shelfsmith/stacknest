@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 import HTTPTypes
 import Hummingbird
@@ -124,8 +125,9 @@ struct ViewerRelayCacheTests {
     }
 
     func makeFixture(pageCount: Int = 20, etag: String = "\"e1\"") -> Fixture {
-        let name = "g60-relay-cache-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
+        let temp = TemporaryDefaults("g60-relay-cache")
+        let name = temp.suiteName
+        let defaults = temp.defaults
         let store = ViewerTokenStore(defaults: defaults)
         let registry = ViewerRelayRegistry()
         let target = ViewerRelayTarget(
@@ -139,7 +141,7 @@ struct ViewerRelayCacheTests {
                                  lockCredential: nil, relayID: relayID)
         RelayCacheRemoteStub.reset()
         return Fixture(store: store, registry: registry, target: target, relayID: relayID, token: issued.token,
-                       done: { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) })
+                       done: { TemporaryDefaults.remove(suiteName: name) })
     }
 
     func session() -> URLSession {

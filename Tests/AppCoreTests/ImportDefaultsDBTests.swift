@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 import LibraryStore
 @testable import AppCore
@@ -7,10 +8,12 @@ import LibraryStore
 @Suite("ImportDefaults db resolution")
 struct ImportDefaultsDBTests {
     private func db() throws -> Database { let d = try Database.openInMemory(); try d.migrate(); return d }
-    private func suite() -> UserDefaults { UserDefaults(suiteName: "importdef-\(UUID().uuidString)")! }
+    private func suite() -> TemporaryDefaults { TemporaryDefaults("importdef") }
 
     @Test func overrideAbsentUsesGlobal() throws {
-        let d = try db(); let u = suite()
+        let temp = suite()
+        defer { temp.remove() }
+        let d = try db(); let u = temp.defaults
         ImportDefaults.setGlobalAutoClassify(true, defaults: u)
         ImportDefaults.setGlobalThickThreshold(30, defaults: u)
         #expect(ImportDefaults.autoClassifyOverride(db: d) == nil)
@@ -18,7 +21,9 @@ struct ImportDefaultsDBTests {
         #expect(ImportDefaults.effectiveThickThreshold(db: d, defaults: u) == 30)
     }
     @Test func overridePresentWins() throws {
-        let d = try db(); let u = suite()
+        let temp = suite()
+        defer { temp.remove() }
+        let d = try db(); let u = temp.defaults
         ImportDefaults.setGlobalAutoClassify(true, defaults: u)
         try d.setLibrarySetting(key: ImportDefaults.libAutoClassifyKey, value: "false")
         try d.setLibrarySetting(key: ImportDefaults.libThickThresholdKey, value: "50")
@@ -42,7 +47,9 @@ struct ImportDefaultsDBTests {
 
     @Test("G54-S4: override が無ければグローバル既定（false）を使う")
     func preferEPUBTitleOverrideAbsentUsesGlobal() throws {
-        let d = try db(); let u = suite()
+        let temp = suite()
+        defer { temp.remove() }
+        let d = try db(); let u = temp.defaults
         ImportDefaults.setGlobalPreferEPUBTitle(true, defaults: u)
         #expect(ImportDefaults.preferEPUBTitleOverride(db: d) == nil)
         #expect(ImportDefaults.effectivePreferEPUBTitle(db: d, defaults: u) == true)
@@ -50,7 +57,9 @@ struct ImportDefaultsDBTests {
 
     @Test("G54-S4: 庫ごとの override が全体設定より優先される")
     func preferEPUBTitleOverridePresentWins() throws {
-        let d = try db(); let u = suite()
+        let temp = suite()
+        defer { temp.remove() }
+        let d = try db(); let u = temp.defaults
         ImportDefaults.setGlobalPreferEPUBTitle(false, defaults: u)
         try d.setLibrarySetting(key: ImportDefaults.libPreferEPUBTitleKey, value: "true")
         #expect(ImportDefaults.preferEPUBTitleOverride(db: d) == true)

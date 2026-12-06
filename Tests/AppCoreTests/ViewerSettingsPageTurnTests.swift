@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 import Testing
+import StackNestTestSupport
 import EPUBAdapter
 @testable import AppCore
 
 @Suite("G54-S3: ページ送りの演出とノンブルの設定")
 @MainActor
 struct ViewerSettingsPageTurnTests {
-    private func freshDefaults() -> UserDefaults {
-        let name = "g54s3-page-turn-\(UUID().uuidString)"
-        let ud = UserDefaults(suiteName: name)!
-        ud.removePersistentDomain(forName: name)
-        return ud
-    }
+    private func freshDefaults() -> TemporaryDefaults { TemporaryDefaults("g54s3-page-turn") }
 
     @Test func defaultsAreOffAndHidden() {
-        let s = ViewerSettings(defaults: freshDefaults())
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let s = ViewerSettings(defaults: temp.defaults)
         #expect(s.pageTurnStyle == .off)
         #expect(s.showsEPUBFolio == false)
     }
 
     @Test func persistsAndReloads() {
-        let ud = freshDefaults()
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let ud = temp.defaults
         let s = ViewerSettings(defaults: ud)
         s.pageTurnStyle = .fade
         s.showsEPUBFolio = true
@@ -33,13 +33,17 @@ struct ViewerSettingsPageTurnTests {
     }
 
     @Test func unreadableStoredStyleFallsBackToOff() {
-        let ud = freshDefaults()
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let ud = temp.defaults
         ud.set("curl", forKey: "pageTurnStyle")
         #expect(ViewerSettings(defaults: ud).pageTurnStyle == .off)
     }
 
     @Test func eachChangePostsTheNotificationOnce() {
-        let s = ViewerSettings(defaults: freshDefaults())
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let s = ViewerSettings(defaults: temp.defaults)
         var received = 0
         let token = NotificationCenter.default.addObserver(
             forName: .viewerEPUBPresentationChanged, object: nil, queue: nil) { _ in received += 1 }
@@ -51,7 +55,9 @@ struct ViewerSettingsPageTurnTests {
     }
 
     @Test func initDoesNotPostTheNotification() {
-        let ud = freshDefaults()
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let ud = temp.defaults
         ud.set("slide", forKey: "pageTurnStyle")
         var received = 0
         let token = NotificationCenter.default.addObserver(

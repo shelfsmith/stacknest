@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 import CoreGraphics
 @testable import AppCore
@@ -8,12 +9,12 @@ import CoreGraphics
 @MainActor
 struct ViewerSettingsLoupeTests {
     private func freshDefaults() -> (UserDefaults, String) {
-        let name = "test.\(UUID().uuidString)"
-        return (UserDefaults(suiteName: name)!, name)
+        let temp = TemporaryDefaults("test")
+        return (temp.defaults, temp.suiteName)
     }
 
     @Test func firstRunUsesTheDefaults() {
-        let (ud, name) = freshDefaults(); defer { ud.removePersistentDomain(forName: name) }
+        let (ud, name) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: name) }
         let s = ViewerSettings(defaults: ud)
         #expect(s.loupeMagnification == Double(LoupeMagnification.defaultValue))
         #expect(s.loupeShape == LoupeShape.defaultValue)
@@ -23,7 +24,7 @@ struct ViewerSettingsLoupeTests {
     /// 往復テストは素通りする**（最終レビューで穴として見つかった）。改名すると
     /// **ユーザーの保存済みの設定が黙って既定へ戻る**ので、外から literal で書いて確かめる。
     @Test func theStorageKeysAreTheOnesAlreadyShipped() {
-        let (ud, name) = freshDefaults(); defer { ud.removePersistentDomain(forName: name) }
+        let (ud, name) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: name) }
         ud.set("square", forKey: "viewerLoupeShape")
         ud.set(4.0, forKey: "viewerLoupeMagnification")
 
@@ -33,7 +34,7 @@ struct ViewerSettingsLoupeTests {
     }
 
     @Test func valuesSurviveARoundTrip() {
-        let (ud, name) = freshDefaults(); defer { ud.removePersistentDomain(forName: name) }
+        let (ud, name) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: name) }
         let s = ViewerSettings(defaults: ud)
         s.loupeMagnification = 4.5
         s.loupeShape = .square
@@ -45,7 +46,7 @@ struct ViewerSettingsLoupeTests {
 
     /// 範囲外を代入したら即座に畳まれること（UI からも CLI からも壊れた値が入りうる）。
     @Test func assigningOutOfRangeClampsImmediately() {
-        let (ud, name) = freshDefaults(); defer { ud.removePersistentDomain(forName: name) }
+        let (ud, name) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: name) }
         let s = ViewerSettings(defaults: ud)
         s.loupeMagnification = 99
         #expect(s.loupeMagnification == Double(LoupeMagnification.range.upperBound))
@@ -55,7 +56,7 @@ struct ViewerSettingsLoupeTests {
 
     /// 保存済みの値が壊れていても（範囲外・別アプリが書いた等）、読み出しで畳む。
     @Test func loadingAStoredOutOfRangeValueClampsIt() {
-        let (ud, name) = freshDefaults(); defer { ud.removePersistentDomain(forName: name) }
+        let (ud, name) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: name) }
         ud.set(42.0, forKey: "viewerLoupeMagnification")
         ud.set("triangle", forKey: "viewerLoupeShape")
         let s = ViewerSettings(defaults: ud)
@@ -70,7 +71,7 @@ struct ViewerSettingsLoupeTests {
     /// この `return` を落とすと通知が 2 回飛び、**開いている全ビューア窓が 2 度再描画される**。
     /// レビューで「`return` を消しても既存テストが全部通る」穴として見つかった。
     @Test func outOfRangeAssignmentPostsTheNotificationExactlyOnce() {
-        let (ud, name) = freshDefaults(); defer { ud.removePersistentDomain(forName: name) }
+        let (ud, name) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: name) }
         let s = ViewerSettings(defaults: ud)
 
         var received = 0
@@ -85,7 +86,7 @@ struct ViewerSettingsLoupeTests {
 
     /// 初期化のたびに全ウィンドウが再描画されては無駄なので、`init` からは通知が飛ばないこと。
     @Test func initDoesNotPostTheNotification() {
-        let (ud, name) = freshDefaults(); defer { ud.removePersistentDomain(forName: name) }
+        let (ud, name) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: name) }
 
         var received = 0
         let token = NotificationCenter.default.addObserver(
@@ -100,7 +101,7 @@ struct ViewerSettingsLoupeTests {
     /// キーバインドは通知を購読しておらず「変えても開いている窓に効かない」欠陥がある（G38 smoke）。
     /// 同じ誤りを繰り返さないための土台なので、発行されることをテストで固定する。
     @Test func changingTheAppearancePostsANotification() async {
-        let (ud, name) = freshDefaults(); defer { ud.removePersistentDomain(forName: name) }
+        let (ud, name) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: name) }
         let s = ViewerSettings(defaults: ud)
 
         var received = 0
@@ -114,7 +115,7 @@ struct ViewerSettingsLoupeTests {
     }
 
     @Test func theSizeSurvivesARoundTripAndDefaultsToMedium() {
-        let (ud, name) = freshDefaults(); defer { ud.removePersistentDomain(forName: name) }
+        let (ud, name) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: name) }
         #expect(ViewerSettings(defaults: ud).loupeSize == .medium, "未保存なら中")
 
         let s = ViewerSettings(defaults: ud)
@@ -123,13 +124,13 @@ struct ViewerSettingsLoupeTests {
     }
 
     @Test func anUnknownStoredSizeFallsBackToMedium() {
-        let (ud, name) = freshDefaults(); defer { ud.removePersistentDomain(forName: name) }
+        let (ud, name) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: name) }
         ud.set("gigantic", forKey: "viewerLoupeSize")
         #expect(ViewerSettings(defaults: ud).loupeSize == .medium)
     }
 
     @Test func changingTheSizePostsTheAppearanceNotification() {
-        let (ud, name) = freshDefaults(); defer { ud.removePersistentDomain(forName: name) }
+        let (ud, name) = freshDefaults(); defer { TemporaryDefaults.remove(suiteName: name) }
         let s = ViewerSettings(defaults: ud)
         var received = 0
         let token = NotificationCenter.default.addObserver(

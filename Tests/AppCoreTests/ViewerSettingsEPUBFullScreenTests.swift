@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 import Testing
+import StackNestTestSupport
 @testable import AppCore
 
 @Suite("G51: EPUB を全画面で開く設定")
 struct ViewerSettingsEPUBFullScreenTests {
-    private func freshDefaults() -> UserDefaults {
-        let name = "g51-epub-fullscreen-\(UUID().uuidString)"
-        let ud = UserDefaults(suiteName: name)!
-        ud.removePersistentDomain(forName: name)
-        return ud
-    }
+    private func freshDefaults() -> TemporaryDefaults { TemporaryDefaults("g51-epub-fullscreen") }
     @Test @MainActor
     func defaultIsOff() {
-        let s = ViewerSettings(defaults: freshDefaults())
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let s = ViewerSettings(defaults: temp.defaults)
         #expect(s.openEPUBFullScreenByDefault == false)
     }
     @Test @MainActor
     func persistsAndReloads() {
-        let ud = freshDefaults()
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let ud = temp.defaults
         let s = ViewerSettings(defaults: ud)
         s.openEPUBFullScreenByDefault = true
         #expect(ud.bool(forKey: "viewerOpenEPUBFullScreenByDefault") == true)
@@ -26,7 +26,9 @@ struct ViewerSettingsEPUBFullScreenTests {
     }
     @Test @MainActor
     func independentFromImageViewerSetting() {
-        let ud = freshDefaults()
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let ud = temp.defaults
         let s = ViewerSettings(defaults: ud)
         s.openFullScreenByDefault = true
         #expect(s.openEPUBFullScreenByDefault == false)

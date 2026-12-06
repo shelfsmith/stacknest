@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 @testable import AppCore
 
@@ -12,9 +13,9 @@ struct ViewerKeyBindingsLoadMergeTests {
     /// 保存済みマップが登場前の新アクション（toggleLoupe）を知らない旧ユーザーを模する。
     /// `load()` は defaults の既定キー "l" を補い、`toggleLoupe` が実際に押せるようにならなければならない。
     @Test func loadFillsMissingActionDefaultBinding() throws {
-        let suite = "test.\(UUID().uuidString)"
-        let ud = UserDefaults(suiteName: suite)!
-        defer { ud.removePersistentDomain(forName: suite) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let ud = temp.defaults
 
         var old = ViewerKeyBindings.defaults
         old.characterMap["l"] = nil   // toggleLoupe 登場前に保存された「24 件・l 無し」を再現
@@ -29,9 +30,9 @@ struct ViewerKeyBindingsLoadMergeTests {
     /// ユーザーが独自に toggleLoupe を別キーへ再割当していた場合、`load()` は defaults の "l" を
     /// 押し付けて上書きしてはいけない（defaults 側は既存の割当と衝突するので補わない）。
     @Test func loadDoesNotOverwriteUserRebind() throws {
-        let suite = "test.\(UUID().uuidString)"
-        let ud = UserDefaults(suiteName: suite)!
-        defer { ud.removePersistentDomain(forName: suite) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let ud = temp.defaults
 
         var old = ViewerKeyBindings.defaults
         old.characterMap["l"] = nil
@@ -49,9 +50,9 @@ struct ViewerKeyBindingsLoadMergeTests {
 
     /// defaults の既定キーが既に別アクションに使われていたら、奪わずそのアクションは未バインドのまま残す。
     @Test func loadDoesNotStealKeyUsedByAnotherAction() throws {
-        let suite = "test.\(UUID().uuidString)"
-        let ud = UserDefaults(suiteName: suite)!
-        defer { ud.removePersistentDomain(forName: suite) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let ud = temp.defaults
 
         var old = ViewerKeyBindings.defaults
         old.characterMap["l"] = .cycleEndOfBookBehavior   // 別アクションが "l" を既に使用中
@@ -77,14 +78,14 @@ struct ViewerKeyBindingsLoadMergeTests {
 @Suite("ViewerKeyBindings の削除の永続（G38 再レビュー Important #1）")
 struct ViewerKeyBindingsDeletionPersistenceTests {
     private func freshSuite() -> (UserDefaults, String) {
-        let name = "test.\(UUID().uuidString)"
-        return (UserDefaults(suiteName: name)!, name)
+        let temp = TemporaryDefaults("test")
+        return (temp.defaults, temp.suiteName)
     }
 
     /// 既知のアクションからユーザーが唯一のキーを外した保存データは、そのまま維持される。
     @Test func loadKeepsAnIntentionallyDeletedBindingDeleted() throws {
         let (ud, name) = freshSuite()
-        defer { ud.removePersistentDomain(forName: name) }
+        defer { TemporaryDefaults.remove(suiteName: name) }
 
         var saved = ViewerKeyBindings.defaults
         saved.knownActions = ViewerKeyBindings.allActionKeys   // 保存時に全アクションを既知として記録済み
@@ -102,7 +103,7 @@ struct ViewerKeyBindingsDeletionPersistenceTests {
     /// 両立できること。これが崩れると C-1 と Important #1 のどちらかが必ず再発する。
     @Test func loadFillsOnlyActionsThatWereUnknownWhenSaved() throws {
         let (ud, name) = freshSuite()
-        defer { ud.removePersistentDomain(forName: name) }
+        defer { TemporaryDefaults.remove(suiteName: name) }
 
         var saved = ViewerKeyBindings.defaults
         // toggleLoupe 登場「前」に保存された想定: 既知集合から toggleLoupe だけを欠く
@@ -125,7 +126,7 @@ struct ViewerKeyBindingsDeletionPersistenceTests {
     /// G38 で増えたアクションは `toggleLoupe` 1 つだけなので、それ以前の集合は確定できる
     /// （`preG38KnownActions`）。旧データにはこれを補ってから判定する。
     @Test func legacyDataDoesNotResurrectPreG38Deletions() throws {
-        let (ud, name) = freshSuite(); defer { ud.removePersistentDomain(forName: name) }
+        let (ud, name) = freshSuite(); defer { TemporaryDefaults.remove(suiteName: name) }
 
         var legacy = ViewerKeyBindings.defaults
         legacy.knownActions = nil                                   // G38 以前の保存データ
@@ -154,7 +155,7 @@ struct ViewerKeyBindingsDeletionPersistenceTests {
     /// その結果を保存すると、2 回目以降の削除は残る。
     @Test func legacyDataMigratesOnceThenDeletionsStick() throws {
         let (ud, name) = freshSuite()
-        defer { ud.removePersistentDomain(forName: name) }
+        defer { TemporaryDefaults.remove(suiteName: name) }
 
         var legacy = ViewerKeyBindings.defaults
         legacy.knownActions = nil        // G38 以前の保存データ
@@ -183,7 +184,7 @@ struct ViewerKeyBindingsDeletionPersistenceTests {
     /// 「初めて設定を開いてキーを 1 つ外した」ユーザーの削除が次回 load で巻き戻る。
     @Test func firstRunUserCanDeleteABindingAndHaveItStick() throws {
         let (ud, name) = freshSuite()
-        defer { ud.removePersistentDomain(forName: name) }
+        defer { TemporaryDefaults.remove(suiteName: name) }
 
         var fresh = ViewerKeyBindings.load(ud)   // 未保存
         #expect(fresh.knownActions == ViewerKeyBindings.allActionKeys,
@@ -200,7 +201,7 @@ struct ViewerKeyBindingsDeletionPersistenceTests {
     /// 「全部既定に戻す → キーを 1 つ外す」の削除が巻き戻る。
     @Test func resetAllStampsKnownActionsSoLaterDeletionsStick() throws {
         let (ud, name) = freshSuite()
-        defer { ud.removePersistentDomain(forName: name) }
+        defer { TemporaryDefaults.remove(suiteName: name) }
 
         var b = ViewerKeyBindings.load(ud)
         b.resetAll()

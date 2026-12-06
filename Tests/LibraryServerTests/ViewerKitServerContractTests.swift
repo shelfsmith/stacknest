@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 import HTTPTypes
 import Hummingbird
@@ -13,9 +14,9 @@ import AppCore
 @Suite("G63: 部品との契約（サーバ）")
 struct ViewerKitServerContractTests {
     private func makeStore() -> (ViewerTokenStore, () -> Void) {
-        let name = "g63-server-contract-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
-        return (ViewerTokenStore(defaults: defaults), { defaults.removePersistentDomain(forName: name) })
+        let temp = TemporaryDefaults("g63-server-contract")
+        let defaults = temp.defaults
+        return (ViewerTokenStore(defaults: defaults), { temp.remove() })
     }
 
     /// ② サーバが返す manifest（`pageOverrides` 付き）を、部品の `StackNestBookManifest.parse` が読める。

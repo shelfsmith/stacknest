@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 @testable import AppCore
 
@@ -186,9 +187,9 @@ struct ReferenceViewerSupportTests {
     }
 
     @Test @MainActor func referenceViewerNeedsTheKey() throws {
-        let suiteName = "test-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        defer { suite.removePersistentDomain(forName: suiteName) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let settings = ViewerSettings(defaults: suite)
         let typeOnly = try Self.makeApp(plist: [
             "CFBundleDocumentTypes": [["LSItemContentTypes": [StackNestFormat.typeIdentifier]]]

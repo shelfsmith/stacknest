@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 import Testing
+import StackNestTestSupport
 @testable import AppCore
 
 /// G60 v3: 参照ファイルを渡してから確かめるまでの待ち（隠しキー・設定画面には出さない）。
@@ -8,10 +9,10 @@ import Testing
 @MainActor
 struct ViewerUseCheckDelayTests {
     private func settings(_ value: Any?) -> (ViewerSettings, () -> Void) {
-        let name = "g60v3-delay-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: name)!
+        let temp = TemporaryDefaults("g60v3-delay")
+        let suite = temp.defaults
         if let value { suite.set(value, forKey: ViewerSettings.viewerUseCheckDelayKey) }
-        return (ViewerSettings(defaults: suite), { suite.removePersistentDomain(forName: name) })
+        return (ViewerSettings(defaults: suite), { temp.remove() })
     }
 
     @Test func defaultIsFifteenSeconds() {

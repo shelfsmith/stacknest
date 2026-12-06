@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 import Testing
+import StackNestTestSupport
 @testable import AppCore
 
 @Suite("G54-S2: 形式 → どちらのビューア設定に従うか")
@@ -44,7 +45,9 @@ struct ViewerChoiceTests {
     @Test("G54-S2: 2 つの設定の組み合わせで内蔵を試すかが決まる")
     @MainActor
     func shouldTryBuiltInAcrossCombinations() {
-        let suite = UserDefaults(suiteName: "g54s2-choice-\(UUID().uuidString)")!
+        let temp = TemporaryDefaults("g54s2-choice")
+        defer { temp.remove() }
+        let suite = temp.defaults
         let s = ViewerSettings(defaults: suite)
 
         for (image, epub) in [(true, true), (true, false), (false, true), (false, false)] {

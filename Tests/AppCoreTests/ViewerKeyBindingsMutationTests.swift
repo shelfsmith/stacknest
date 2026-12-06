@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 @testable import AppCore
 
@@ -48,9 +49,9 @@ struct ViewerKeyBindingsMutationTests {
         #expect(b.action(for: KeyChord(keyCode: 49)) == .nextPage)
     }
     @Test func saveLoadRoundTrip() {
-        let suite = "test.\(UUID().uuidString)"
-        let ud = UserDefaults(suiteName: suite)!
-        defer { ud.removePersistentDomain(forName: suite) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let ud = temp.defaults
         var b = ViewerKeyBindings(map: [:], characterMap: [:])
         _ = b.assign(.character("q"), to: .nextPage)
         _ = b.assign(.chord(KeyChord(keyCode: 3, modifiers: KeyChord.command)), to: .close)
@@ -66,9 +67,9 @@ struct ViewerKeyBindingsMutationTests {
         #expect(b.boundBindings(for: .zoomIn) == [.character("+")])
     }
     @Test func loadMissingReturnsDefaults() {
-        let suite = "test.\(UUID().uuidString)"
-        let ud = UserDefaults(suiteName: suite)!
-        defer { ud.removePersistentDomain(forName: suite) }
+        let temp = TemporaryDefaults("test")
+        defer { temp.remove() }
+        let ud = temp.defaults
         let loaded = ViewerKeyBindings.load(ud)
         #expect(loaded.action(for: KeyChord(keyCode: 49)) == .nextPage)
     }

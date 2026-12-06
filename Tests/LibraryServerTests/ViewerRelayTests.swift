@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 import HTTPTypes
 import Hummingbird
@@ -102,8 +103,9 @@ struct ViewerRelayTests {
     }
 
     private func makeFixture() -> Fixture {
-        let name = "g60v3-relay-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
+        let temp = TemporaryDefaults("g60v3-relay")
+        let name = temp.suiteName
+        let defaults = temp.defaults
         let store = ViewerTokenStore(defaults: defaults)
         let registry = ViewerRelayRegistry()
         let relayID = registry.register(ViewerRelayTarget(
@@ -116,8 +118,8 @@ struct ViewerRelayTests {
         RelayRemoteStub.reset()
         return Fixture(store: store, registry: registry, relayID: relayID, token: issued.token,
                        recordID: issued.record.id,
-                       // UserDefaults(suiteName:) は同じ名前なら同じ領域を指すので、閉包には名前だけを持たせる。
-                       done: { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) })
+                       // 同じ名前なら同じ領域を指すので、閉包には名前だけを持たせる。
+                       done: { TemporaryDefaults.remove(suiteName: name) })
     }
 
     private func session() -> URLSession {

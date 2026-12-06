@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 import Darwin
 @testable import AppCore
@@ -135,7 +136,7 @@ struct ThrottledIOExecutorTests {
     /// そのため設定値として受け付けず、既定（throttle）へ倒す。
     @Test("important は受け付けず既定へ倒れる（検証できない選択肢を残さない）")
     func importantIsNotSelectable() {
-        #expect(ThrottledIOExecutor.configuredPolicy(makeDefaults("important")) == IOPOL_THROTTLE)
+        #expect(configuredPolicy(stored: "important") == IOPOL_THROTTLE)
     }
 
     @Test("スロットルする種類かどうかの判定（ログとプロパティで共有する述語）")
@@ -148,32 +149,33 @@ struct ThrottledIOExecutorTests {
 
     // MARK: - 7b. UserDefaults による上書き
 
-    private func makeDefaults(_ value: String?) -> UserDefaults {
-        let name = "g34a-test-\(UUID().uuidString)"
-        let d = UserDefaults(suiteName: name)!
-        if let value { d.set(value, forKey: "stacknest.scanIOPolicy") }
-        return d
+    /// 使い捨ての suite に値を置いて `configuredPolicy` を読み、suite を片付ける。
+    private func configuredPolicy(stored value: String?) -> Int32 {
+        let temp = TemporaryDefaults("g34a-test")
+        defer { temp.remove() }
+        if let value { temp.defaults.set(value, forKey: "stacknest.scanIOPolicy") }
+        return ThrottledIOExecutor.configuredPolicy(temp.defaults)
     }
 
     @Test("未設定なら既定の THROTTLE")
     func configuredPolicyDefaultsToThrottle() {
-        #expect(ThrottledIOExecutor.configuredPolicy(makeDefaults(nil)) == IOPOL_THROTTLE)
+        #expect(configuredPolicy(stored: nil) == IOPOL_THROTTLE)
     }
 
     @Test("utility / standard へ切り替えられる（A/B 測定と体感調整のため）")
     func configuredPolicyHonoursKnownValues() {
-        #expect(ThrottledIOExecutor.configuredPolicy(makeDefaults("utility")) == IOPOL_UTILITY)
-        #expect(ThrottledIOExecutor.configuredPolicy(makeDefaults("standard")) == IOPOL_STANDARD)
-        #expect(ThrottledIOExecutor.configuredPolicy(makeDefaults("UTILITY")) == IOPOL_UTILITY)
+        #expect(configuredPolicy(stored: "utility") == IOPOL_UTILITY)
+        #expect(configuredPolicy(stored: "standard") == IOPOL_STANDARD)
+        #expect(configuredPolicy(stored: "UTILITY") == IOPOL_UTILITY)
     }
 
     /// ★ 打ち間違いで**無効化**されては困る。未知の値は既定へ倒す
     /// （「効いているつもり」で走るのが最悪の結果なので、安全側は throttle）。
     @Test("未知の値は既定へ倒す（無効化しない）")
     func configuredPolicyFallsBackToTheSafeDefault() {
-        #expect(ThrottledIOExecutor.configuredPolicy(makeDefaults("throttle_typo")) == IOPOL_THROTTLE)
-        #expect(ThrottledIOExecutor.configuredPolicy(makeDefaults("")) == IOPOL_THROTTLE)
-        #expect(ThrottledIOExecutor.configuredPolicy(makeDefaults("off")) == IOPOL_THROTTLE)
+        #expect(configuredPolicy(stored: "throttle_typo") == IOPOL_THROTTLE)
+        #expect(configuredPolicy(stored: "") == IOPOL_THROTTLE)
+        #expect(configuredPolicy(stored: "off") == IOPOL_THROTTLE)
     }
 
     // MARK: - 7c. ★ 使い終わった実行器はスレッドごと片付く（Codex レビュー P2 の回帰ガード）

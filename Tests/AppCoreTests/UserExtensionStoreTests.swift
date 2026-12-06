@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 @testable import AppCore
 
@@ -7,8 +8,8 @@ import Foundation
 @Suite("G64: 足した拡張子の一覧の保存")
 struct UserExtensionStoreTests {
     private func makeSuite() -> (UserDefaults, String) {
-        let name = "g64-store-\(UUID().uuidString)"
-        return (UserDefaults(suiteName: name)!, name)
+        let temp = TemporaryDefaults("g64-store")
+        return (temp.defaults, temp.suiteName)
     }
 
     /// 通知を数える（`object` が自分の store のものだけ）。
@@ -29,7 +30,7 @@ struct UserExtensionStoreTests {
 
     @Test("書いて読み戻す（plist の辞書・別のインスタンスでも同じ）")
     func roundTrip() throws {
-        let (defaults, name) = makeSuite(); defer { defaults.removePersistentDomain(forName: name) }
+        let (defaults, name) = makeSuite(); defer { TemporaryDefaults.remove(suiteName: name) }
         let store = UserExtensionStore(defaults: defaults)
         #expect(store.snapshot.isEmpty)
         #expect(store.add("*.TGZ", category: .archive) == .success("tgz"))
@@ -42,7 +43,7 @@ struct UserExtensionStoreTests {
 
     @Test("壊れた項目だけを読み飛ばし、ほかは残る")
     func skipsBadEntriesOneByOne() {
-        let (defaults, name) = makeSuite(); defer { defaults.removePersistentDomain(forName: name) }
+        let (defaults, name) = makeSuite(); defer { TemporaryDefaults.remove(suiteName: name) }
         defaults.set([
             "tgz": "archive",          // 残る
             "avif": "image",           // 残る
@@ -60,14 +61,14 @@ struct UserExtensionStoreTests {
 
     @Test("辞書でない値は空として扱う")
     func nonDictionaryIsEmpty() {
-        let (defaults, name) = makeSuite(); defer { defaults.removePersistentDomain(forName: name) }
+        let (defaults, name) = makeSuite(); defer { TemporaryDefaults.remove(suiteName: name) }
         defaults.set("tgz=archive", forKey: UserExtensionStore.defaultsKey)
         #expect(UserExtensionStore(defaults: defaults).snapshot.isEmpty)
     }
 
     @Test("読み飛ばした項目は次の書き込みで消える")
     func nextWriteDropsSkippedEntries() throws {
-        let (defaults, name) = makeSuite(); defer { defaults.removePersistentDomain(forName: name) }
+        let (defaults, name) = makeSuite(); defer { TemporaryDefaults.remove(suiteName: name) }
         defaults.set(["tgz": "archive", "cbt": "text"], forKey: UserExtensionStore.defaultsKey)
         let store = UserExtensionStore(defaults: defaults)
         #expect(store.add("avif", category: .image) == .success("avif"))
@@ -77,7 +78,7 @@ struct UserExtensionStoreTests {
 
     @Test("書き込みでスナップショットが変わり、変えたときだけ通知する")
     func writesUpdateSnapshotAndNotify() {
-        let (defaults, name) = makeSuite(); defer { defaults.removePersistentDomain(forName: name) }
+        let (defaults, name) = makeSuite(); defer { TemporaryDefaults.remove(suiteName: name) }
         let store = UserExtensionStore(defaults: defaults)
         let counter = ChangeCounter(store: store)
 
@@ -105,8 +106,8 @@ struct UserExtensionStoreTests {
 
     @Test("ほかの store の書き込みでは通知が届かない（suite を分けたテスト同士が干渉しない）")
     func notificationsAreScopedToTheStore() {
-        let (d1, n1) = makeSuite(); defer { d1.removePersistentDomain(forName: n1) }
-        let (d2, n2) = makeSuite(); defer { d2.removePersistentDomain(forName: n2) }
+        let (d1, n1) = makeSuite(); defer { TemporaryDefaults.remove(suiteName: n1) }
+        let (d2, n2) = makeSuite(); defer { TemporaryDefaults.remove(suiteName: n2) }
         let a = UserExtensionStore(defaults: d1)
         let b = UserExtensionStore(defaults: d2)
         let counter = ChangeCounter(store: a)
@@ -117,7 +118,7 @@ struct UserExtensionStoreTests {
 
     @Test("100 個目までは足せ、101 個目は断る（保存されない）")
     func limitIsEnforcedOnAdd() {
-        let (defaults, name) = makeSuite(); defer { defaults.removePersistentDomain(forName: name) }
+        let (defaults, name) = makeSuite(); defer { TemporaryDefaults.remove(suiteName: name) }
         let store = UserExtensionStore(defaults: defaults)
         for i in 0..<100 { #expect(store.add("x\(i)", category: .archive) == .success("x\(i)")) }
         #expect(store.add("y", category: .archive) == .failure(.limitReached))

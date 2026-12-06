@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 import Hummingbird
 import HummingbirdTesting
@@ -109,9 +110,9 @@ struct OpenAPITierProbeTests {
         let repo = G65ServerFixture.makeRepo()
         // 本専用の鍵の置き場は、使い捨ての UserDefaults の区画で作る（読むだけで、発行は書庫が無いので起きない）。
         // 置き場が無いと viewer-token の 2 つの道は tier を見る前に 501 で止まり、確かめにならない。
-        let suite = "g65-tier-probe-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let temp = TemporaryDefaults("g65-tier-probe")
+        defer { temp.remove() }
+        let defaults = temp.defaults
         let core = G65ServerFixture.core(repo: repo, viewerTokens: ViewerTokenStore(defaults: defaults))
         try await core.buildApplication().test(.router) { client in
             for op in probed {

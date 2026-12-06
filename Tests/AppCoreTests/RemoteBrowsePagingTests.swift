@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 @testable import AppCore
 
@@ -25,7 +26,9 @@ struct RemoteBrowsePagingTests {
         #expect(clampRemotePerPage(999) == 500)
     }
     @Test func preferencesRoundTrip() {
-        let d = UserDefaults(suiteName: "test.rbp.\(UUID().uuidString)")!
+        let temp = TemporaryDefaults("test.rbp")
+        defer { temp.remove() }
+        let d = temp.defaults
         let prefs = RemoteBrowsePreferences(defaults: d)
         #expect(prefs.scrollMode == .paged)
         #expect(prefs.perPageSize == 100)
