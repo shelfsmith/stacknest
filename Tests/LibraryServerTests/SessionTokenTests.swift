@@ -51,6 +51,15 @@ struct SessionTokenTests {
         #expect(await store.resolve(s) == nil)
     }
 
+    /// 時計を差し込めるようにした後も、既定（引数なし）の時計は実時間で進み、セッショントークンは失効する。
+    @Test func defaultClockStillExpires() async throws {
+        let store = SessionTokenStore(ttl: .milliseconds(1))
+        let s = await store.issue(grantToken: "GRANT")
+        try await waitUntil("session token expires on the default clock") {
+            await store.resolve(s) == nil
+        }
+    }
+
     @Test func eachIssueReturnsDistinctToken() async {
         let store = SessionTokenStore(ttl: .seconds(60))
         let a = await store.issue(grantToken: "G")
