@@ -3,7 +3,7 @@
 #
 # cfprefsd は消した plist を後から書き戻すことがあるので（spec G71 §4.5）、新しく現れなくなるまで繰り返す:
 # 間隔 2 s、10 s 続けて現れなければ終わり、上限 60 s。終わりに「消した数・残った数」を 1 行出し、
-# 残りがあれば終了コード 1。defaults や cfprefsd は呼ばない。手元で swift test / xcodebuild test の後に走らせる。
+# 残りがあるか、上限に達した（書き戻しが収まらなかった）ときは終了コード 1。defaults や cfprefsd は呼ばない。手元で swift test / xcodebuild test の後に走らせる。
 #
 # 環境変数（試験のため）:
 #   STACKNEST_PREFS_DIR       対象のフォルダ（既定 ~/Library/Preferences）
@@ -30,6 +30,7 @@ ge() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a >= b) }'; }
 elapsed() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.3f\n", a - b }'; }
 
 deleted=0
+settled=0
 start=$(now)
 last_seen=$start
 while :; do
@@ -41,7 +42,7 @@ while :; do
         last_seen=$(now)
     done
     t=$(now)
-    if ge "$(elapsed "$t" "$last_seen")" "$quiet"; then break; fi
+    if ge "$(elapsed "$t" "$last_seen")" "$quiet"; then settled=1; break; fi
     if ge "$(elapsed "$t" "$start")" "$limit"; then break; fi
     sleep "$interval"
 done
@@ -50,5 +51,10 @@ remaining=0
 for f in "$dir"/stacknest-test.*.plist; do
     remaining=$((remaining + 1))
 done
-echo "sweep-test-defaults: deleted $deleted, remaining $remaining ($dir)"
-[ "$remaining" -eq 0 ]
+if [ "$settled" -eq 1 ]; then
+    echo "sweep-test-defaults: deleted $deleted, remaining $remaining ($dir)"
+else
+    # Reached the limit while copies were still appearing; an empty folder at this instant proves nothing.
+    echo "sweep-test-defaults: deleted $deleted, remaining $remaining, not settled after ${limit}s ($dir)"
+fi
+[ "$settled" -eq 1 ] && [ "$remaining" -eq 0 ]

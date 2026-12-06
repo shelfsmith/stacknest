@@ -1,7 +1,8 @@
 """Scripts/sweep-test-defaults.sh の試験（一時のフォルダだけを使い、本物の ~/Library/Preferences には触れない）。
 
 確かめること: 接頭辞 `stacknest-test.` の plist だけを名前で消し、ほかは残す・消した数と残った数を 1 行で出す・
-既定の間隔で「10 s 続けて現れない」まで待って終わる・消しても現れ続けるものは上限で止めて終了コード 1。
+既定の間隔で「10 s 続けて現れない」まで待って終わる・消しても現れ続けるものは上限で止めて、
+上限に達したときはその瞬間に残りが 0 でも「収まらなかった」と出して終了コード 1。
 """
 
 import os
@@ -70,19 +71,22 @@ class SweepTestDefaultsTests(unittest.TestCase):
         self.assertNotIn("deleted 1,", r.stdout)  # more than the first copy was deleted
 
     def test_stops_at_limit_and_fails_when_files_keep_coming(self):
+        # A slow writer (every 0.7 s) keeps write-back going past the limit, so the folder is often empty at
+        # the instant the limit is hit. Reaching the limit must still fail and say it did not settle.
         name = f"stacknest-test.stuck.{uuid.uuid4()}.plist"
         self.touch(name)
         writer = subprocess.Popen(
-            ["/bin/sh", "-c", f'while :; do : > "{self.tmp / name}"; sleep 0.05; done'])
+            ["/bin/sh", "-c", f'while :; do sleep 0.7; : > "{self.tmp / name}"; done'])
         self.addCleanup(writer.wait)
         self.addCleanup(writer.kill)
         start = time.monotonic()
-        r = self.run_sweep(STACKNEST_SWEEP_INTERVAL="0.2", STACKNEST_SWEEP_QUIET="5", STACKNEST_SWEEP_LIMIT="1")
+        r = self.run_sweep(STACKNEST_SWEEP_INTERVAL="0.2", STACKNEST_SWEEP_QUIET="5", STACKNEST_SWEEP_LIMIT="2")
         elapsed = time.monotonic() - start
         writer.kill()
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertLess(elapsed, 4)
-        self.assertRegex(r.stdout, r"remaining [1-9]")
+        self.assertLess(elapsed, 5)
+        self.assertIn("not settled", r.stdout)
+        self.assertRegex(r.stdout, r"deleted [2-9]")
 
     def test_empty_folder_is_a_quiet_success(self):
         self.touch("com.example.keep.plist")
