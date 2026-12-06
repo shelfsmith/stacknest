@@ -531,29 +531,60 @@ class CheckRejects(Base):
         build(helper)
         self.sign(self.app)
 
+    def profc_src(self):
+        """記号表に出る __profc_ の記号を持つ C（C の __profc_main はリンカー私用で nm に出ないため）。"""
+        src = self.tmp / "profc.c"
+        src.write_text("__attribute__((used)) static int __profc_fake = 1;\nint main(void) { return 0; }\n")
+        return src
+
+    def prf_sections(self, path):
+        r = subprocess.run(["otool", "-arch", "all", "-l", str(path)], check=True, capture_output=True, text=True)
+        return r.stdout.count("sectname __llvm_prf")
+
+    def profc_symbols(self, path):
+        r = subprocess.run(["nm", "-arch", "all", "-a", str(path)], check=True, capture_output=True, text=True)
+        return r.stdout.count("__profc_")
+
     def test_coverage_instrumented_helper(self):
         self.put_helper(lambda out: compile_exe(self.tmp / "main.c", out, extra_flags=COVERAGE_FLAGS))
         self.assert_rejected("coverage instrumentation")
 
     def test_coverage_section_without_symbols(self):
         def build(out):
-            compile_exe(self.tmp / "main.c", out, extra_flags=COVERAGE_FLAGS)
+            compile_exe(self.profc_src(), out, extra_flags=COVERAGE_FLAGS)
+            self.assertGreater(self.profc_symbols(out), 0)
             subprocess.run(["strip", "-x", str(out)], check=True, capture_output=True)
-            nm = subprocess.run(["nm", "-arch", "all", "-a", str(out)], capture_output=True, text=True).stdout
-            self.assertNotIn("__profc_", nm)
+            self.assertEqual(self.profc_symbols(out), 0)
+            self.assertGreater(self.prf_sections(out), 0)
         self.put_helper(build)
         self.assert_rejected("coverage instrumentation")
 
-    def test_coverage_on_one_arch_only(self):
+    def test_coverage_symbols_without_section(self):
+        # Guards the nm branch alone: no __llvm_prf section, only a __profc_ symbol.
         def build(out):
-            plain = self.tmp / "plain-x86_64"
-            covered = self.tmp / "covered-arm64"
-            compile_exe(self.tmp / "main.c", plain, archs=["-arch", "x86_64"])
-            compile_exe(self.tmp / "main.c", covered, archs=["-arch", "arm64"], extra_flags=COVERAGE_FLAGS)
+            compile_exe(self.profc_src(), out)
+            self.assertEqual(self.prf_sections(out), 0)
+            self.assertGreater(self.profc_symbols(out), 0)
+        self.put_helper(build)
+        self.assert_rejected("coverage instrumentation")
+
+    def assert_rejected_with_coverage_on(self, covered_arch, plain_arch):
+        # Both directions, so dropping `-arch all` is caught on either host arch (CI runs on arm64).
+        def build(out):
+            plain = self.tmp / f"plain-{plain_arch}"
+            covered = self.tmp / f"covered-{covered_arch}"
+            compile_exe(self.tmp / "main.c", plain, archs=["-arch", plain_arch])
+            compile_exe(self.tmp / "main.c", covered, archs=["-arch", covered_arch], extra_flags=COVERAGE_FLAGS)
             subprocess.run(["lipo", "-create", str(plain), str(covered), "-output", str(out)],
                            check=True, capture_output=True)
         self.put_helper(build)
         self.assert_rejected("coverage instrumentation")
+
+    def test_coverage_on_arm64_only(self):
+        self.assert_rejected_with_coverage_on("arm64", "x86_64")
+
+    def test_coverage_on_x86_64_only(self):
+        self.assert_rejected_with_coverage_on("x86_64", "arm64")
 
     def test_feed_url_changed(self):
         self.edit_info(self.app, SUFeedURL="http://127.0.0.1:8000/appcast.xml")
