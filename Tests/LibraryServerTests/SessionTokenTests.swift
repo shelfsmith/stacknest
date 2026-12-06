@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 import Hummingbird
 import HummingbirdTesting
@@ -40,9 +41,13 @@ struct SessionTokenTests {
     }
 
     @Test func expiredTokenIsRejected() async throws {
-        let store = SessionTokenStore(ttl: .milliseconds(50))
+        let now = ManualNow()
+        let store = SessionTokenStore(ttl: .milliseconds(50), now: { now() })
         let s = await store.issue(grantToken: "GRANT")
-        try await Task.sleep(for: .milliseconds(150))
+        #expect(await store.resolve(s) == "GRANT")
+        now.advance(by: .milliseconds(49))
+        #expect(await store.resolve(s) == "GRANT")
+        now.advance(by: .milliseconds(2))
         #expect(await store.resolve(s) == nil)
     }
 

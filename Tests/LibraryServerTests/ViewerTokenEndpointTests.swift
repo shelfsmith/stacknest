@@ -200,9 +200,11 @@ struct ViewerTokenEndpointTests {
         #expect(await tokens.credential(for: t, libraryUUID: "lib1") == "H1")
         #expect(await tokens.credential(for: t, libraryUUID: "lib2") == nil)
         #expect(await tokens.credential(for: "unknown", libraryUUID: "lib1") == nil)
-        let short = LibraryTokenStore(ttl: .milliseconds(20))
+        let now = ManualNow()
+        let short = LibraryTokenStore(ttl: .milliseconds(20), now: { now() })
         let t2 = await short.issueToken(for: "lib1", credential: "H1")
-        try await Task.sleep(for: .milliseconds(80))
+        #expect(await short.credential(for: t2, libraryUUID: "lib1") == "H1")
+        now.advance(by: .milliseconds(80))
         #expect(await short.credential(for: t2, libraryUUID: "lib1") == nil)
     }
 

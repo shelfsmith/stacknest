@@ -17,15 +17,20 @@ actor LibraryTokenStore {
     }
     private var tokens: [String: Entry] = [:]   // token -> entry
     private let ttl: Duration
-    private let clock = ContinuousClock()
+    /// 今の時刻。既定は実時間（`ContinuousClock.now`）。試験では手で進める時計を差し込む。
+    private let now: @Sendable () -> ContinuousClock.Instant
 
-    init(ttl: Duration = .seconds(60 * 60 * 24)) { self.ttl = ttl }
+    init(ttl: Duration = .seconds(60 * 60 * 24),
+         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }) {
+        self.ttl = ttl
+        self.now = now
+    }
 
     /// G25d: `credential` には**認証に使った世代**を渡すこと（現在値ではない）。
     func issueToken(for libraryUUID: String, credential: String) -> String {
-        tokens = tokens.filter { $0.value.expiresAt > clock.now }   // 期限切れ掃除
+        tokens = tokens.filter { $0.value.expiresAt > now() }   // 期限切れ掃除
         let token = UUID().uuidString + "-" + UUID().uuidString
-        tokens[token] = Entry(libraryUUID: libraryUUID, credential: credential, expiresAt: clock.now + ttl)
+        tokens[token] = Entry(libraryUUID: libraryUUID, credential: credential, expiresAt: now() + ttl)
         return token
     }
 
@@ -34,14 +39,14 @@ actor LibraryTokenStore {
     func isValid(_ token: String, for libraryUUID: String, currentCredential: String?) -> Bool {
         guard let e = tokens[token], e.libraryUUID == libraryUUID else { return false }
         guard let current = currentCredential, current == e.credential else { return false }
-        return e.expiresAt > clock.now
+        return e.expiresAt > now()
     }
 
     /// G60: 有効なトークン（期限内・同じ書庫）が**発行時に認証した世代**を返す。未知・期限切れ・別の書庫は nil。
     /// 現在の世代とは比べない。呼び出し側は `LibraryResolver.resolve` で現行と一致することを確かめた後に、
     /// この「検証した値」を使う（現在値を読み直すと、間のパスワード変更をすり抜ける）。
     func credential(for token: String, libraryUUID: String) -> String? {
-        guard let e = tokens[token], e.libraryUUID == libraryUUID, e.expiresAt > clock.now else { return nil }
+        guard let e = tokens[token], e.libraryUUID == libraryUUID, e.expiresAt > now() else { return nil }
         return e.credential
     }
 }

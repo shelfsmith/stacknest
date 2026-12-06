@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Testing
+import StackNestTestSupport
 import Foundation
 import Hummingbird
 import HummingbirdTesting
@@ -80,11 +81,23 @@ struct UnlockTests {
 
     /// ライブラリトークンは TTL（テストでは短縮注入）で失効する。
     @Test func libraryTokenExpiresAfterTTL() async throws {
-        let store = LibraryTokenStore(ttl: .milliseconds(50))
+        let now = ManualNow()
+        let store = LibraryTokenStore(ttl: .milliseconds(50), now: { now() })
         let t = await store.issueToken(for: "lib1", credential: "H1")
         #expect(await store.isValid(t, for: "lib1", currentCredential: "H1"))
-        try await Task.sleep(for: .milliseconds(120))
+        now.advance(by: .milliseconds(49))
+        #expect(await store.isValid(t, for: "lib1", currentCredential: "H1"))
+        now.advance(by: .milliseconds(2))
         #expect(!(await store.isValid(t, for: "lib1", currentCredential: "H1")))
+    }
+
+    /// 時計を差し込めるようにした後も、既定（引数なし）の時計は実時間で進み、トークンは失効する。
+    @Test func defaultClockStillExpires() async throws {
+        let store = LibraryTokenStore(ttl: .milliseconds(1))
+        let t = await store.issueToken(for: "lib1", credential: "H1")
+        try await waitUntil("library token expires on the default clock") {
+            !(await store.isValid(t, for: "lib1", currentCredential: "H1"))
+        }
     }
 
     /// G25d: ★パスワードが変更されたら、発行済みトークンは即座に失効する。
