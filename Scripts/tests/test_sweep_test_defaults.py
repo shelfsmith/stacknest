@@ -88,6 +88,16 @@ class SweepTestDefaultsTests(unittest.TestCase):
         self.assertIn("not settled", r.stdout)
         self.assertRegex(r.stdout, r"deleted [2-9]")
 
+    def test_many_files_are_swept_within_a_short_limit(self):
+        # One rm and one time reading per pass: 300 files must not take a process start per file (~65 ms each
+        # here), which ran a real sweep into its 60 s limit. A 5 s limit is ample for a batched pass.
+        for i in range(300):
+            self.touch(f"stacknest-test.many{i}.{uuid.uuid4()}.plist")
+        r = self.run_sweep(STACKNEST_SWEEP_LIMIT="5", STACKNEST_SWEEP_QUIET="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("deleted 300,", r.stdout)
+        self.assertIn("remaining 0", r.stdout)
+
     def test_empty_folder_is_a_quiet_success(self):
         self.touch("com.example.keep.plist")
         r = self.run_sweep(STACKNEST_SWEEP_INTERVAL="0.1", STACKNEST_SWEEP_QUIET="0.3", STACKNEST_SWEEP_LIMIT="5")

@@ -33,15 +33,24 @@ deleted=0
 settled=0
 start=$(now)
 last_seen=$start
+chunk=500
 while :; do
-    for f in "$dir"/stacknest-test.*.plist; do
-        rm -f -- "$f"
-        if [ ! -e "$f" ]; then
-            deleted=$((deleted + 1))
-        fi
-        last_seen=$(now)
-    done
+    # One rm per chunk and one time reading per pass: a process start costs ~65 ms here, so per-file
+    # spawns ran a few hundred files into the limit. Guard the expansions: bash 3.2 + set -u fails on "${a[@]}" when empty.
+    files=("$dir"/stacknest-test.*.plist)
+    n=${#files[@]}
+    if [ "$n" -gt 0 ]; then
+        i=0
+        while [ "$i" -lt "$n" ]; do
+            rm -f -- "${files[@]:i:chunk}" || true
+            i=$((i + chunk))
+        done
+        for f in "${files[@]}"; do
+            [ -e "$f" ] || deleted=$((deleted + 1))
+        done
+    fi
     t=$(now)
+    if [ "$n" -gt 0 ]; then last_seen=$t; fi
     if ge "$(elapsed "$t" "$last_seen")" "$quiet"; then settled=1; break; fi
     if ge "$(elapsed "$t" "$start")" "$limit"; then break; fi
     sleep "$interval"
