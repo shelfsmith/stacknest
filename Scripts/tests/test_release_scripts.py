@@ -33,6 +33,7 @@ RELEASE_DR = ('identifier "app.shelfsmith.stacknest" and certificate leaf = '
 
 FEED = "https://github.com/shelfsmith/stacknest/releases/latest/download/appcast.xml"
 ARCHS = ["-arch", "x86_64", "-arch", "arm64"]
+COVERAGE_FLAGS = ("-fprofile-instr-generate", "-fcoverage-mapping")
 
 
 def apple_signed_dylib():
@@ -77,13 +78,13 @@ def write_plist(path, data):
 _CACHE = {}
 
 
-def compile_exe(src, out, archs=ARCHS, dylib=False, install_name=None, link=None):
+def compile_exe(src, out, archs=ARCHS, dylib=False, install_name=None, link=None, extra_flags=()):
     """最小の実行ファイル（dylib）を作る。同じ組み合わせは 1 回だけ clang を呼び、以後は写しを置く。"""
     out.parent.mkdir(parents=True, exist_ok=True)
-    key = (tuple(archs), dylib, install_name, str(src), str(link))
+    key = (tuple(archs), dylib, install_name, str(src), str(link), tuple(extra_flags))
     if key not in _CACHE:
         cached = Path(tempfile.mkdtemp(prefix="release-test-bin-")) / "bin"
-        cmd = ["clang", *archs, "-mmacosx-version-min=13.0", "-o", str(cached), str(src)]
+        cmd = ["clang", *archs, *extra_flags, "-mmacosx-version-min=13.0", "-o", str(cached), str(src)]
         if dylib:
             cmd[1:1] = ["-dynamiclib", "-install_name", install_name]
         if link:
@@ -523,6 +524,36 @@ class CheckRejects(Base):
         helper = self.app / "Contents" / "Helpers" / "stacknest-cli"
         subprocess.run(["codesign", "--force", "--sign", "-", str(helper)], check=True, capture_output=True)
         self.assert_rejected("runtime")
+
+    def put_helper(self, build):
+        """helper を build(path) で作り直して署名し直す（計装の試験用）。"""
+        helper = self.app / "Contents" / "Helpers" / "stacknest-cli"
+        build(helper)
+        self.sign(self.app)
+
+    def test_coverage_instrumented_helper(self):
+        self.put_helper(lambda out: compile_exe(self.tmp / "main.c", out, extra_flags=COVERAGE_FLAGS))
+        self.assert_rejected("coverage instrumentation")
+
+    def test_coverage_section_without_symbols(self):
+        def build(out):
+            compile_exe(self.tmp / "main.c", out, extra_flags=COVERAGE_FLAGS)
+            subprocess.run(["strip", "-x", str(out)], check=True, capture_output=True)
+            nm = subprocess.run(["nm", "-arch", "all", "-a", str(out)], capture_output=True, text=True).stdout
+            self.assertNotIn("__profc_", nm)
+        self.put_helper(build)
+        self.assert_rejected("coverage instrumentation")
+
+    def test_coverage_on_one_arch_only(self):
+        def build(out):
+            plain = self.tmp / "plain-x86_64"
+            covered = self.tmp / "covered-arm64"
+            compile_exe(self.tmp / "main.c", plain, archs=["-arch", "x86_64"])
+            compile_exe(self.tmp / "main.c", covered, archs=["-arch", "arm64"], extra_flags=COVERAGE_FLAGS)
+            subprocess.run(["lipo", "-create", str(plain), str(covered), "-output", str(out)],
+                           check=True, capture_output=True)
+        self.put_helper(build)
+        self.assert_rejected("coverage instrumentation")
 
     def test_feed_url_changed(self):
         self.edit_info(self.app, SUFeedURL="http://127.0.0.1:8000/appcast.xml")

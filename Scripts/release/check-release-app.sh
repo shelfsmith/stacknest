@@ -29,6 +29,9 @@
 #      -r で好きな requirement を書き込んだ ad-hoc の署名も通ってしまう
 #      （証明書の名前だけでなく leaf のハッシュまで見る。同じ名前で作り直した証明書や取り違えた
 #      secret で署名すると designated requirement が変わり、利用者の TCC の許可が失効するため）
+#   9. Contents の下のどの Mach-O にも、どの arch にも、カバレッジの計装が無い（`__llvm_prf` の節も
+#      `__profc_` の記号も。strip されて記号が無くても節で見つける）。Apple が署名したものも例外にしない
+#      （xcodebuild の自動のスキームは Release でも CLANG_COVERAGE_MAPPING=YES を合成する。G70）
 #
 # --allow-adhoc は Scripts/tests/test_release_scripts.py 専用（本物の証明書の無い試験で
 # ad-hoc 署名を Authority の代わりに認め、8 を飛ばす）。リリースや dist の確認では付けない。
@@ -163,6 +166,21 @@ while IFS= read -r line; do
                 continue
             fi
             check_code "$path"
+            ;;
+    esac
+done < <(find "$CONTENTS" -type f -print0 | xargs -0 file -N -F '|' --)
+
+# 9. No coverage instrumentation in any Mach-O under Contents (any arch), Apple-signed ones included.
+# The section catches stripped binaries. No `grep -q`: with pipefail an early exit SIGPIPEs otool/nm into a miss.
+while IFS= read -r line; do
+    path="${line%%|*}"
+    case "$path" in *" (for architecture "*) continue ;; esac
+    case "${line#*|}" in
+        *Mach-O*)
+            if otool -arch all -l "$path" 2>/dev/null | grep 'sectname __llvm_prf' >/dev/null \
+                || nm -arch all -a "$path" 2>/dev/null | grep '__profc_' >/dev/null; then
+                fail "coverage instrumentation in $path"
+            fi
             ;;
     esac
 done < <(find "$CONTENTS" -type f -print0 | xargs -0 file -N -F '|' --)

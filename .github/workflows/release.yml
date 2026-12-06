@@ -100,6 +100,7 @@ jobs:
       # xcodebuild 自体は ad-hoc/未署名でビルドする（キーチェーン経由の identity 指定は provisioning
       # まわりで失敗しやすく不安定なため）。実際の「StackNest Self-Signed」署名は、helper 埋め込み後に
       # Scripts/release/sign-app.sh でまとめて行う（下記）。
+      # 自動のスキームが CLANG_COVERAGE_MAPPING=YES を合成するので明示で切る（G70）。
       - name: Build Release (Universal, unsigned intermediate)
         run: |
           xcodebuild \
@@ -109,6 +110,7 @@ jobs:
             -derivedDataPath build \
             ARCHS="arm64 x86_64" \
             ONLY_ACTIVE_ARCH=NO \
+            CLANG_COVERAGE_MAPPING=NO \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=YES \

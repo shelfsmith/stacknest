@@ -79,6 +79,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(self.job["permissions"],
                          {"contents": "write", "id-token": "write", "attestations": "write"})
 
+    def test_release_build_turns_coverage_off(self):
+        # The auto-generated scheme synthesizes CLANG_COVERAGE_MAPPING=YES even for a Release build (G70).
+        self.assertIn("CLANG_COVERAGE_MAPPING=NO", self.steps[self.run_index("-configuration Release")]["run"])
+
     def test_p12_import_immediately_precedes_signing(self):
         imp = self.run_index("security import")
         sign = self.run_index("Scripts/release/sign-app.sh")
