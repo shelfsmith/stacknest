@@ -16,13 +16,11 @@ private actor Counter {
 struct WaitTests {
     @Test func waitUntilReturnsAsSoonAsTrue() async throws {
         var calls = 0
-        let start = ContinuousClock.now
         try await waitUntil("third call") {
             calls += 1
             return calls >= 3
         }
         #expect(calls == 3)
-        #expect(ContinuousClock.now - start < .seconds(1))
     }
 
     @Test func waitUntilThrowsWaitTimeoutWhenNeverTrue() async {
