@@ -186,7 +186,7 @@ mkdir -p "$STAGING_DIR"
 
 for header in "${HEADERS[@]}"; do
     # --max-time / --retry: 応答しないプロキシで無限に待たない（既定では待ち続ける）。
-    if ! curl -fsSL --connect-timeout 10 --max-time 60 --retry 2 \
+    if ! curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 60 --retry 2 \
         "${BASE_URL}/${header}" -o "${STAGING_DIR}/${header}"; then
         # NOTE: bash 3.2（macOS 標準 /bin/bash）は「$var」の直後に区切りなしで
         # マルチバイト文字（全角括弧など）が続くと変数名の切り出しを誤ることがある。

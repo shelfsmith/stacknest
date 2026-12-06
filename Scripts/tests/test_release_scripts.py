@@ -675,6 +675,7 @@ import sys, os
 open(os.path.join(os.environ["FAKE_LOG"]), "a").write("curl\n")
 argv = sys.argv[1:]
 open(argv[argv.index("-o") + 1], "wb").write(os.environ["FAKE_DOWNLOAD"].encode())
+sys.exit(int(os.environ.get("FAKE_CURL_RC", "0")))
 """,
     "shasum": r"""
 import sys, hashlib, os
@@ -718,10 +719,10 @@ class FetchSparkleTools(unittest.TestCase):
         self.pinned = pinned.group(1)
         self.cache = self.home / "Library" / "Caches" / "StackNest"
 
-    def run_fetch(self, download=GOOD_ARCHIVE):
+    def run_fetch(self, download=GOOD_ARCHIVE, curl_rc=0):
         env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.home),
                "TMPDIR": str(self.tmpdir), "FAKE_LOG": str(self.log), "FAKE_PINNED": self.pinned,
-               "FAKE_DOWNLOAD": download.decode()}
+               "FAKE_DOWNLOAD": download.decode(), "FAKE_CURL_RC": str(curl_rc)}
         return subprocess.run(["/bin/bash", str(FETCH)], capture_output=True, text=True, env=env)
 
     def calls(self):
@@ -770,6 +771,39 @@ class FetchSparkleTools(unittest.TestCase):
         self.assertEqual(r.stdout, "")
         self.assertEqual(self.calls(), ["curl"])
         self.assertIn("sha256 mismatch", r.stderr)
+
+    def test_failed_download_leaves_no_temp_file(self):
+        # A failed download (curl exits 22 after writing part of the file) and a download with the wrong
+        # hash must not leave Sparkle-*.?????? files in the cache.
+        for label, kwargs in (("curl 22", {"download": b"PARTIAL", "curl_rc": 22}),
+                              ("sha256 mismatch", {"download": b"EVIL"})):
+            with self.subTest(label):
+                self.setUp()
+                r = self.run_fetch(**kwargs)
+                self.assertNotEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout, "")
+                self.assertEqual(self.calls(), ["curl"])
+                left = sorted(p.name for p in self.cache.glob("Sparkle-*.??????"))
+                self.assertEqual(left, [], r.stderr)
+                self.assertFalse((self.cache / "Sparkle-2.10.1.tar.xz").exists())
+                self.assertIn("removed", r.stderr)
+
+
+class CurlIsHttpsOnly(unittest.TestCase):
+    def test_every_curl_is_https_only(self):
+        scripts = sorted(RELEASE.glob("*.sh")) + [RELEASE.parent / "fetch-libarchive-headers.sh"]
+        found = 0
+        for script in scripts:
+            # Join continuation lines, then look at every non-comment command line that runs curl.
+            joined = re.sub(r"\\\n", " ", script.read_text())
+            for line in joined.splitlines():
+                if line.lstrip().startswith("#") or not re.search(r"\bcurl ", line):
+                    continue
+                found += 1
+                with self.subTest(script=script.name, line=line.strip()):
+                    self.assertIn("--proto '=https'", line)
+                    self.assertIn("--proto-redir '=https'", line)
+        self.assertGreaterEqual(found, 4)
 
 
 def tearDownModule():

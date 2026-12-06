@@ -621,6 +621,35 @@ class PublishReleaseTests(unittest.TestCase):
                 self.assertRefusedWithoutWrites(r)
                 self.assertEqual(self.calls("generate_appcast"), [])
 
+    def test_non_increasing_build_says_to_bump_the_version(self):
+        # A tag cannot be re-made (the release workflow refuses it), so the message must ask for a new tag.
+        self.scenario(build="18", prev=((18, "0.17.1"),))
+        r = self.run_script()
+        self.assertRefusedWithoutWrites(r)
+        self.assertIn("新しい版のタグ", r.stderr)
+        self.assertNotIn("タグを作り直して", r.stderr)
+
+    def test_build_number_with_leading_zero_is_decimal(self):
+        # "010" is ten, not octal eight; "08" must not be a bash error ("value too great for base").
+        for build, prev in (("010", 9), ("08", 7)):
+            with self.subTest(build=build):
+                self.setUp()
+                self.scenario(build=build, prev=((prev, "0.17.1"),))
+                r = self.run_script()
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertNotIn("value too great", r.stderr)
+                self.assertEqual(len(self.calls("generate_appcast")), 1)
+
+    def test_publish_accepts_a_sha256_without_trailing_newline(self):
+        # printf '%s  %s' leaves no newline; read returns 1 at EOF but has read both values.
+        self.scenario()
+        sha = self.state / "assets" / "StackNest-v0.18.0.zip.sha256"
+        sha.write_text(sha.read_text().rstrip("\n"))
+        self.assertFalse(sha.read_text().endswith("\n"))
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("sha256 一致", r.stderr)
+
     def test_rejectsNonNumericBuild(self):
         self.scenario(build="19a")
         self.assertRefusedWithoutWrites(self.run_script())

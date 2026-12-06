@@ -190,7 +190,8 @@ log "下書き（id ${DRAFT_ID}）の添付は $ZIP と $SHA だけ"
 
 # --- 3. verification ---------------------------------------------------------------------------
 
-read -r want_hash want_name _rest < "$WORK/dl/$SHA" || die "$SHA を読めません"
+# read returns 1 at EOF when the file has no trailing newline (printf '%s  %s'); go on if it read a value.
+read -r want_hash want_name _rest < "$WORK/dl/$SHA" || [[ -n "${want_hash:-}" ]] || die "$SHA を読めません"
 want_name="${want_name#\*}"
 [[ "$want_name" == "$ZIP" ]] || die "$SHA が別のファイル（${want_name}）を指しています"
 [[ "$want_hash" =~ ^[0-9a-f]{64}$ ]] || die "$SHA の値が sha256 の形ではありません"
@@ -282,7 +283,7 @@ load_appcast() {
 
 PREV="$WORK/prev-appcast.xml"
 HAVE_PREV=0
-code="$(curl -sSL --retry 2 -o "$PREV" -w '%{http_code}' "$FEED_URL")" \
+code="$(curl -sSL --proto '=https' --proto-redir '=https' --retry 2 -o "$PREV" -w '%{http_code}' "$FEED_URL")" \
     || die "今の appcast（${FEED_URL}）を取れませんでした（ネットワーク）。履歴を落とさないため止めます"
 case "$code" in
     200)
@@ -290,8 +291,9 @@ case "$code" in
         load_appcast "$PREV" "今の appcast"
         [[ "$AC_max_version" =~ ^[0-9]+$ ]] || die "今の appcast の sparkle:version が整数ではありません"
         prev_items="$AC_items"
-        (( build > AC_max_version )) \
-            || die "CFBundleVersion（${build}）が今の appcast の最新（${AC_max_version}）より大きくありません。Info.plist と project.yml の CFBundleVersion を上げてタグを作り直してください"
+        # 10#: a leading zero ("010") must not make the number octal (nor "08" a bash error).
+        (( 10#$build > 10#$AC_max_version )) \
+            || die "CFBundleVersion（${build}）が今の appcast の最新（${AC_max_version}）より大きくありません。Info.plist と project.yml の CFBundleVersion を上げ、新しい版のタグで出し直してください（タグは作り直せません）"
         log "CFBundleVersion $build > 公開中の $AC_max_version"
         ;;
     404)
@@ -558,7 +560,7 @@ PUBLISHED="$WORK/published-appcast.xml"
 # publish (2026-12-06, 0.18.0: about 5 minutes). Wait up to 20 x 30 s before calling it a failure.
 ok=0
 for attempt in $(seq 1 20); do
-    pcode="$(curl -sSL --retry 2 -o "$PUBLISHED" -w '%{http_code}' "$FEED_URL")" || pcode="error"
+    pcode="$(curl -sSL --proto '=https' --proto-redir '=https' --retry 2 -o "$PUBLISHED" -w '%{http_code}' "$FEED_URL")" || pcode="error"
     if [[ "$pcode" == 200 ]] && cmp -s "$PUBLISHED" "$LOCAL_APPCAST"; then
         ok=1
         break

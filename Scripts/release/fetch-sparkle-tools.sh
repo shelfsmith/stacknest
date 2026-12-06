@@ -37,12 +37,14 @@ mkdir -p "$CACHE_ROOT" || die "cannot create ${CACHE_ROOT}"
 if [[ ! -f "$ARCHIVE" ]] || [[ "$(sha_of "$ARCHIVE")" != "$SPARKLE_SHA256" ]]; then
     log "downloading ${SPARKLE_URL}"
     TMP_ARCHIVE="$(mktemp "${CACHE_ROOT}/Sparkle-${SPARKLE_VERSION}.XXXXXX")"
-    if ! curl -fsSL --retry 3 -o "$TMP_ARCHIVE" "$SPARKLE_URL"; then
-        die "download failed (partial file left at ${TMP_ARCHIVE})"
+    if ! curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$TMP_ARCHIVE" "$SPARKLE_URL"; then
+        rm -f "$TMP_ARCHIVE"
+        die "download failed (partial file ${TMP_ARCHIVE} removed)"
     fi
     actual="$(sha_of "$TMP_ARCHIVE")"
     if [[ "$actual" != "$SPARKLE_SHA256" ]]; then
-        die "sha256 mismatch: expected ${SPARKLE_SHA256}, got ${actual} (file left at ${TMP_ARCHIVE})"
+        rm -f "$TMP_ARCHIVE"
+        die "sha256 mismatch: expected ${SPARKLE_SHA256}, got ${actual} (file ${TMP_ARCHIVE} removed)"
     fi
     mv -f "$TMP_ARCHIVE" "$ARCHIVE"
     log "sha256 verified"
