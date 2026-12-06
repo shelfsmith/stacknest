@@ -130,11 +130,16 @@ trap restore_resolved EXIT
 
 log "building the app (Release, Universal); log: $WORK/logs/xcodebuild.log"
 (cd "$REPO/App" && xcodegen generate) >"$WORK/logs/xcodegen.log" 2>&1 || die "xcodegen failed (see $WORK/logs/xcodegen.log)"
+# Pin the app's packages to App/Package.resolved (otherwise Xcode reads and rewrites the root file).
+"$REPO/Scripts/install-app-package-resolved.sh" >>"$WORK/logs/xcodegen.log" 2>&1 \
+    || die "install-app-package-resolved.sh failed (see $WORK/logs/xcodegen.log)"
+# Coverage off: the auto-generated scheme instruments Release too, and check-release-app.sh rejects that (G70).
 (cd "$REPO/App" && xcodebuild -scheme StackNest -configuration Release -derivedDataPath build \
+    -onlyUsePackageVersionsFromResolvedFile CLANG_COVERAGE_MAPPING=NO \
     ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO build) >"$WORK/logs/xcodebuild.log" 2>&1 \
     || die "xcodebuild failed (see $WORK/logs/xcodebuild.log)"
 log "building the helper (universal); log: $WORK/logs/swift-build.log"
-(cd "$REPO" && swift build -c release --arch x86_64 --arch arm64 --product stacknest-cli) \
+(cd "$REPO" && swift build -c release --only-use-versions-from-resolved-file --arch x86_64 --arch arm64 --product stacknest-cli) \
     >"$WORK/logs/swift-build.log" 2>&1 || die "swift build failed (see $WORK/logs/swift-build.log)"
 restore_resolved
 BUILT_APP="$REPO/App/build/Build/Products/Release/StackNest.app"

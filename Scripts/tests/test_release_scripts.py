@@ -806,6 +806,35 @@ class CurlIsHttpsOnly(unittest.TestCase):
         self.assertGreaterEqual(found, 4)
 
 
+class ReleaseBuildsUseG70Flags(unittest.TestCase):
+    """Scripts/ の下の Release ビルドは、計測を切り、固定した版だけを使う（G70）。"""
+
+    def test_every_release_build_has_coverage_off_and_pinned_versions(self):
+        scripts = sorted(RELEASE.parent.rglob("*.sh"))
+        found = 0
+        for script in scripts:
+            # Join continuation lines, then look at every non-comment command line.
+            joined = re.sub(r"\\\n", " ", script.read_text())
+            lines = [ln for ln in joined.splitlines() if not ln.lstrip().startswith("#")]
+            for line in lines:
+                if re.search(r"\bxcodebuild\b", line) and "-configuration Release" in line:
+                    found += 1
+                    with self.subTest(script=script.name, line=line.strip()):
+                        self.assertIn("CLANG_COVERAGE_MAPPING=NO", line)
+                        self.assertIn("-onlyUsePackageVersionsFromResolvedFile", line)
+                if re.search(r"\bswift build\b", line) and re.search(r"-c release\b", line):
+                    found += 1
+                    with self.subTest(script=script.name, line=line.strip()):
+                        self.assertIn("--only-use-versions-from-resolved-file", line)
+            gen = [i for i, ln in enumerate(lines) if re.search(r"\bxcodegen generate\b", ln)]
+            if gen:
+                found += 1
+                with self.subTest(script=script.name, check="install-app-package-resolved after xcodegen"):
+                    after = [i for i, ln in enumerate(lines) if "install-app-package-resolved.sh" in ln]
+                    self.assertTrue(any(i > gen[-1] for i in after))
+        self.assertGreaterEqual(found, 1)
+
+
 def tearDownModule():
     for cached in _CACHE.values():
         shutil.rmtree(cached.parent, True)
