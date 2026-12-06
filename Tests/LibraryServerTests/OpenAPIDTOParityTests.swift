@@ -376,33 +376,154 @@ struct OpenAPIDTOParityTests {
         expectNestedKeys(reply, "rows", in: "RenamePlanRowDTO", spec: spec)
     }
 
+    // MARK: - G71 ④: 要求の本文のスキーマと、それをデコードする Swift の型
+
+    /// `components.schemas.<schema>.required`（字下げ 6 の行。`required: [a, b]` か、字下げ 8 の `- a` の並び）。
+    /// properties の中の入れ子の `required`（例: GrantCreateRequest.scope の `required: [libraries]`）は拾わない。
+    static func requiredNames(of schema: String, in yaml: String) -> Set<String> {
+        var names: Set<String> = []
+        var inSchema = false
+        var inRequired = false
+        for raw in yaml.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(raw)
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            let indent = line.prefix(while: { $0 == " " }).count
+            if !inSchema {
+                if line == "    \(schema):" { inSchema = true }
+                continue
+            }
+            if indent <= 4 { break }                                   // 次のスキーマ
+            if indent == 6 {
+                inRequired = false
+                guard trimmed.hasPrefix("required:") else { continue }
+                let rest = trimmed.dropFirst("required:".count).trimmingCharacters(in: .whitespaces)
+                if rest.isEmpty { inRequired = true; continue }        // 次の行から `- a` の並び
+                let inner = rest.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                for item in inner.split(separator: ",") {
+                    let name = item.trimmingCharacters(in: CharacterSet(charactersIn: " '\""))
+                    if !name.isEmpty { names.insert(name) }
+                }
+                continue
+            }
+            if inRequired, indent == 8, trimmed.hasPrefix("- ") {
+                names.insert(trimmed.dropFirst(2).trimmingCharacters(in: CharacterSet(charactersIn: " '\"")))
+            }
+        }
+        return names
+    }
+
+    /// 文書と Swift の型の食い違いのうち、知っていて残しているもの → 理由（spec §4.8: 本体も文書も直さず、ここに記録して作者に戻す。
+    /// 直すのは G72 か 0.18.2）。行の形は `<スキーマ>.<鍵>: <向き>`。向きは下の `requestBodyMismatches` の 4 つ。
+    /// 実際の食い違いと完全に一致させる（新しい食い違いも、直って消えた行も落ちる）。
+    static let knownRequestBodyMismatches: [String: String] = [
+        // G71 で見つけた（2026-12-07）。文書は `default: false` で required に無いが、Swift の型は非 optional の Bool で
+        // 合成の init(from:) を使う（init の既定値はデコードに効かない）ので、鍵の無い本文は 400 になる。
+        // 本体のクライアントは型を符号化して送るので常に 2 つとも付き、困るのは文書を読んで省く他の利用者。
+        "CoverUpdateRequest.setCoverImageName: コードは必須・文書は任意":
+            "Swift は非 optional の Bool を合成のデコードで読む（文書の default: false は効かず、省くと 400）。直すのは G72 か 0.18.2",
+        "CoverUpdateRequest.setCoverCropRect: コードは必須・文書は任意":
+            "Swift は非 optional の Bool を合成のデコードで読む（文書の default: false は効かず、省くと 400）。直すのは G72 か 0.18.2",
+    ]
+
+    /// 文書のスキーマ 1 つと、その本文をデコードする Swift の型の食い違い（`knownRequestBodyMismatches` の行の形）。
+    /// - 鍵: 全項目を埋めた値を符号化した JSON の鍵（合成の Codable では CodingKeys と同じ）と、文書の properties。
+    /// - 必須: その JSON から鍵を 1 つずつ抜いてデコードし、その鍵の `keyNotFound` で落ちる鍵を「コードが必須とする鍵」とする。
+    ///   自前の `init(from:)` で既定値を入れる鍵は落ちないので任意になる（それがデコードの実際の振る舞い）。
+    ///   見るのは最上位の鍵だけ（入れ子の値の中の必須は、その値のスキーマの話で、ここでは見ない）。
+    private func requestBodyMismatches<T: Codable>(_ value: T, in schema: String, spec: String) throws -> Set<String> {
+        let props = Self.propertyNames(of: schema, in: spec)
+        #expect(!props.isEmpty, "openapi.yaml に \(schema) が見つからない（読み方が壊れている）")
+        let docRequired = Self.requiredNames(of: schema, in: spec)
+        let full = try object(value)
+        // nil の optional は JSON に出ないので、埋め忘れると鍵の確かめが空振りする。値の項目の数と JSON の鍵の数を揃える。
+        #expect(Mirror(reflecting: value).children.count == full.count,
+                "\(schema): 全項目を埋めた値で作る（JSON の鍵 \(full.keys.sorted())）")
+        // 本体の requestDecoder と同じ設定（LockRemoveRequest は素の JSONDecoder だが、日付を持たないので同じ）。
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        // 基準: 鍵を抜かない JSON はデコードでき、符号化し直すと同じ鍵が出る（デコードがどの鍵も読んでいる）。
+        let decoded = try decoder.decode(T.self, from: JSONSerialization.data(withJSONObject: full))
+        #expect(Set(try object(decoded).keys) == Set(full.keys), "\(schema): デコードして符号化し直すと鍵が変わる")
+        var codeRequired: Set<String> = []
+        for key in full.keys {
+            var partial = full
+            partial.removeValue(forKey: key)
+            do {
+                _ = try decoder.decode(T.self, from: JSONSerialization.data(withJSONObject: partial))
+            } catch DecodingError.keyNotFound(let missing, let context) where missing.stringValue == key && context.codingPath.isEmpty {
+                codeRequired.insert(key)
+            } catch {
+                Issue.record("\(schema): \(key) を抜いたら、その鍵が無いこと以外の理由でデコードが落ちた: \(error)")
+            }
+        }
+        var found: Set<String> = []
+        for k in Set(full.keys).subtracting(props) { found.insert("\(schema).\(k): コードにだけある鍵") }
+        for k in props.subtracting(full.keys) { found.insert("\(schema).\(k): 文書にだけある鍵") }
+        for k in docRequired.subtracting(codeRequired) { found.insert("\(schema).\(k): 文書は必須・コードは任意") }
+        for k in codeRequired.subtracting(docRequired) { found.insert("\(schema).\(k): コードは必須・文書は任意") }
+        return found
+    }
+
+    /// 食い違いが、既知の表のそのスキーマの行と完全に一致すること。
+    private func expectRequestBody<T: Codable>(_ value: T, in schema: String, spec: String) throws {
+        let found = try requestBodyMismatches(value, in: schema, spec: spec)
+        let known = Set(Self.knownRequestBodyMismatches.keys.filter { $0.hasPrefix("\(schema).") })
+        let new = found.subtracting(known)
+        #expect(new.isEmpty, "要求の本文の新しい食い違い（本体も文書も直さず、理由を付けて knownRequestBodyMismatches に載せて報告する）: \(new.sorted())")
+        let stale = known.subtracting(found)
+        #expect(stale.isEmpty, "knownRequestBodyMismatches にあるが、もう食い違っていない（表から外す）: \(stale.sorted())")
+    }
+
+    /// 要求の本文のスキーマ 17 個（PageLayoutRequestBody は除外表）。値は optional も全部埋める。
+    @Test func requestBodySchemasMatchTheDecodingTypes() throws {
+        let spec = try specText()
+        let conditions = SmartShelfConditions(version: 1, match: .all,
+                                              rules: [SmartShelfRule(id: UUID(), field: .title, op: .contains, value: .text("x"))])
+        try expectRequestBody(StampApplyRequest(field: "genre", value: "v", clear: true, bookIDs: [1]),
+                              in: "StampApplyRequest", spec: spec)
+        try expectRequestBody(CoverUpdateRequest(coverImageName: "c.jpg", setCoverImageName: true,
+                                                 coverCropRect: "{}", setCoverCropRect: true),
+                              in: "CoverUpdateRequest", spec: spec)
+        try expectRequestBody(AddBooksRequestDTO(paths: ["/a.zip"], presetID: "p"), in: "AddBooksRequestDTO", spec: spec)
+        try expectRequestBody(GrantCreateRequest(label: "l", tier: .edit, scope: .libraries(["u"])),
+                              in: "GrantCreateRequest", spec: spec)
+        try expectRequestBody(GrantUpdateRequest(label: "l", tier: .edit, scope: .libraries(["u"])),
+                              in: "GrantUpdateRequest", spec: spec)
+        try expectRequestBody(ShelfCreateRequest(title: "t", isSmart: true, conditions: conditions),
+                              in: "ShelfCreateRequest", spec: spec)
+        try expectRequestBody(ShelfUpdateRequest(title: "t", conditions: conditions), in: "ShelfUpdateRequest", spec: spec)
+        try expectRequestBody(ShelfBooksRequest(bookIDs: [1]), in: "ShelfBooksRequest", spec: spec)
+        try expectRequestBody(LockRequest(password: "p", currentPassword: "c"), in: "LockRequest", spec: spec)
+        try expectRequestBody(LockRemoveRequest(currentPassword: "c"), in: "LockRemoveRequest", spec: spec)
+        try expectRequestBody(FullScanStartRequest(mode: "all"), in: "FullScanStartRequest", spec: spec)
+        try expectRequestBody(ImportExistingRequest(folderID: "f"), in: "ImportExistingRequest", spec: spec)
+        try expectRequestBody(RelinkRequest(newPath: "/n.zip"), in: "RelinkRequest", spec: spec)
+        try expectRequestBody(OpenLibraryRequest(path: "/l"), in: "OpenLibraryRequest", spec: spec)
+        try expectRequestBody(CloseLibraryRequest(uuid: "u"), in: "CloseLibraryRequest", spec: spec)
+        try expectRequestBody(FinderTagSyncFieldRequest(field: "genre"), in: "FinderTagSyncFieldRequest", spec: spec)
+        try expectRequestBody(RenameFilesRequest(ids: [1], presetID: "p", format: "@title", apply: true),
+                              in: "RenameFilesRequest", spec: spec)
+    }
+
+    /// 既知の表の行が、この試験で確かめているスキーマのものだけで、理由が空でないこと（確かめていないスキーマの行は消えずに残る）。
+    @Test func knownRequestBodyMismatchesNameCheckedSchemas() throws {
+        let checked = try schemasCheckedHere()
+        for (row, reason) in Self.knownRequestBodyMismatches {
+            let schema = String(row.prefix(while: { $0 != "." }))
+            #expect(checked.contains(schema), "既知の表の行のスキーマを確かめていない: \(row)")
+            #expect(!reason.isEmpty, "既知の表の行に理由が無い: \(row)")
+        }
+    }
+
     // MARK: - G65: 文書のスキーマが、どれもこの試験で確かめているか、理由付きで除いてあること
 
-    /// 応答に出ない（要求の本文だけに使う）スキーマ。この試験は DTO が応答に出すキーを見るので対象外。
-    /// そのため、要求のスキーマの property の誤字（文書の鍵の名前と `Codable` の鍵の食い違い）はこの試験では見つからない（Backlog）。
-    static let requestBodyOnly = "要求の本文だけに使う（応答には出ない）"
-
-    /// 確かめないスキーマ → 理由。新しい応答のスキーマを文書に足して試験を書かなければ、下の試験が落ちる。
+    /// 確かめないスキーマ → 理由。新しいスキーマを文書に足して試験を書かなければ、下の試験が落ちる。
+    /// G71 ④ で要求の本文の 17 個は上の `requestBodySchemasMatchTheDecodingTypes` で確かめるようになり、残りは 1 つ。
     static let excludedSchemas: [String: String] = [
-        "StampApplyRequest": requestBodyOnly,
-        "CoverUpdateRequest": requestBodyOnly,
-        "AddBooksRequestDTO": requestBodyOnly,
-        "GrantCreateRequest": requestBodyOnly,
-        "GrantUpdateRequest": requestBodyOnly,
-        "ShelfCreateRequest": requestBodyOnly,
-        "ShelfUpdateRequest": requestBodyOnly,
-        "ShelfBooksRequest": requestBodyOnly,
-        "LockRequest": requestBodyOnly,
-        "LockRemoveRequest": requestBodyOnly,
-        "FullScanStartRequest": requestBodyOnly,
-        "ImportExistingRequest": requestBodyOnly,
-        "RelinkRequest": requestBodyOnly,
-        "OpenLibraryRequest": requestBodyOnly,
-        "CloseLibraryRequest": requestBodyOnly,
-        "FinderTagSyncFieldRequest": requestBodyOnly,
-        "RenameFilesRequest": requestBodyOnly,
-        "PageLayoutRequestBody": requestBodyOnly
-            + "。Swift の型は LibraryServerCore.swift のファイルスコープの Decodable で、LibraryServerAPI に無く符号化もできない",
+        "PageLayoutRequestBody": "要求の本文だけに使う（応答には出ない）。Swift の型は LibraryServerCore.swift のファイルスコープの "
+            + "Decodable で、LibraryServerAPI に無く符号化もできない（全項目を埋めた値を符号化する ④ の確かめに乗らない。"
+            + "型の置き場を動かすのは G72）",
     ]
 
     /// `components.schemas` の直下（字下げ 4）の名前。
@@ -469,5 +590,27 @@ struct OpenAPIDTOParityTests {
         #expect(Self.propertyNames(of: "B", in: yaml) == ["z"])
         #expect(Self.propertyNames(of: "C", in: yaml).isEmpty)
         #expect(Self.schemaNames(in: yaml) == ["A", "B"])
+        // G71: required は字下げ 6 の行だけ（入れ子の properties の中の required は拾わない）。
+        #expect(Self.requiredNames(of: "A", in: yaml) == ["x"])
+        #expect(Self.requiredNames(of: "B", in: yaml).isEmpty)
+        let nested = """
+        components:
+          schemas:
+            C:
+              properties:
+                s:
+                  type: object
+                  required: [inner]
+                  properties:
+                    inner: { type: string }
+                t: { type: string }
+              required:
+                - s
+                - 't'
+            D:
+              required: [ "u", v ]
+        """
+        #expect(Self.requiredNames(of: "C", in: nested) == ["s", "t"])
+        #expect(Self.requiredNames(of: "D", in: nested) == ["u", "v"])
     }
 }

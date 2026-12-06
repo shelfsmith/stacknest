@@ -11,6 +11,9 @@ import AppCore
 /// G65（spec §6.3 後半）: 文書の x-stacknest-tier がコードの tier と一致すること。
 /// - 下向き（edit・admin）: 一段低い鍵で 403（施錠の 403 ではない）、ちょうどの鍵で 403 でない。
 /// - 上向き（read）: read の鍵で 403 でない（文書は read・コードは edit 以上、の食い違いを落とす）。
+/// - 中継（relay・G71）: read・edit・admin のどの鍵でも 403（中継の鍵だけが通る道。中継の鍵で通ることは
+///   `ViewerRelayTests.forwardsTheFourRequestsWithTheRemoteToken` が 4 つの道とも 200 で見ている）。
+/// - 鍵なし（none・G71）: 鍵を付けずに呼んで 401・403 でない。捕捉（`{…}`）の無い道は 2xx まで求める。
 /// 書庫は配っていない UUID（resolve が tier より先にある handler なら 404 になり、順番の誤りも見える）・本文は空なので、何も書かれない。
 @Suite("G65: 文書の tier とコードの tier")
 struct OpenAPITierProbeTests {
@@ -22,6 +25,10 @@ struct OpenAPITierProbeTests {
         case downward
         /// read: read の鍵で呼ぶ。
         case upward
+        /// relay: read・edit・admin の鍵で呼ぶ（どれも 403）。
+        case relay
+        /// none: 鍵を付けずに呼ぶ。
+        case unauthenticated
         /// 呼ばない（理由付き）。
         case skipped(String)
     }
@@ -37,8 +44,8 @@ struct OpenAPITierProbeTests {
         switch op.fields["x-stacknest-tier"] ?? "" {
         case "edit", "admin": return .downward
         case "read": return .upward
-        case "none": return .skipped("鍵が要らない（tier の段が無い）")
-        case "relay": return .skipped("中継の鍵だけが通る道（read・edit・admin の段の外）")
+        case "none": return .unauthenticated
+        case "relay": return .relay
         default: return nil
         }
     }
@@ -50,7 +57,12 @@ struct OpenAPITierProbeTests {
         }
     }
 
-    /// どの操作も、下向き・上向きのどちらかで確かめるか、理由を付けて呼ばないかのどれかに入ること。
+    /// 鍵を付けずに呼ぶ。
+    private func callWithoutKey(_ client: some TestClientProtocol, _ method: String, _ uri: String) async throws -> HTTPResponse.Status {
+        try await client.execute(uri: uri, method: HTTPRequest.Method(rawValue: method)!) { $0.status }
+    }
+
+    /// どの操作も、下向き・上向き・中継・鍵なしのどれかで確かめるか、理由を付けて呼ばないかのどれかに入ること。
     /// 操作の数は数えない（道を足しても、文書を書けばこの試験は直さなくてよい）。
     @Test func everyOperationIsProbedOrSkippedWithAReason() throws {
         let ops = try OpenAPISpecReader.operations(in: OpenAPISpecReader.specText())
@@ -61,6 +73,8 @@ struct OpenAPITierProbeTests {
         // 読み方が壊れて全部が「呼ばない」に落ちれば、下の 2 つの試験は何も呼ばずに通ってしまう。
         #expect(ops.contains { Self.probe(for: $0) == .downward }, "下向きに確かめる操作が 1 つも無い")
         #expect(ops.contains { Self.probe(for: $0) == .upward }, "上向きに確かめる操作が 1 つも無い")
+        #expect(ops.contains { Self.probe(for: $0) == .relay }, "中継として確かめる操作が 1 つも無い")
+        #expect(ops.contains { Self.probe(for: $0) == .unauthenticated }, "鍵なしで確かめる操作が 1 つも無い")
     }
 
     @Test func documentedTierMatchesTheCode() async throws {
@@ -125,5 +139,45 @@ struct OpenAPITierProbeTests {
             }
         }
         #expect(repo.all().map(\.id).sorted() == ["g65-a", "g65-e", "g65-r"], "read の確かめがグラントを書き換えた")
+    }
+
+    /// G71 ①: 文書が relay の操作を、グラントの鍵（read・edit・admin）で呼んで 403 になること
+    /// （文書は「中継の鍵だけ」・コードはグラントの鍵も通す、の食い違いを落とす）。
+    /// 中継の記録（registry）は空なので、鍵の確かめを抜ければ 401 になり、リモートへは何も送らない。
+    @Test func relayOperationsRefuseGrantKeys() async throws {
+        let ops = try OpenAPISpecReader.operations(in: OpenAPISpecReader.specText())
+        let probed = ops.filter { Self.probe(for: $0) == .relay }
+        let repo = G65ServerFixture.makeRepo()
+        try await G65ServerFixture.core(repo: repo).buildApplication().test(.router) { client in
+            for op in probed {
+                let uri = G65ServerFixture.uri(for: op.path)
+                for (name, token) in [("read", G65ServerFixture.readToken), ("edit", G65ServerFixture.editToken),
+                                      ("admin", G65ServerFixture.adminToken)] {
+                    let (status, locked) = try await call(client, op.method, uri, token: token)
+                    #expect(status == .forbidden, "\(op.key): 文書は relay だが、\(name) の鍵で \(status.code)")
+                    #expect(!locked, "\(op.key): \(name) の鍵で施錠の 403 が出た（中継の鍵の確かめではない）")
+                }
+            }
+        }
+        #expect(repo.all().map(\.id).sorted() == ["g65-a", "g65-e", "g65-r"], "中継の確かめがグラントを書き換えた")
+    }
+
+    /// G71 ②: 文書が none の操作を、鍵を付けずに呼んで 401・403 にならないこと（文書は鍵なし・コードは鍵を求める、を落とす）。
+    /// 捕捉の無い道は呼べば答えが返るはずなので 2xx まで求める（404・501 で止まって確かめにならないのを落とす）。
+    @Test func noneOperationsAcceptNoKey() async throws {
+        let ops = try OpenAPISpecReader.operations(in: OpenAPISpecReader.specText())
+        let probed = ops.filter { Self.probe(for: $0) == .unauthenticated }
+        let repo = G65ServerFixture.makeRepo()
+        try await G65ServerFixture.core(repo: repo).buildApplication().test(.router) { client in
+            for op in probed {
+                let status = try await callWithoutKey(client, op.method, G65ServerFixture.uri(for: op.path))
+                #expect(status != .unauthorized, "\(op.key): 文書は none だが、鍵なしで 401")
+                #expect(status != .forbidden, "\(op.key): 文書は none だが、鍵なしで 403")
+                if !op.path.contains("{") {
+                    #expect((200..<300).contains(status.code), "\(op.key): 鍵なしの呼び出しが \(status.code)（2xx を期待）")
+                }
+            }
+        }
+        #expect(repo.all().map(\.id).sorted() == ["g65-a", "g65-e", "g65-r"], "鍵なしの確かめがグラントを書き換えた")
     }
 }
