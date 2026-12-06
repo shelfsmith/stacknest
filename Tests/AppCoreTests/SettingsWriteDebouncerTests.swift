@@ -172,8 +172,12 @@ struct SettingsWriteDebouncerTests {
         }
         flushThread.start()
 
-        // 両方の write が完了するのを待つ（記録は増える一方なので、2 件そろうまでポーリングする）。
-        try await waitUntil("write1 と write2 の両方が記録される") { recorder.all.count == 2 }
+        // 両方の write が完了するのを待つ（記録は増える一方なので、2 件以上になるまでポーリングする）。
+        try await waitUntil("write1 と write2 の両方が記録される") { recorder.all.count >= 2 }
+        #expect(d.pendingKeys.isEmpty)
+        // 柵: 実行中の write が残っていれば終わるまで待つ（保留は空なので flush 自身は書かない）。
+        // これで余分な 3 件目の記録も下のアサートで捕まえる。
+        d.flush()
 
         #expect(
             recorder.all == [1, 2],
@@ -211,9 +215,12 @@ struct SettingsWriteDebouncerTests {
         #expect(counter.count == 1)
 
         d.schedule(key: "k") { counter.bump() }
-        try await waitUntil("再武装したタイマで 2 回目の書き込みが起きる") { counter.count == 2 }
+        try await waitUntil("再武装したタイマで 2 回目の書き込みが起きる") { counter.count >= 2 }
+        // 保留が空であることを柵の前に確かめる（タイマが発火していなければここで落ちる。
+        // 柵の flush が代わりに書いてしまうのを防ぐ）。
+        #expect(d.pendingKeys.isEmpty)
+        // 柵: 実行中の write が終わるまで待つ（保留は空なので flush 自身は書かない）。
+        d.flush()
         #expect(counter.count == 2, "flush 後の schedule でもタイマが再武装され、書き込みが実行される")
-        // 待ちの間に `d` が解放されると deinit の flush が書いてしまい、タイマの再武装を確かめられない。
-        withExtendedLifetime(d) {}
     }
 }
