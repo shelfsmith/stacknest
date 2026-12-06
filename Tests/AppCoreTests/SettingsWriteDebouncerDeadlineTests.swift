@@ -88,7 +88,12 @@ struct SettingsWriteDebouncerDeadlineTests {
         for _ in 0..<20 { d.schedule(key: "k") { c.bump() } }
         #expect(c.count == 0, "まだ書かれていない")
         #expect(c.waitForWrite(timeout: 10))
-        try? await Task.sleep(for: .milliseconds(300))
+        #expect(d.pendingKeys.isEmpty, "保留が残っていない（タイマで drain された）")
+        // 否定の部分の合図: 保留が空なら新しい drain は起きない。ただし drain は write の実行より先に
+        // 保留を空にする（`SettingsWriteDebouncer.swift` の `drainAndExecute`）ので、実行中の write が
+        // 残りうる。`flush()` は直列キューを通るので、実行中の分が終わるまで戻らない（保留が空なので
+        // 自身は何も書かない）。これで「もう書き込みは起きない」と言える。
+        d.flush()
         #expect(c.count == 1, "20 回の更新が 1 回に畳まれる")
     }
 

@@ -6,6 +6,7 @@ import HummingbirdTesting
 import LibraryServerAPI
 import LibraryStore
 import AppCore
+import StackNestTestSupport
 @testable import LibraryServer
 
 /// MaintenanceJobRegistry.status(library:) と GET .../maintenance/status のテスト（G27b）。
@@ -174,11 +175,11 @@ struct MaintenanceJobStatusTests {
     /// progress/finished コールバックも status 追跡の追加後に変わらず発火する
     /// （complete-metadata / compress-covers が依存している契約）。
     @Test func secondStartWhileRunningStaysRejectedAndCallbacksStillFire() async throws {
-        nonisolated(unsafe) var progressCalls: [(String, String, Int, Int)] = []
-        nonisolated(unsafe) var finishedOutcome = ""
+        let progressCalls = LockedValue<[ProgressCall]>([])
+        let finishedOutcome = LockedValue("")
         let reg = MaintenanceJobRegistry(
-            onProgress: { l, j, d, t in progressCalls.append((l, j, d, t)) },
-            onFinished: { _, _, outcome, _ in finishedOutcome = outcome }
+            onProgress: { l, j, d, t in progressCalls.mutate { $0.append(ProgressCall(library: l, job: j, done: d, total: t)) } },
+            onFinished: { _, _, outcome, _ in finishedOutcome.set(outcome) }
         )
         let gate = AsyncGate()
         let first = await reg.start(library: "L", job: "a") { progress, _ in
@@ -190,12 +191,13 @@ struct MaintenanceJobStatusTests {
         let second = await reg.start(library: "L", job: "a") { _, _ in 0 }
         #expect(second == false) // busy（既存挙動の回帰）
 
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(progressCalls.contains { $0.0 == "L" && $0.1 == "a" && $0.2 == 1 && $0.3 == 2 })
+        let expectedCall = ProgressCall(library: "L", job: "a", done: 1, total: 2)
+        try await waitUntil("progress(1, 2) が onProgress に届く") { progressCalls.value.contains(expectedCall) }
+        #expect(progressCalls.value.contains(expectedCall))
 
         await gate.open()
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(finishedOutcome == "done")
+        try await waitUntil("onFinished が呼ばれる") { !finishedOutcome.value.isEmpty }
+        #expect(finishedOutcome.value == "done")
     }
 
     /// startedAt はコンストラクタに注入した clock から取られる（wall time 非依存でテストできる）。

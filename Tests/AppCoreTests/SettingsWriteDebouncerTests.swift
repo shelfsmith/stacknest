@@ -2,6 +2,7 @@
 import Testing
 import Foundation
 @testable import AppCore
+import StackNestTestSupport
 
 /// G36 ③: 連続発火する設定書き込みをまとめる。
 ///
@@ -32,7 +33,13 @@ struct SettingsWriteDebouncerTests {
         }
 
         #expect(counter.count == 0, "まだ書かれていない")
-        try? await Task.sleep(for: .milliseconds(400))
+        try await waitUntil("最初の書き込みが起きる") { counter.count >= 1 }
+        #expect(d.pendingKeys.isEmpty, "保留が残っていない（タイマで drain された）")
+        // 否定の部分の合図: 保留が空なら新しい drain は起きない。ただし drain は write の実行より先に
+        // 保留を空にする（`SettingsWriteDebouncer.swift` の `drainAndExecute`）ので、実行中の write が
+        // 残りうる。`flush()` は直列キューを通るので、実行中の分が終わるまで戻らない（保留が空なので
+        // 自身は何も書かない）。これで「もう書き込みは起きない」と言える。
+        d.flush()
         #expect(counter.count == 1, "20 回の更新が 1 回の書き込みに畳まれる")
     }
 
@@ -44,7 +51,13 @@ struct SettingsWriteDebouncerTests {
         d.schedule(key: "columnWidths") { counter.bump() }
         d.schedule(key: "windowFrame") { counter.bump() }
 
-        try? await Task.sleep(for: .milliseconds(400))
+        try await waitUntil("2 つのキーの書き込みが起きる") { counter.count >= 2 }
+        #expect(d.pendingKeys.isEmpty)
+        // 否定の部分の合図: 保留が空なら新しい drain は起きない。ただし drain は write の実行より先に
+        // 保留を空にする（`SettingsWriteDebouncer.swift` の `drainAndExecute`）ので、実行中の write が
+        // 残りうる。`flush()` は直列キューを通るので、実行中の分が終わるまで戻らない（保留が空なので
+        // 自身は何も書かない）。これで「もう書き込みは起きない」と言える。
+        d.flush()
         #expect(counter.count == 2)
     }
 
@@ -99,7 +112,13 @@ struct SettingsWriteDebouncerTests {
         for i in 1...5 {
             d.schedule(key: "k") { recorder.record(i) }
         }
-        try? await Task.sleep(for: .milliseconds(400))
+        try await waitUntil("書き込みが起きる") { !recorder.all.isEmpty }
+        #expect(d.pendingKeys.isEmpty)
+        // 否定の部分の合図: 保留が空なら新しい drain は起きない。ただし drain は write の実行より先に
+        // 保留を空にする（`SettingsWriteDebouncer.swift` の `drainAndExecute`）ので、実行中の write が
+        // 残りうる。`flush()` は直列キューを通るので、実行中の分が終わるまで戻らない（保留が空なので
+        // 自身は何も書かない）。これで「もう書き込みは起きない」と言える。
+        d.flush()
 
         #expect(recorder.all == [5], "最後に積んだものだけが実行される")
     }
@@ -125,7 +144,7 @@ struct SettingsWriteDebouncerTests {
     /// ことが実測で 25% 発生した。固定時間の代わりに `DispatchSemaphore` で
     /// 「write1 が実際に drain されて実行を開始したこと」を確定させてから write2 を積む。
     @Test("同一キーへの並行 flush は完了順序が入れ替わらない（C1 回帰）")
-    func concurrentFlushesPreserveCompletionOrder() throws {
+    func concurrentFlushesPreserveCompletionOrder() async throws {
         let recorder = Recorder()
         let d = SettingsWriteDebouncer(interval: .milliseconds(30))
         let write1Started = DispatchSemaphore(value: 0)
@@ -139,9 +158,9 @@ struct SettingsWriteDebouncerTests {
 
         // write1 が「実際に drain されて実行中」になったことを確定させてから進む
         // （固定 sleep ではなくイベント同期。踏み外しても無限に固まらないよう 3 秒でタイムアウト。
-        // `DispatchSemaphore.wait` は async コンテキストから直接呼べないため、このテストは
-        // 意図的に非 async にしている）。
-        let write1ActuallyStarted = write1Started.wait(timeout: .now() + 3.0) == .success
+        // `DispatchSemaphore.wait` は async コンテキストから直接呼べないため、同期の補助
+        // `waitForSignal` を通す。G71: 完了の待ちを `waitUntil` にするため試験を async にした）。
+        let write1ActuallyStarted = Self.waitForSignal(write1Started, timeout: 3.0)
         #expect(write1ActuallyStarted, "write1 が 3 秒以内に実行開始しなかった（タイマ遅延が異常）")
 
         // 新しい値: 古い write が実行中であることが確定した状態で積む。
@@ -153,13 +172,18 @@ struct SettingsWriteDebouncerTests {
         }
         flushThread.start()
 
-        // 両方の write が完了するのを待つ。
-        Thread.sleep(forTimeInterval: 0.5)
+        // 両方の write が完了するのを待つ（記録は増える一方なので、2 件そろうまでポーリングする）。
+        try await waitUntil("write1 と write2 の両方が記録される") { recorder.all.count == 2 }
 
         #expect(
             recorder.all == [1, 2],
             "古い write (1) が完了してから新しい write (2) が実行される必要がある。実際の記録順序: \(recorder.all)"
         )
+    }
+
+    /// `DispatchSemaphore` を時間切れ付きで待つ同期の補助（async の試験から呼ぶため）。
+    private static func waitForSignal(_ semaphore: DispatchSemaphore, timeout: TimeInterval) -> Bool {
+        semaphore.wait(timeout: .now() + timeout) == .success
     }
 
     /// `deinit` は公開挙動（ドキュメントコメントで「アプリ終了時・ライブラリを閉じるときに
@@ -187,7 +211,9 @@ struct SettingsWriteDebouncerTests {
         #expect(counter.count == 1)
 
         d.schedule(key: "k") { counter.bump() }
-        try? await Task.sleep(for: .milliseconds(400))
+        try await waitUntil("再武装したタイマで 2 回目の書き込みが起きる") { counter.count == 2 }
         #expect(counter.count == 2, "flush 後の schedule でもタイマが再武装され、書き込みが実行される")
+        // 待ちの間に `d` が解放されると deinit の flush が書いてしまい、タイマの再武装を確かめられない。
+        withExtendedLifetime(d) {}
     }
 }

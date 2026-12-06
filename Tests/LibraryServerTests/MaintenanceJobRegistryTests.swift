@@ -2,6 +2,7 @@
 import Testing
 import Foundation
 @testable import LibraryServer
+import StackNestTestSupport
 
 /// per-library で同時 1 本のメンテナンスジョブを管理する actor のテスト（G12b-3b）。
 @Suite("MaintenanceJobRegistry", .serialized)
@@ -21,18 +22,18 @@ struct MaintenanceJobRegistryTests {
     /// cancel(library:) を呼ぶと isCancelled() が true を返すようになり、
     /// 完了時の onFinished outcome が "cancelled" になる。
     @Test func cancelStopsAndReportsCancelled() async throws {
-        nonisolated(unsafe) var finishedOutcome = ""
+        let finishedOutcome = LockedValue("")
         let reg = MaintenanceJobRegistry(
             onProgress: { _, _, _, _ in },
-            onFinished: { _, _, outcome, _ in finishedOutcome = outcome }
+            onFinished: { _, _, outcome, _ in finishedOutcome.set(outcome) }
         )
         _ = await reg.start(library: "L", job: "a") { _, isCancelled in
             while !(await isCancelled()) { try? await Task.sleep(for: .milliseconds(5)) }
             return 7
         }
         await reg.cancel(library: "L")
-        try await Task.sleep(for: .milliseconds(80))
-        #expect(finishedOutcome == "cancelled")
+        try await waitUntil("onFinished が呼ばれる") { !finishedOutcome.value.isEmpty }
+        #expect(finishedOutcome.value == "cancelled")
     }
 
     /// G27b Codex 2nd review Fix4: superseded run（既に終わった/取り消された古い実行）が
@@ -95,14 +96,14 @@ struct MaintenanceJobRegistryTests {
     /// (try? …) ?? 0 で握りつぶすと常に "done" になっていた不具合の回帰テスト。
     @Test func throwingRunReportsFailed() async throws {
         struct Boom: Error {}
-        nonisolated(unsafe) var finishedOutcome = ""
+        let finishedOutcome = LockedValue("")
         let reg = MaintenanceJobRegistry(
             onProgress: { _, _, _, _ in },
-            onFinished: { _, _, outcome, _ in finishedOutcome = outcome }
+            onFinished: { _, _, outcome, _ in finishedOutcome.set(outcome) }
         )
         _ = await reg.start(library: "L", job: "a") { _, _ in throw Boom() }
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(finishedOutcome == "failed")
+        try await waitUntil("onFinished が呼ばれる") { !finishedOutcome.value.isEmpty }
+        #expect(finishedOutcome.value == "failed")
     }
 }
 
@@ -112,4 +113,23 @@ actor AsyncGate {
     private var waiters: [CheckedContinuation<Void, Never>] = []
     func wait() async { if opened { return }; await withCheckedContinuation { waiters.append($0) } }
     func open() { opened = true; waiters.forEach { $0.resume() }; waiters.removeAll() }
+}
+
+/// テスト補助: コールバック（別の実行文脈）が書き、試験が `waitUntil` で読む値の箱。
+/// `nonisolated(unsafe) var` のままポーリングすると読み書きが競合するので、ロックで守る。
+final class LockedValue<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: T
+    init(_ initial: T) { stored = initial }
+    var value: T { lock.withLock { stored } }
+    func set(_ v: T) { lock.withLock { stored = v } }
+    func mutate(_ body: (inout T) -> Void) { lock.withLock { body(&stored) } }
+}
+
+/// テスト補助: `onProgress` に届いた 1 回分の呼び出し。
+struct ProgressCall: Equatable, Sendable {
+    let library: String
+    let job: String
+    let done: Int
+    let total: Int
 }
