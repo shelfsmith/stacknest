@@ -3,6 +3,7 @@ import Testing
 import Foundation
 import AppKit
 import PDFKit
+import StackNestTestSupport
 @testable import AppCore
 
 /// G54-S4 修正ラウンド2: `CoverRefresher.extractCoverData` の PDF 分岐が `preferredName` を
@@ -17,16 +18,15 @@ import PDFKit
 /// 出力同士を比べれば、この問題を避けつつ「選んだページの中身が本当に返っているか」を確かめられる。
 @Suite("G54-S4: PDF の preferredName が表紙に反映される")
 struct PDFCoverRefresherTests {
+    /// 1〜3 ページ目の塗りつぶし色（赤・緑・青。旧 `NSColor.red`・`.green`・`.blue` に当たる sRGB の値）。
+    private static let redGreenBlue: [(red: UInt8, green: UInt8, blue: UInt8)] = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
+
     /// ページごとに塗りつぶし色を変えた PDF をその場で作る（`Tests/ArchiveAdapterTests/PDFCoverExtractorTests.swift`
     /// の `makePDF(pages:colors:)` に倣う。テストターゲットが異なるため直接の共有はできない）。
-    private func makePDF(colors: [NSColor]) throws -> URL {
+    private func makePDF(colors: [(red: UInt8, green: UInt8, blue: UInt8)]) throws -> URL {
         let doc = PDFDocument()
         for (i, color) in colors.enumerated() {
-            let img = NSImage(size: NSSize(width: 32, height: 32))
-            img.lockFocus()
-            color.setFill()
-            NSBezierPath(rect: NSRect(x: 0, y: 0, width: 32, height: 32)).fill()
-            img.unlockFocus()
+            let img = solidColorImage(width: 32, height: 32, red: color.red, green: color.green, blue: color.blue)
             guard let page = PDFPage(image: img) else {
                 Issue.record("PDFPage(image:) failed to build test fixture page")
                 continue
@@ -48,7 +48,7 @@ struct PDFCoverRefresherTests {
 
     @Test("preferredName で選んだページの画像が返る（1 ページ目固定に落ちない）")
     func preferredEntryIsRespected() async throws {
-        let url = try makePDF(colors: [.red, .green, .blue])
+        let url = try makePDF(colors: Self.redGreenBlue)
         defer { try? FileManager.default.removeItem(at: url) }
 
         // PDFCoverExtractor は 1 始まりのページ番号を候補名にするので "2" = 2 ページ目（緑、0-based index 1）。
@@ -61,7 +61,7 @@ struct PDFCoverRefresherTests {
 
     @Test("preferredName が無い・範囲外・数でないときは 1 ページ目に落ちる", arguments: [nil, "0", "99", "abc", ""])
     func fallsBackToFirstPage(name: String?) async throws {
-        let url = try makePDF(colors: [.red, .green, .blue])
+        let url = try makePDF(colors: Self.redGreenBlue)
         defer { try? FileManager.default.removeItem(at: url) }
 
         let data = try await CoverRefresher.extractCoverData(sourceURL: url, preferredName: name)
@@ -71,7 +71,7 @@ struct PDFCoverRefresherTests {
 
     @Test("@ 始まりの preferredName（動画の場面指定の印）はページ番号として扱わず 1 ページ目に落ちる")
     func atPrefixedNameIsIgnored() async throws {
-        let url = try makePDF(colors: [.red, .green, .blue])
+        let url = try makePDF(colors: Self.redGreenBlue)
         defer { try? FileManager.default.removeItem(at: url) }
 
         let data = try await CoverRefresher.extractCoverData(sourceURL: url, preferredName: "@t=1.0")

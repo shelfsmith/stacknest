@@ -4,9 +4,13 @@ import AppKit
 import PDFKit
 import Testing
 @testable import ArchiveAdapter
+import StackNestTestSupport
 
 @Suite("G54-S4: PDF の表紙候補")
 struct PDFCoverExtractorTests {
+    /// 1〜3 ページ目の塗りつぶし色（赤・緑・青。旧 `NSColor.red`・`.green`・`.blue` に当たる sRGB の値）。
+    private static let redGreenBlue: [(red: UInt8, green: UInt8, blue: UInt8)] = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
+
     /// ページ数を指定して、その場で PDF を 1 つ作る。既定は全ページ 32x32 の白紙画像
     /// （ページを区別する必要のないテスト向け）。`colors` を渡すとページごとに塗りつぶし色を変え、
     /// 「指定したページが本当に返っているか」を後段で画素から確かめられるようにする
@@ -15,24 +19,22 @@ struct PDFCoverExtractorTests {
     /// `colors.count < pages` の場合は末尾を白で埋める。
     ///
     /// **返り値には各ページの「実際に描かれた」中央画素の RGB も含める**（`pixelColors`）。
-    /// `NSColor.red` 等の理論値（255,0,0）を期待値にすると、`lockFocus()` によるビットマップ描画と
-    /// 色空間変換（実機確認では sRGB/広色域 → デバイス RGB の変換で `.red` が (239,78,47) 相当まで
-    /// 動く）だけで大きくずれてしまい、閾値を緩めるとページ同士の区別ができなくなる。
+    /// 理論値（赤なら 255,0,0）を期待値にすると、色空間変換（実機確認では AppKit で描いた `NSColor.red`
+    /// が sRGB/広色域 → デバイス RGB の変換で (239,78,47) 相当まで動いた）だけで大きくずれてしまい、
+    /// 閾値を緩めるとページ同士の区別ができなくなる。
     /// フィクスチャ作成時に**自前で描いた直後の画素**を ground truth にすれば、PDF 化・thumbnail
     /// 描画・PNG 再エンコードによるずれ（実機確認では概ね ±1〜2）だけを許容すればよくなる。
     ///
     /// `PDFPage()` の空ページは `write(to:)` が成立しなかったため、`BookImporterTests.swift`
     /// の `threePagePDF()`（G54-S4 Task 1 以前から存在）に倣い `PDFPage(image:)` で作る。
-    private func makePDF(pages: Int, colors: [NSColor] = []) throws -> (url: URL, pixelColors: [(r: Int, g: Int, b: Int)]) {
+    /// 素材は `StackNestTestSupport.solidColorImage`（CGContext で描く）で作る。AppKit の描画の文脈を
+    /// 並行に走る試験どうしで取り合わないようにするため（G71 §4.3）。
+    private func makePDF(pages: Int, colors: [(red: UInt8, green: UInt8, blue: UInt8)] = []) throws -> (url: URL, pixelColors: [(r: Int, g: Int, b: Int)]) {
         let doc = PDFDocument()
         var pixelColors: [(r: Int, g: Int, b: Int)] = []
         for i in 0..<pages {
-            let color = i < colors.count ? colors[i] : .white
-            let img = NSImage(size: NSSize(width: 32, height: 32))
-            img.lockFocus()
-            color.setFill()
-            NSBezierPath(rect: NSRect(x: 0, y: 0, width: 32, height: 32)).fill()
-            img.unlockFocus()
+            let color = i < colors.count ? colors[i] : (red: 255, green: 255, blue: 255)
+            let img = solidColorImage(width: 32, height: 32, red: color.red, green: color.green, blue: color.blue)
             pixelColors.append(try centerPixelColor(of: img.tiffRepresentation ?? Data()))
             guard let page = PDFPage(image: img) else {
                 Issue.record("PDFPage(image:) failed to build test fixture page")
@@ -46,16 +48,25 @@ struct PDFCoverExtractorTests {
         return (url, pixelColors)
     }
 
-    /// 画像データ（PNG/TIFF どちらも可）の中央画素の RGB（0...255）を読む。
+    /// 画像データ（PNG/TIFF どちらも可）の中央画素の RGB（0...255）を、sRGB の値として読む。
     /// 既存テストに画素読み出しのヘルパが無かったため新設（`NSBitmapImageRep.colorAt` を使う）。
+    ///
+    /// G71 Task 7: 先に rep ごと sRGB に変換してから読む。`colorAt` は rep に付いた色空間
+    /// （素材は sRGB、`page.thumbnail` の出力はメイン画面のプロファイル）によらず色を Generic RGB として
+    /// 返すので、そのまま変換すると画面のプロファイルに左右される。rep を変換すれば、両側が同じ sRGB の値になる。
     private func centerPixelColor(of data: Data) throws -> (r: Int, g: Int, b: Int) {
-        guard let rep = NSBitmapImageRep(data: data) else {
+        guard let decoded = NSBitmapImageRep(data: data) else {
             Issue.record("failed to decode image data into NSBitmapImageRep")
+            return (0, 0, 0)
+        }
+        guard let rep = decoded.converting(to: .sRGB, renderingIntent: .default) else {
+            Issue.record("failed to convert image data into sRGB")
             return (0, 0, 0)
         }
         let x = rep.pixelsWide / 2
         let y = rep.pixelsHigh / 2
-        guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else {
+        // The converted rep's raw components are sRGB values; read them without another conversion.
+        guard let color = rep.colorAt(x: x, y: y) else {
             Issue.record("failed to read center pixel color")
             return (0, 0, 0)
         }
@@ -93,7 +104,7 @@ struct PDFCoverExtractorTests {
         // ページごとに色を変え、「2 ページ目を指定したら本当に 2 ページ目（緑）が返る」ことを
         // 画素で確かめる。全ページ同色だと 1 ページ目固定で返す実装でも通ってしまうため
         // （レビュー指摘）、`fallsBackToFirstPage` と区別がつくようにした。
-        let (url, colors) = try makePDF(pages: 3, colors: [.red, .green, .blue])
+        let (url, colors) = try makePDF(pages: 3, colors: Self.redGreenBlue)
         defer { try? FileManager.default.removeItem(at: url) }
         let data = try await PDFCoverExtractor().extractCoverImage(from: url, preferredName: "2")
         #expect(!data.isEmpty)
@@ -106,7 +117,7 @@ struct PDFCoverExtractorTests {
     @Test("名前が無い・範囲外・数でないときは 1 ページ目に落ちる", arguments: [nil, "0", "99", "abc", ""])
     func fallsBackToFirstPage(name: String?) async throws {
         // 1 ページ目（赤）だけを期待色にして、フォールバック先が本当に 1 ページ目であることを見る。
-        let (url, colors) = try makePDF(pages: 3, colors: [.red, .green, .blue])
+        let (url, colors) = try makePDF(pages: 3, colors: Self.redGreenBlue)
         defer { try? FileManager.default.removeItem(at: url) }
         let data = try await PDFCoverExtractor().extractCoverImage(from: url, preferredName: name)
         #expect(!data.isEmpty)

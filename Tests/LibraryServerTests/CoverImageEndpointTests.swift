@@ -7,6 +7,7 @@ import HummingbirdTesting
 import LibraryServerAPI
 import AppCore
 import LibraryStore
+import StackNestTestSupport
 @testable import LibraryServer
 
 /// G4b: サーバ `PUT /libraries/:lib/books/:id/cover-image`。
@@ -23,10 +24,7 @@ struct CoverImageEndpointTests {
 
     /// 32x32 の赤 JPEG を生成する。
     private func redJPEG() -> Data {
-        let img = NSImage(size: NSSize(width: 32, height: 32))
-        img.lockFocus()
-        NSColor.red.drawSwatch(in: NSRect(x: 0, y: 0, width: 32, height: 32))
-        img.unlockFocus()
+        let img = solidColorImage(width: 32, height: 32, red: 255, green: 0, blue: 0)
         let rep = NSBitmapImageRep(data: img.tiffRepresentation!)!
         return rep.representation(using: .jpeg, properties: [:])!
     }

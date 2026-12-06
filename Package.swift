@@ -129,7 +129,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ArchiveAdapterTests",
-            dependencies: ["ArchiveAdapter", "Carchive"],
+            dependencies: ["ArchiveAdapter", "Carchive", "StackNestTestSupport"],
             path: "Tests/ArchiveAdapterTests",
             resources: [.copy("../Fixtures")]
         ),

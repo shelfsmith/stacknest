@@ -4,6 +4,7 @@ import Foundation
 import AppKit
 import PDFKit
 import LibraryStore
+import StackNestTestSupport
 @testable import AppCore
 
 @Suite("BookImporter")
@@ -73,14 +74,11 @@ struct BookImporterTests {
         #expect(book.pages == 3)
     }
 
-    /// 32x32 白ページを 3 枚持つ最小 PDF を作る（`CoverSourceTests.swift` の NSImage 起こし方に倣う）。
+    /// 32x32 白ページを 3 枚持つ最小 PDF を作る（素材は `StackNestTestSupport.solidColorImage` で描く）。
     private static func threePagePDF() -> Data {
         let doc = PDFDocument()
         for i in 0..<3 {
-            let img = NSImage(size: NSSize(width: 32, height: 32))
-            img.lockFocus()
-            NSColor.white.drawSwatch(in: NSRect(x: 0, y: 0, width: 32, height: 32))
-            img.unlockFocus()
+            let img = solidColorImage(width: 32, height: 32, red: 255, green: 255, blue: 255)
             guard let page = PDFPage(image: img) else {
                 fatalError("PDFPage(image:) failed to build test fixture page")
             }
