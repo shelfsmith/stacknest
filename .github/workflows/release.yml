@@ -97,10 +97,17 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate --spec App/project.yml --use-cache
 
+      # G70: 生成したプロジェクトの workspace に App/Package.resolved（Sparkle を含む全部の pin）を写す。
+      # 写さないと Xcode はルートの Package.resolved を読み書きする。下のビルドは
+      # -onlyUsePackageVersionsFromResolvedFile で、pin と違う版を解決するなら失敗する（黙って別の版を配らない）。
+      - name: Pin the App's package versions
+        run: Scripts/install-app-package-resolved.sh
+
       # xcodebuild 自体は ad-hoc/未署名でビルドする（キーチェーン経由の identity 指定は provisioning
       # まわりで失敗しやすく不安定なため）。実際の「StackNest Self-Signed」署名は、helper 埋め込み後に
       # Scripts/release/sign-app.sh でまとめて行う（下記）。
       # 自動のスキームが CLANG_COVERAGE_MAPPING=YES を合成するので明示で切る（G70）。
+      # 依存は上で写した Package.resolved の版だけを使う（G70）。
       - name: Build Release (Universal, unsigned intermediate)
         run: |
           xcodebuild \
@@ -108,6 +115,7 @@ jobs:
             -scheme StackNest \
             -configuration Release \
             -derivedDataPath build \
+            -onlyUsePackageVersionsFromResolvedFile \
             ARCHS="arm64 x86_64" \
             ONLY_ACTIVE_ARCH=NO \
             CLANG_COVERAGE_MAPPING=NO \
@@ -121,10 +129,11 @@ jobs:
 
       # xcodebuild は helper（stacknest-cli）を作らない/埋め込まないため、ここで Universal に
       # ビルドして Contents/Helpers/ へ同梱する。署名は次の 2 つのステップ（証明書の取り込み → sign-app.sh）。
+      # helper の依存はルートの Package.resolved の版だけを使う（G70）。
       - name: Build & embed universal helper
         run: |
           set -euo pipefail
-          swift build -c release --arch x86_64 --arch arm64 --product stacknest-cli
+          swift build -c release --arch x86_64 --arch arm64 --product stacknest-cli --only-use-versions-from-resolved-file
           APP="build/Build/Products/Release/StackNest.app"
           mkdir -p "$APP/Contents/Helpers"
           cp .build/apple/Products/Release/stacknest-cli "$APP/Contents/Helpers/stacknest-cli"

@@ -83,6 +83,16 @@ class ReleaseWorkflowTests(unittest.TestCase):
         # The auto-generated scheme synthesizes CLANG_COVERAGE_MAPPING=YES even for a Release build (G70).
         self.assertIn("CLANG_COVERAGE_MAPPING=NO", self.steps[self.run_index("-configuration Release")]["run"])
 
+    def test_release_build_uses_only_the_resolved_versions(self):
+        # G70: a dependency drift stops the release instead of shipping other versions.
+        self.assertIn("-onlyUsePackageVersionsFromResolvedFile",
+                      self.steps[self.run_index("-configuration Release")]["run"])
+        self.assertIn("--only-use-versions-from-resolved-file", self.steps[self.run_index("swift build")]["run"])
+        pin = self.run_index("Scripts/install-app-package-resolved.sh")
+        self.assertEqual(self.steps[pin].get("name"), "Pin the App's package versions")
+        self.assertLess(self.run_index("xcodegen generate"), pin)
+        self.assertLess(pin, self.run_index("-configuration Release"))
+
     def test_p12_import_immediately_precedes_signing(self):
         imp = self.run_index("security import")
         sign = self.run_index("Scripts/release/sign-app.sh")
@@ -274,6 +284,37 @@ class AllWorkflowsTests(unittest.TestCase):
         self.assertIn("python3 -m unittest Scripts/tests/test_third_party_notices.py", text)
         self.assertIn("python3 -m unittest Scripts/tests/test_update_smoke_builds.py", text)
         self.assertIn("python3 -m unittest Scripts/tests/test_publish_release.py", text)
+        self.assertIn("python3 -m unittest Scripts/tests/test_package_resolved.py", text)
+
+    def test_ci_uses_only_the_resolved_versions(self):
+        # G70: every SwiftPM resolve/build/test and every xcodebuild action uses only the pinned versions.
+        # `-showBuildSettings` (and `-version`) run no action, so they are left alone.
+        doc = load(CI)
+        xcodebuild_runs = swift_runs = 0
+        for name, job in doc["jobs"].items():
+            steps = job.get("steps", [])
+            for step in steps:
+                run = step.get("run", "")
+                # One command per logical line (backslash continuations joined).
+                for cmd in run.replace("\\\n", " ").splitlines():
+                    if re.search(r"\bxcodebuild\b", cmd) and "-scheme" in cmd and "-showBuildSettings" not in cmd:
+                        xcodebuild_runs += 1
+                        self.assertIn("-onlyUsePackageVersionsFromResolvedFile", cmd, f"{name}: {cmd.strip()}")
+                    if re.search(r"\bswift (build|test|package resolve)\b", cmd):
+                        swift_runs += 1
+                        self.assertIn("--only-use-versions-from-resolved-file", cmd, f"{name}: {cmd.strip()}")
+            gen = [i for i, s in enumerate(steps) if "xcodegen generate" in s.get("run", "")]
+            if gen:
+                pin = [i for i, s in enumerate(steps)
+                       if "Scripts/install-app-package-resolved.sh" in s.get("run", "")]
+                self.assertEqual(len(pin), 1, f"{name}: expected one step that pins the App's packages")
+                self.assertEqual(steps[pin[0]].get("name"), "Pin the App's package versions")
+                self.assertLess(gen[0], pin[0], name)
+                first_xcodebuild = min(i for i, s in enumerate(steps)
+                                       if re.search(r"\bxcodebuild\b", s.get("run", "")))
+                self.assertLess(pin[0], first_xcodebuild, name)
+        self.assertGreaterEqual(xcodebuild_runs, 2)
+        self.assertGreaterEqual(swift_runs, 3)
 
 
 if __name__ == "__main__":
