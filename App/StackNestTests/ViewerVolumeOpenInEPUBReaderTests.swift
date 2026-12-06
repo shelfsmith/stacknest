@@ -128,11 +128,17 @@ struct ViewerVolumeOpenInEPUBReaderTests {
         c.onClose = { box.closed = true }
         c.perform(.nextVolume)
         try await waitUntil { box.resolves == 1 }
-        // 結果の処理（MainActor の Task の続き）が終わるのを待つ。
-        try? await Task.sleep(for: .milliseconds(100))
+        // 1 回目の結果の処理（MainActor の Task の続き）が終わった合図: 処理の中で isSwapping が戻るまで
+        // 巻送りは無視される。受け付けられると loadVolume の冒頭で旧巻を同期で保存するので、
+        // persisted が増えたことで「1 回目の処理が終わり、2 回目の巻送りが受け付けられた」と分かる。
+        let persistedAfterFirst = box.persisted.count
+        try await waitUntil {
+            c.perform(.nextVolume)
+            return box.persisted.count > persistedAfterFirst
+        }
+        #expect(box.persisted.count - persistedAfterFirst == 1)
         #expect(c.lastHUDNote == nil)
         #expect(!box.closed)
-        c.perform(.nextVolume)
         try await waitUntil { box.resolves == 2 }
         #expect(box.resolves == 2)
         c.window?.close()

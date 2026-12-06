@@ -94,8 +94,10 @@ struct LocalControlControllerReloadTests {
         try await waitUntil { ports.bound == [50_001] }
 
         c.reload()
+        let restart = c.pendingRestartForTesting
         c.stop()
-        try await Task.sleep(for: .milliseconds(400))
+        // 取り消された再起動が走り終えるのを待つ（取り消しが効いていなければ、ここで起動まで進む）。
+        await restart?.value
 
         #expect(ports.bound.isEmpty, "stop() の後にサーバが起動していない")
         #expect(!c.isRunning)

@@ -243,6 +243,9 @@ final class LocalControlController {
     /// `reload()` の再起動の鎖の末尾。次の `reload()` はこれを待ってから動く。
     private var pendingRestart: Task<Void, Never>?
 
+    /// 試験用: 待ちの途中の再起動の Task（読み取りだけ）。`stop()` が取り消した後に走り終えるのを待つために使う。
+    var pendingRestartForTesting: Task<Void, Never>? { pendingRestart }
+
     /// 設定変更（有効/無効・トークン再生成・読書位置の同期）後の再構成。
     /// 旧 serverTask の graceful shutdown（runService の return = ポート解放）を待ってから
     /// 起動し直す。stop(); start() を即時に呼ぶと旧サーバがポート解放前に同ポートへ再 bind して

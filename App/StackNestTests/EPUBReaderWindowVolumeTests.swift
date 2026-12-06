@@ -30,7 +30,7 @@ struct EPUBReaderWindowVolumeTests {
         }
         c.openSibling = { opened.append($0.id) }
         c.perform(.nextVolume)
-        try await Task.sleep(for: .milliseconds(50))
+        try await waitUntil { opened == [2] }
         #expect(opened == [2])
     }
 
@@ -40,7 +40,7 @@ struct EPUBReaderWindowVolumeTests {
         c.resolveSibling = { _, _ in .noSibling }
         c.openSibling = { _ in Issue.record("開いてはいけない") }
         c.perform(.prevVolume)
-        try await Task.sleep(for: .milliseconds(50))
+        try await waitUntil { c.lastHUDNote == "前の巻なし" }
         #expect(c.lastHUDNote == "前の巻なし")
     }
 

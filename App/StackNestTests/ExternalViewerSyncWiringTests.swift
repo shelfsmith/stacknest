@@ -1922,8 +1922,8 @@ struct ExternalViewerSyncWiringTests {
         try await waitUntil(timeout: Self.waitTimeout) {
             checks.values.count == 3 && state.watchNotice.notice != nil
                 && state.watchNotice.notice?.action?.id != first.action?.id
+                && state.watchNotice.notice?.text == "FakeViewer が 2 冊の本を読み込んでいません"
         }
-        try await Task.sleep(for: .milliseconds(100))
         let second = try #require(state.watchNotice.notice)
         #expect(second.text == "FakeViewer が 2 冊の本を読み込んでいません", "片付けた本は載せ直さない")
         let afterSecond = launches.entries.count
