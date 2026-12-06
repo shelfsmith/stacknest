@@ -11,10 +11,11 @@ import EPUBAdapter
 @MainActor
 @Suite("G57: 内蔵ビューアの設定フォーム（3 節）")
 struct SettingsFormsTests {
+    /// 試験ごとの使い捨ての suite。スイートの実体が捨てられる（試験が終わる）と消える。
+    private let temps = TemporaryDefaultsBag()
+
     private func freshSettings() -> ViewerSettings {
-        let name = "g57-settings-forms-\(UUID().uuidString)"
-        let ud = UserDefaults(suiteName: name)!
-        ud.removePersistentDomain(forName: name)
+        let ud = temps.make("g57-settings-forms")
         return ViewerSettings(defaults: ud)
     }
 

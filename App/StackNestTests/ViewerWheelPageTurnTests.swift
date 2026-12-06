@@ -24,7 +24,7 @@ struct ViewerWheelPageTurnTests {
 
     private func make(direction: PageDirection = .rightToLeft,
                       wheel: Bool = true, horizontal: Bool = true, reversed: Bool = false)
-        async -> ViewerWindowController {
+        async throws -> ViewerWindowController {
         let c = ViewerWindowController(
             content: SolidPNGContent(count: 10), book: BookRow.g51Fixture(id: 1, title: "t"), pageCount: 10,
             options: ViewerOptions(pageDirection: direction, endOfBookBehavior: .stop),
@@ -34,15 +34,8 @@ struct ViewerWheelPageTurnTests {
             suppressResumeDialog: true)
         c.pageTurnStyleProvider = { .off }
         c.wheelSettingsProvider = { (wheel, horizontal, reversed) }
-        await waitUntil { !c.hasPendingDisplay }
+        try await waitUntil { !c.hasPendingDisplay }
         return c
-    }
-
-    private func waitUntil(_ condition: () -> Bool) async {
-        for _ in 0..<300 {
-            if condition() { return }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
     }
 
     /// 精密なイベントを 16ms 間隔で 10 個(1 ジェスチャ)
@@ -53,60 +46,60 @@ struct ViewerWheelPageTurnTests {
         }
     }
 
-    @Test func verticalWheelTurnsForwardAndBackward() async {
-        let c = await make()
+    @Test func verticalWheelTurnsForwardAndBackward() async throws {
+        let c = try await make()
         #expect(c.currentPageForTesting == 4)
         swipe(c, dy: -12, start: 100)
-        await waitUntil { !c.hasPendingDisplay }
+        try await waitUntil { !c.hasPendingDisplay }
         #expect(c.currentPageForTesting == 5)
         swipe(c, dy: 12, start: 101)
-        await waitUntil { !c.hasPendingDisplay }
+        try await waitUntil { !c.hasPendingDisplay }
         #expect(c.currentPageForTesting == 4)
         c.close()
     }
 
-    @Test func horizontalFollowsPageDirectionAndReverse() async {
-        let rtl = await make(direction: .rightToLeft)
+    @Test func horizontalFollowsPageDirectionAndReverse() async throws {
+        let rtl = try await make(direction: .rightToLeft)
         swipe(rtl, dx: 12, start: 100)          // 左へ = 右綴じでは次
-        await waitUntil { !rtl.hasPendingDisplay }
+        try await waitUntil { !rtl.hasPendingDisplay }
         #expect(rtl.currentPageForTesting == 5)
         rtl.close()
 
-        let ltr = await make(direction: .leftToRight)
+        let ltr = try await make(direction: .leftToRight)
         swipe(ltr, dx: 12, start: 100)          // 左へ = 左綴じでは前
-        await waitUntil { !ltr.hasPendingDisplay }
+        try await waitUntil { !ltr.hasPendingDisplay }
         #expect(ltr.currentPageForTesting == 3)
         ltr.close()
 
-        let reversed = await make(direction: .rightToLeft, reversed: true)
+        let reversed = try await make(direction: .rightToLeft, reversed: true)
         swipe(reversed, dx: 12, start: 100)     // 反転: 左へ → 右へ = 右綴じでは前
-        await waitUntil { !reversed.hasPendingDisplay }
+        try await waitUntil { !reversed.hasPendingDisplay }
         #expect(reversed.currentPageForTesting == 3)
         reversed.close()
     }
 
-    @Test func settingsTurnWheelPagingOff() async {
-        let off = await make(wheel: false)
+    @Test func settingsTurnWheelPagingOff() async throws {
+        let off = try await make(wheel: false)
         swipe(off, dy: -12, start: 100)
         swipe(off, dx: 12, start: 101)
         try? await Task.sleep(for: .milliseconds(100))
         #expect(off.currentPageForTesting == 4, "「スクロールでページを送る」OFF なら縦横とも送らない")
         off.close()
 
-        let noHorizontal = await make(horizontal: false)
+        let noHorizontal = try await make(horizontal: false)
         swipe(noHorizontal, dx: 12, start: 100)
         try? await Task.sleep(for: .milliseconds(100))
         #expect(noHorizontal.currentPageForTesting == 4, "横方向 OFF なら横では送らない")
         swipe(noHorizontal, dy: -12, start: 101)
-        await waitUntil { !noHorizontal.hasPendingDisplay }
+        try await waitUntil { !noHorizontal.hasPendingDisplay }
         #expect(noHorizontal.currentPageForTesting == 5, "縦では送る")
         noHorizontal.close()
     }
 
     /// 拡大中のパン・ルーペの倍率に使ったスクロールの慣性は、フィット表示に戻っても送りに化けない
     /// （拡大中にパン → 慣性の途中でキー送り → `fitToWindow` → 残りの慣性がフィット表示に届く）。
-    @Test func activityOutsideFitKeepsTheGestureLatched() async {
-        let c = await make()
+    @Test func activityOutsideFitKeepsTheGestureLatched() async throws {
+        let c = try await make()
         for i in 0..<10 {   // パン（または倍率）の 1 ジェスチャ
             c.noteWheelActivity(deltaX: 0, deltaY: -12, hasPreciseDeltas: true,
                                 timestamp: 100 + Double(i) * 0.016)
@@ -116,17 +109,17 @@ struct ViewerWheelPageTurnTests {
         #expect(c.currentPageForTesting == 4, "同じジェスチャの慣性では送らない")
 
         swipe(c, dy: -12, start: 101)     // 0.25 秒以上空いた新しいジェスチャは送る
-        await waitUntil { !c.hasPendingDisplay }
+        try await waitUntil { !c.hasPendingDisplay }
         #expect(c.currentPageForTesting == 5)
         c.close()
     }
 
-    @Test func activityIsIgnoredWhenWheelPagingIsOff() async {
-        let c = await make(wheel: false)
+    @Test func activityIsIgnoredWhenWheelPagingIsOff() async throws {
+        let c = try await make(wheel: false)
         c.noteWheelActivity(deltaX: 0, deltaY: -12, hasPreciseDeltas: true, timestamp: 100)
         c.wheelSettingsProvider = { (true, true, false) }
         swipe(c, dy: -12, start: 100.1)
-        await waitUntil { !c.hasPendingDisplay }
+        try await waitUntil { !c.hasPendingDisplay }
         #expect(c.currentPageForTesting == 5, "OFF の間の動きは記録しない")
         c.close()
     }

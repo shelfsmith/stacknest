@@ -9,10 +9,11 @@ import LibraryStore
 @MainActor
 @Suite("G54-S3b: EPUB の窓の再開シート")
 struct EPUBReaderWindowResumeTests {
+    /// 試験ごとの使い捨ての suite。スイートの実体が捨てられる（試験が終わる）と消える。
+    private let temps = TemporaryDefaultsBag()
+
     private func freshSettings() -> ViewerSettings {
-        let name = "g54s3b-epub-resume-\(UUID().uuidString)"
-        let ud = UserDefaults(suiteName: name)!
-        ud.removePersistentDomain(forName: name)
+        let ud = temps.make("g54s3b-epub-resume")
         return ViewerSettings(defaults: ud)
     }
 

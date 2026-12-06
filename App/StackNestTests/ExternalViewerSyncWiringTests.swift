@@ -84,8 +84,8 @@ struct ExternalViewerSyncWiringTests {
     final class Launches { var entries: [(file: URL, viewer: URL)] = [] }
 
     struct Env {
-        let suiteName: String
-        let suite: UserDefaults
+        let temp: TemporaryDefaults
+        var suite: UserDefaults { temp.defaults }
         let base: URL
         let viewerApp: URL
         let settings: ViewerSettings
@@ -93,7 +93,7 @@ struct ExternalViewerSyncWiringTests {
         let confirmed: ConfirmedViewerStore
         let relays: ViewerRelayRegistry
         func cleanup() {
-            suite.removePersistentDomain(forName: suiteName)
+            temp.remove()
             try? FileManager.default.removeItem(at: base)
         }
     }
@@ -127,18 +127,19 @@ struct ExternalViewerSyncWiringTests {
     }
 
     func makeEnv(sync: Bool) throws -> Env {
-        let name = "g60-wiring-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: name)!
         let base = FileManager.default.temporaryDirectory
             .appendingPathComponent("g60-wiring-\(UUID().uuidString)", isDirectory: true)
         let viewerApp = base.appendingPathComponent("FakeViewer.app", isDirectory: true)
         try FileManager.default.createDirectory(at: viewerApp, withIntermediateDirectories: true)
         try Self.declareReferenceSupport(viewerApp)
+        // Create the suite after the throwing setup so a throw cannot leak it.
+        let temp = TemporaryDefaults("g60-wiring")
+        let suite = temp.defaults
         let settings = ViewerSettings(defaults: suite)
         settings.useBuiltInImageViewer = false
         settings.externalViewerAppPath = viewerApp.path
         settings.syncsReadingPositionWithExternalViewer = sync
-        return Env(suiteName: name, suite: suite, base: base, viewerApp: viewerApp,
+        return Env(temp: temp, base: base, viewerApp: viewerApp,
                    settings: settings, tokens: ViewerTokenStore(defaults: suite),
                    confirmed: ConfirmedViewerStore(defaults: suite),
                    relays: ViewerRelayRegistry())
@@ -190,14 +191,9 @@ struct ExternalViewerSyncWiringTests {
         { file, viewer in launches.entries.append((file, viewer)) }
     }
 
-    func waitUntil(_ condition: () -> Bool) async throws {
-        // 全スイート並行のときは MainActor が混むので余裕を持たせる（成功時は即戻る）。
-        let deadline = ContinuousClock.now + .seconds(60)
-        while !condition() {
-            if ContinuousClock.now >= deadline { Issue.record("待ちきれなかった"); return }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-    }
+    /// 共通の `waitUntil`（`Support/TestSupport.swift`）に渡す上限。
+    /// 全スイート並行のときは MainActor が混むので余裕を持たせる（成功時は即戻る。共通の既定の 30 秒より長い元の 60 秒を保つ）。
+    static let waitTimeout: Duration = .seconds(60)
 
     /// 3 ページのフォルダ本 1 冊（読書位置 2）を持つローカルの書庫。
     private func makeLocalState(_ env: Env, handoff: ExternalViewerHandoff) throws -> (AppState, BookRow, URL) {
@@ -232,7 +228,7 @@ struct ExternalViewerSyncWiringTests {
         let (state, row, _) = try makeLocalState(env, handoff: handoff(env))
 
         state.openBooks([row])
-        try await waitUntil { !launches.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !launches.entries.isEmpty }
 
         let launched = try #require(launches.entries.first)
         #expect(launches.entries.count == 1, "参照ファイルで開いたら従来の開き方は走らない")
@@ -267,7 +263,7 @@ struct ExternalViewerSyncWiringTests {
         let (state, row, dir) = try makeLocalState(env, handoff: handoff(env))
 
         state.openBooks([row])
-        try await waitUntil { !launches.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !launches.entries.isEmpty }
 
         #expect(launches.entries.first?.file.path == dir.path)
         #expect(env.tokens.allRecords().isEmpty, "OFF ではトークンを出さない")
@@ -282,7 +278,7 @@ struct ExternalViewerSyncWiringTests {
         let (state, row, dir) = try makeLocalState(env, handoff: handoff(env, endpointRunning: false))
 
         state.openBooks([row])
-        try await waitUntil { !launches.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !launches.entries.isEmpty }
 
         #expect(launches.entries.count == 1)
         #expect(launches.entries.first?.file.path == dir.path)
@@ -697,7 +693,7 @@ struct ExternalViewerSyncWiringTests {
         state.markUnlocked(hash: "H1")
 
         state.openBooks([row])
-        try await waitUntil { !launches.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !launches.entries.isEmpty }
 
         #expect(launches.entries.count == 1)
         let launched = try #require(launches.entries.first)
@@ -764,7 +760,7 @@ struct ExternalViewerSyncWiringTests {
         let (state, row, dir) = try makeLocalState(env, handoff: handoff(env))
 
         state.openBooks([row])
-        try await waitUntil { !launches.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !launches.entries.isEmpty }
         try await Task.sleep(for: .milliseconds(50))   // 余計な起動があれば、ここで届く
 
         #expect(launches.entries.count == 1)
@@ -787,7 +783,7 @@ struct ExternalViewerSyncWiringTests {
         let (state, row, _) = try makeLocalState(env, handoff: handoff(env))
 
         state.openBooks([row])
-        try await waitUntil { !launches.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !launches.entries.isEmpty }
 
         let ref = try StackNestBookReference.load(contentsOf: try #require(launches.entries.first).file)
         #expect(ref.version == 1)
@@ -804,7 +800,7 @@ struct ExternalViewerSyncWiringTests {
         let (state, row, dir) = try makeLocalState(env, handoff: handoff(env))
 
         state.openBooks([row])
-        try await waitUntil { !launches.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !launches.entries.isEmpty }
         try await Task.sleep(for: .milliseconds(50))
 
         #expect(launches.entries.count == 1)
@@ -886,7 +882,7 @@ struct ExternalViewerSyncWiringTests {
         s.books = [book]
 
         s.openViewer(book: book)
-        try await waitUntil { !launches.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !launches.entries.isEmpty }
 
         let file = try #require(launches.entries.first).file
         let ref = try StackNestBookReference.load(contentsOf: file)
@@ -928,7 +924,7 @@ struct ExternalViewerSyncWiringTests {
             libraryName: "テスト", bookID: 42, title: "本の題名", locked: false)])
         // 開いた後の既読の書き込み（投げっぱなしの POST /progress）が届くまで待つ。
         // 待たずに抜けると、次のテストが記録を空にした後にこの要求が届いて記録を汚す。
-        try await waitUntil { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/42/progress") } }
+        try await waitUntil(timeout: Self.waitTimeout) { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/42/progress") } }
         #expect(!G60ViewerTokenStub.paths.contains { $0.hasPrefix("GET /api/v1/viewer-tokens/") },
                 "テストの既定の待ちは取り消されるので、照会の要求は出ない")
     }
@@ -949,13 +945,13 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 51, value: ManifestDTO(pageCount: 20, direction: "rtl", format: "folder", etag: "e"))
 
         s.openViewer(book: remoteBook(id: 51, filename: "フォルダの本", lastPage: 0))
-        try await waitUntil { !launches.entries.isEmpty || !fallbacks.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !launches.entries.isEmpty || !fallbacks.entries.isEmpty }
 
         #expect(fallbacks.entries.isEmpty)
         let launched = try #require(launches.entries.first)
         #expect(launched.file.pathExtension == "stacknestbook")
         #expect(launched.viewer.path == folderViewer.path, "フォルダの本はフォルダの外部ビューアで開く")
-        try await waitUntil { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/51/progress") } }
+        try await waitUntil(timeout: Self.waitTimeout) { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/51/progress") } }
     }
 
     /// ダウンロード済みコピーの方が先まで読んでいるときは、内蔵と同じにそちらから始める（サーバを巻き戻さない）。
@@ -969,11 +965,11 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 48, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 48, filename: "a.zip", lastPage: 5))
-        try await waitUntil { !launches.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !launches.entries.isEmpty }
 
         let ref = try StackNestBookReference.load(contentsOf: try #require(launches.entries.first).file)
         #expect(ref.startPage == 12)
-        try await waitUntil { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/48/progress") } }
+        try await waitUntil(timeout: Self.waitTimeout) { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/48/progress") } }
     }
 
     /// Codex P1: 外部ビューアが書き戻した位置は一覧に届かない（`/progress` は SSE を出さない）。渡す前にサーバの
@@ -988,7 +984,7 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 49, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 49, filename: "a.zip", lastPage: 3))   // 一覧はまだ 3 のまま
-        try await waitUntil { !launches.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !launches.entries.isEmpty }
 
         let ref = try StackNestBookReference.load(contentsOf: try #require(launches.entries.first).file)
         #expect(ref.startPage == 15)
@@ -1012,7 +1008,7 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 50, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 50, filename: "a.zip", lastPage: 7))
-        try await waitUntil { !launches.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !launches.entries.isEmpty }
 
         #expect(seen.progressBeforeLaunch == true)
     }
@@ -1054,7 +1050,7 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 43, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 43, filename: "a.zip", lastPage: 0))
-        try await waitUntil { !fallbacks.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !fallbacks.entries.isEmpty }
 
         #expect(launches.entries.isEmpty)
         #expect(fallbacks.entries.count == 1)
@@ -1074,7 +1070,7 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 45, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 45, filename: "a.zip", lastPage: 0))
-        try await waitUntil { !fallbacks.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !fallbacks.entries.isEmpty }
 
         #expect(G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/45/viewer-token") })
         #expect(launches.entries.isEmpty)
@@ -1092,7 +1088,7 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 46, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 46, filename: "a.zip", lastPage: 0))
-        try await waitUntil { !fallbacks.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !fallbacks.entries.isEmpty }
 
         #expect(G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/46/viewer-token") })
         #expect(launches.entries.isEmpty)
@@ -1111,7 +1107,7 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 49, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 49, filename: "a.zip", lastPage: 0))
-        try await waitUntil { s.libraryToken == nil || !fallbacks.entries.isEmpty || s.errorText != nil }
+        try await waitUntil(timeout: Self.waitTimeout) { s.libraryToken == nil || !fallbacks.entries.isEmpty || s.errorText != nil }
 
         #expect(s.libraryToken == nil, "失効としてトークンを捨てる（解錠フォームへ戻る）")
         #expect(s.locked)
@@ -1132,7 +1128,7 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 47, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 47, filename: "a.zip", lastPage: 0))
-        try await waitUntil { !fallbacks.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !fallbacks.entries.isEmpty }
 
         #expect(!G60ViewerTokenStub.paths.contains { $0.hasSuffix("/viewer-token") })
         #expect(launches.entries.isEmpty)
@@ -1151,7 +1147,7 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 52, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 52, filename: "a.zip", lastPage: 0))
-        try await waitUntil { !fallbacks.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !fallbacks.entries.isEmpty }
         try await Task.sleep(for: .milliseconds(50))
 
         #expect(fallbacks.entries.count == 1, "内蔵ビューアで開く")
@@ -1223,7 +1219,7 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 61, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 61, filename: "a.zip", lastPage: 0))
-        try await waitUntil { !launches.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !launches.entries.isEmpty }
 
         let ref = try StackNestBookReference.load(contentsOf: try #require(launches.entries.first).file)
         #expect(ref.bookURL.absoluteString == "http://127.0.0.1:1/api/v1/libraries/\(s.libraryUUID)/books/61")
@@ -1231,7 +1227,7 @@ struct ExternalViewerSyncWiringTests {
         #expect(ref.expiresAt == Date(timeIntervalSince1970: 2_000_000_000))
         #expect(env.relays.count == 0)
         #expect(env.tokens.allRecords().isEmpty, "直接つなぐ形では手元の鍵を出さない")
-        try await waitUntil { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/61/progress") } }
+        try await waitUntil(timeout: Self.waitTimeout) { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/61/progress") } }
     }
 
     /// 中継には 127.0.0.1 の口が要る。動いていなければ、リモートの鍵も出してもらわずに内蔵で開き、理由を出す。
@@ -1245,7 +1241,7 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 60, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 60, filename: "a.zip", lastPage: 0))
-        try await waitUntil { !fallbacks.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !fallbacks.entries.isEmpty }
 
         #expect(launches.entries.isEmpty)
         #expect(!G60ViewerTokenStub.paths.contains { $0.hasSuffix("/viewer-token") })
@@ -1300,7 +1296,7 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 62, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 62, filename: "a.zip", lastPage: 0))
-        try await waitUntil { !launches.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !launches.entries.isEmpty }
 
         let ref = try StackNestBookReference.load(contentsOf: try #require(launches.entries.first).file)
         #expect(abs(ref.expiresAt.timeIntervalSince(remoteExpiry)) < 1, "リモートの鍵の期限に合わせる")
@@ -1312,7 +1308,7 @@ struct ExternalViewerSyncWiringTests {
         let relayID = try #require(relayRecord.relayID)
         #expect(env.relays.target(for: relayID, now: remoteExpiry.addingTimeInterval(-1)) != nil)
         #expect(env.relays.target(for: relayID, now: remoteExpiry) == nil, "中継の記録もリモートの鍵と一緒に切れる")
-        try await waitUntil { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/62/progress") } }
+        try await waitUntil(timeout: Self.waitTimeout) { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/62/progress") } }
     }
 
     // MARK: - G60 v3: 渡した後の確認
@@ -1327,7 +1323,7 @@ struct ExternalViewerSyncWiringTests {
         let (state, row, dir) = try makeLocalState(env, handoff: handoff(env, sleep: { delays.append($0) }))
 
         state.openBooks([row])
-        try await waitUntil { state.watchNotice.notice != nil }
+        try await waitUntil(timeout: Self.waitTimeout) { state.watchNotice.notice != nil }
 
         #expect(delays.values == [.seconds(15)], "既定は 15 秒・一度だけ")
         let notice = try #require(state.watchNotice.notice)
@@ -1361,7 +1357,7 @@ struct ExternalViewerSyncWiringTests {
         }))
 
         state.openBooks([row])
-        try await waitUntil { !delays.values.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !delays.values.isEmpty }
         try await Task.sleep(for: .milliseconds(50))   // お知らせが出るなら、ここで出る
 
         #expect(state.watchNotice.notice == nil)
@@ -1378,7 +1374,7 @@ struct ExternalViewerSyncWiringTests {
         let (state, row, _) = try makeLocalState(env, handoff: handoff(env, sleep: { delays.append($0) }))
 
         state.openBooks([row])
-        try await waitUntil { !delays.values.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !delays.values.isEmpty }
 
         #expect(delays.values == [.seconds(3)])
     }
@@ -1393,7 +1389,7 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 53, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 53, filename: "a.zip", lastPage: 0))
-        try await waitUntil { s.viewerNotice.notice != nil }
+        try await waitUntil(timeout: Self.waitTimeout) { s.viewerNotice.notice != nil }
 
         #expect(!G60ViewerTokenStub.paths.contains { $0.hasPrefix("GET /api/v1/viewer-tokens/") },
                 "中継のときは手元の保存先で中継の鍵を確かめる（照会 API は使わない・spec §5.8）")
@@ -1405,7 +1401,7 @@ struct ExternalViewerSyncWiringTests {
         #expect(fallbacks.entries.count == 1, "従来の開き方＝内蔵ビューア")
         #expect(fallbacks.entries.first?.bookID == 53)
         #expect(fallbacks.entries.first?.manifest == nil, "遅れて押されても古い manifest を使わず、内蔵ビューアが取り直す")
-        try await waitUntil { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/53/progress") } }
+        try await waitUntil(timeout: Self.waitTimeout) { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/53/progress") } }
     }
 
     /// 中継の鍵が使われていれば（ビューアが 127.0.0.1 の中継から読んだ）、何も出さない。
@@ -1425,8 +1421,8 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 54, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 54, filename: "a.zip", lastPage: 0))
-        try await waitUntil { !delays.values.isEmpty }
-        try await waitUntil { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/54/progress") } }
+        try await waitUntil(timeout: Self.waitTimeout) { !delays.values.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/54/progress") } }
         try await Task.sleep(for: .milliseconds(50))
 
         #expect(s.viewerNotice.notice == nil)
@@ -1444,10 +1440,10 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 63, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 63, filename: "a.zip", lastPage: 0))
-        try await waitUntil { s.viewerNotice.notice != nil }
+        try await waitUntil(timeout: Self.waitTimeout) { s.viewerNotice.notice != nil }
 
         #expect(G60ViewerTokenStub.paths.contains("GET /api/v1/viewer-tokens/TID-1"))
-        try await waitUntil { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/63/progress") } }
+        try await waitUntil(timeout: Self.waitTimeout) { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/63/progress") } }
     }
 
     /// 中継を切った形で照会に失敗したら（500・通信の失敗）確かめられないので、何も出さない。
@@ -1461,8 +1457,8 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 55, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 55, filename: "a.zip", lastPage: 0))
-        try await waitUntil { G60ViewerTokenStub.paths.contains("GET /api/v1/viewer-tokens/TID-1") }
-        try await waitUntil { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/55/progress") } }
+        try await waitUntil(timeout: Self.waitTimeout) { G60ViewerTokenStub.paths.contains("GET /api/v1/viewer-tokens/TID-1") }
+        try await waitUntil(timeout: Self.waitTimeout) { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/55/progress") } }
         try await Task.sleep(for: .milliseconds(50))
 
         #expect(s.viewerNotice.notice == nil)
@@ -1506,7 +1502,7 @@ struct ExternalViewerSyncWiringTests {
         }))
 
         state.openBooks([row])
-        try await waitUntil { env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer") != nil }
+        try await waitUntil(timeout: Self.waitTimeout) { env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer") != nil }
 
         let seen = try #require(env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer"))
         #expect(seen.viewerVersion == "1.80")
@@ -1533,13 +1529,13 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 56, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 56, filename: "a.zip", lastPage: 0))
-        try await waitUntil { env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer") != nil }
+        try await waitUntil(timeout: Self.waitTimeout) { env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer") != nil }
 
         let seen = try #require(env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer"))
         #expect(abs(seen.confirmedAt.timeIntervalSince(usedAt)) < 0.001)
         #expect(seen.viewerVersion == "1.80")
         #expect(s.viewerNotice.notice == nil)
-        try await waitUntil { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/56/progress") } }
+        try await waitUntil(timeout: Self.waitTimeout) { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/56/progress") } }
     }
 
     @Test func unusedTokenRecordsNoConfirmedViewer() async throws {
@@ -1551,7 +1547,7 @@ struct ExternalViewerSyncWiringTests {
         let (state, row, _) = try makeLocalState(env, handoff: handoff(env, sleep: { _ in }))
 
         state.openBooks([row])
-        try await waitUntil { state.watchNotice.notice != nil }
+        try await waitUntil(timeout: Self.waitTimeout) { state.watchNotice.notice != nil }
 
         #expect(env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer") == nil)
     }
@@ -1585,9 +1581,9 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 67, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 67, filename: "a.zip", lastPage: 0))
-        try await waitUntil { !waits.values.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !waits.values.isEmpty }
         s.cancelViewerUseChecks()
-        try await waitUntil { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/67/progress") } }
+        try await waitUntil(timeout: Self.waitTimeout) { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/67/progress") } }
         try await Task.sleep(for: .milliseconds(900))
 
         #expect(!G60ViewerTokenStub.paths.contains { $0.hasPrefix("GET /api/v1/viewer-tokens/") },
@@ -1615,9 +1611,9 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 68, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 68, filename: "a.zip", lastPage: 0))
-        try await waitUntil { !waits.values.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !waits.values.isEmpty }
         s.cancelViewerUseChecks()
-        try await waitUntil { env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer") != nil }
+        try await waitUntil(timeout: Self.waitTimeout) { env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer") != nil }
 
         let seen = try #require(env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer"))
         #expect(seen.viewerVersion == "1.80")
@@ -1637,8 +1633,8 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 57, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 57, filename: "a.zip", lastPage: 0))
-        try await waitUntil { !launches.entries.isEmpty }
-        try await waitUntil { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/57/progress") } }
+        try await waitUntil(timeout: Self.waitTimeout) { !launches.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/57/progress") } }
         try await Task.sleep(for: .milliseconds(50))
 
         let ref = try StackNestBookReference.load(contentsOf: try #require(launches.entries.first).file)
@@ -1675,10 +1671,10 @@ struct ExternalViewerSyncWiringTests {
         }))
 
         state.openBooks([row])
-        try await waitUntil { state.watchNotice.notice != nil }
+        try await waitUntil(timeout: Self.waitTimeout) { state.watchNotice.notice != nil }
         viewerReads.value = true
         state.openBooks([row])
-        try await waitUntil { state.watchNotice.notice == nil }
+        try await waitUntil(timeout: Self.waitTimeout) { state.watchNotice.notice == nil }
 
         #expect(launches.entries.count == 2)
     }
@@ -1731,7 +1727,7 @@ struct ExternalViewerSyncWiringTests {
 
         await state.openInExternalViewerSyncing(rows)
         #expect(many.entries.map(\.files.count) == [2], "2 冊を 1 回の open で渡す")
-        try await waitUntil { checks.values.count == 2 && state.watchNotice.notice != nil }
+        try await waitUntil(timeout: Self.waitTimeout) { checks.values.count == 2 && state.watchNotice.notice != nil }
         try await Task.sleep(for: .milliseconds(100))
 
         let notice = try #require(state.watchNotice.notice, "2 冊目が読まれても、1 冊目のお知らせは残る")
@@ -1763,7 +1759,7 @@ struct ExternalViewerSyncWiringTests {
 
         await state.openInExternalViewerSyncing(rows)
         #expect(many.entries.map(\.files.count) == [2], "2 冊を 1 回の open で渡す")
-        try await waitUntil { checks.values.count == 2 && state.watchNotice.notice?.text.contains("2 冊") == true }
+        try await waitUntil(timeout: Self.waitTimeout) { checks.values.count == 2 && state.watchNotice.notice?.text.contains("2 冊") == true }
         let notice = try #require(state.watchNotice.notice)
         #expect(notice.text == "FakeViewer が 2 冊の本を読み込んでいません")
         let before = launches.entries.count
@@ -1773,7 +1769,7 @@ struct ExternalViewerSyncWiringTests {
         // 開き直した 1 冊が今度は読まれた（別の受け渡し）: 前の受け渡しのお知らせを消す。
         viewerReads.value = true
         await state.openInExternalViewerSyncing([rows[0]])
-        try await waitUntil { state.watchNotice.notice == nil }
+        try await waitUntil(timeout: Self.waitTimeout) { state.watchNotice.notice == nil }
     }
 
     // MARK: - 「読み込んでいません」のお知らせは、分けて渡しても選択 1 回につき 1 つ
@@ -1799,7 +1795,7 @@ struct ExternalViewerSyncWiringTests {
         await state.openInExternalViewerSyncing(selection)
 
         #expect(launches.entries.count + many.entries.count > 1, "1 回の選択が何回かの open に分かれている")
-        try await waitUntil { checks.values.count == 3 && state.watchNotice.notice?.text.contains("3 冊") == true }
+        try await waitUntil(timeout: Self.waitTimeout) { checks.values.count == 3 && state.watchNotice.notice?.text.contains("3 冊") == true }
         let notice = try #require(state.watchNotice.notice)
         #expect(notice.text == "FakeViewer が 3 冊の本を読み込んでいません")
         let before = launches.entries.count
@@ -1834,7 +1830,7 @@ struct ExternalViewerSyncWiringTests {
 
         #expect(launches.entries.isEmpty)
         #expect(many.entries.map(\.files.count) == [2, 2, 1], "上限で 3 回の open に分かれる")
-        try await waitUntil { checks.values.count == 5 && state.watchNotice.notice?.text.contains("5 冊") == true }
+        try await waitUntil(timeout: Self.waitTimeout) { checks.values.count == 5 && state.watchNotice.notice?.text.contains("5 冊") == true }
         let notice = try #require(state.watchNotice.notice)
         #expect(notice.text == "FakeViewer が 5 冊の本を読み込んでいません")
         let before = launches.entries.count
@@ -1865,12 +1861,12 @@ struct ExternalViewerSyncWiringTests {
         }), count: 2)
 
         await state.openInExternalViewerSyncing([rows[0]])
-        try await waitUntil { checks.values.count == 1 && state.watchNotice.notice != nil }
+        try await waitUntil(timeout: Self.waitTimeout) { checks.values.count == 1 && state.watchNotice.notice != nil }
         let first = try #require(state.watchNotice.notice)
         #expect(first.text == "FakeViewer が本を読み込んでいません")
 
         await state.openInExternalViewerSyncing([rows[1]])
-        try await waitUntil { checks.values.count == 2 }
+        try await waitUntil(timeout: Self.waitTimeout) { checks.values.count == 2 }
         try await Task.sleep(for: .milliseconds(200))
 
         let notice = try #require(state.watchNotice.notice, "別の本が後で読まれても、選択 1 のお知らせは残る")
@@ -1915,7 +1911,7 @@ struct ExternalViewerSyncWiringTests {
         let selection = [rows[2], rows[0], rows[1]]
 
         await state.openInExternalViewerSyncing(selection)
-        try await waitUntil { checks.values.count == 1 && state.watchNotice.notice != nil }
+        try await waitUntil(timeout: Self.waitTimeout) { checks.values.count == 1 && state.watchNotice.notice != nil }
         let first = try #require(state.watchNotice.notice)
         #expect(first.text == "FakeViewer が本を読み込んでいません")
         let before = launches.entries.count
@@ -1923,7 +1919,7 @@ struct ExternalViewerSyncWiringTests {
         let settled = launches.entries.dropFirst(before).map(\.file.path)
 
         gate.open()
-        try await waitUntil {
+        try await waitUntil(timeout: Self.waitTimeout) {
             checks.values.count == 3 && state.watchNotice.notice != nil
                 && state.watchNotice.notice?.action?.id != first.action?.id
         }
@@ -1992,7 +1988,7 @@ struct ExternalViewerSyncWiringTests {
 
         let run = Task { await state.openInExternalViewerSyncing(selection) }
         // 2 冊目の用意が止まっている間に、タイマーが 1 冊目を渡す。
-        try await waitUntil { launches.entries.count == 1 }
+        try await waitUntil(timeout: Self.waitTimeout) { launches.entries.count == 1 }
         // 何が起きても門は開ける（タイマーが渡さなかったときに、用意の待ちを残さない）。
         gate.open()
         #expect(many.entries.isEmpty)
@@ -2005,7 +2001,7 @@ struct ExternalViewerSyncWiringTests {
         let titles = try (try #require(many.entries.first)).files.map { try StackNestBookReference.load(contentsOf: $0).title }
         #expect(titles == ["Book 2", "Book 3"])
         for row in selection { #expect(try state.database?.fetchBook(id: row.id)?.unseen == false) }
-        try await waitUntil { checks.values.count == 3 && state.watchNotice.notice?.text.contains("3 冊") == true }
+        try await waitUntil(timeout: Self.waitTimeout) { checks.values.count == 3 && state.watchNotice.notice?.text.contains("3 冊") == true }
         let notice = try #require(state.watchNotice.notice)
         let before = launches.entries.count
         try #require(notice.action).perform()
@@ -2028,7 +2024,7 @@ struct ExternalViewerSyncWiringTests {
         state.watchNotice.present(Notice(kind: .warning, text: "取り込みに失敗しました"))
 
         state.openBooks([row])
-        try await waitUntil { !delays.values.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !delays.values.isEmpty }
         try await Task.sleep(for: .milliseconds(50))
 
         #expect(state.watchNotice.notice?.text == "取り込みに失敗しました")
@@ -2050,15 +2046,15 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 58, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 58, filename: "a.zip", lastPage: 0))
-        try await waitUntil { s.viewerNotice.notice != nil }
+        try await waitUntil(timeout: Self.waitTimeout) { s.viewerNotice.notice != nil }
         // 開き直した同じ本が今度は読まれた（Task 11 修正 1 回目: 消すのはその本のお知らせだけ。別の本が読まれても
         // 消さないことは `remoteLateUseLeavesAnotherBooksNotice`）。
         viewerReads.value = true
         s.testPutManifestHandoff(bookID: 58, value: archiveManifest())
         s.openViewer(book: remoteBook(id: 58, filename: "a.zip", lastPage: 0))
-        try await waitUntil { s.viewerNotice.notice == nil }
+        try await waitUntil(timeout: Self.waitTimeout) { s.viewerNotice.notice == nil }
 
-        try await waitUntil { G60ViewerTokenStub.paths.filter { $0.hasSuffix("/books/58/progress") }.count >= 2 }
+        try await waitUntil(timeout: Self.waitTimeout) { G60ViewerTokenStub.paths.filter { $0.hasSuffix("/books/58/progress") }.count >= 2 }
     }
 
     // MARK: - G60 v3: レビューからの取り込み（Task 1 I-1・M-1）
@@ -2299,11 +2295,11 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 66, value: archiveManifest())
 
         s.openViewer(book: remoteBook(id: 66, filename: "a.zip", lastPage: 0))
-        try await waitUntil { !launches.entries.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !launches.entries.isEmpty }
 
         let ref = try StackNestBookReference.load(contentsOf: try #require(launches.entries.first).file)
         #expect(ref.version == 1)
-        try await waitUntil { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/66/progress") } }
+        try await waitUntil(timeout: Self.waitTimeout) { G60ViewerTokenStub.paths.contains { $0.hasSuffix("/books/66/progress") } }
     }
 
     /// G63 段 4: 部品の型は、読む側が断る値（ページ数が上限を超える本など）では作れない。作れなければ参照ファイルを
@@ -2369,11 +2365,11 @@ struct ExternalViewerSyncWiringTests {
         let selection = [rows[2], rows[0], rows[1]]
 
         await state.openInExternalViewerSyncing(selection)
-        try await waitUntil { state.watchNotice.notice?.text == "FakeViewer が 3 冊の本を読み込んでいません" }
+        try await waitUntil(timeout: Self.waitTimeout) { state.watchNotice.notice?.text == "FakeViewer が 3 冊の本を読み込んでいません" }
 
         markUsed(env.tokens, bookIDs: [2])
         gate.open()
-        try await waitUntil { state.watchNotice.notice?.text == "FakeViewer が 2 冊の本を読み込んでいません" }
+        try await waitUntil(timeout: Self.waitTimeout) { state.watchNotice.notice?.text == "FakeViewer が 2 冊の本を読み込んでいません" }
         let notice = try #require(state.watchNotice.notice)
         let before = launches.entries.count
         try #require(notice.action).perform()
@@ -2397,11 +2393,11 @@ struct ExternalViewerSyncWiringTests {
         state.handoffBatchBudget = .seconds(600)
 
         await state.openInExternalViewerSyncing(rows)
-        try await waitUntil { state.watchNotice.notice?.text == "FakeViewer が 3 冊の本を読み込んでいません" }
+        try await waitUntil(timeout: Self.waitTimeout) { state.watchNotice.notice?.text == "FakeViewer が 3 冊の本を読み込んでいません" }
 
         markUsed(env.tokens)
         gate.open()
-        try await waitUntil { state.watchNotice.notice == nil }
+        try await waitUntil(timeout: Self.waitTimeout) { state.watchNotice.notice == nil }
         #expect(state.viewerDidNotLoad == nil)
     }
 
@@ -2435,7 +2431,7 @@ struct ExternalViewerSyncWiringTests {
         let (state, row, _) = try makeLocalState(
             env, handoff: handoff(env, sleep: { appDelays.append($0) }, recheckLimit: .seconds(120)))
         state.openBooks([row])
-        try await waitUntil { appDelays.values.count == 22 }
+        try await waitUntil(timeout: Self.waitTimeout) { appDelays.values.count == 22 }
         try await Task.sleep(for: .milliseconds(200))
         #expect(appDelays.values.count == 22)
         #expect(state.watchNotice.notice?.text == "FakeViewer が本を読み込んでいません")
@@ -2457,7 +2453,7 @@ struct ExternalViewerSyncWiringTests {
         state.handoffBatchBudget = .seconds(600)
 
         await state.openInExternalViewerSyncing(rows)
-        try await waitUntil {
+        try await waitUntil(timeout: Self.waitTimeout) {
             state.watchNotice.notice?.text == "FakeViewer が 2 冊の本を読み込んでいません"
                 && delays.values.filter { $0 == .seconds(5) }.count == 2
         }
@@ -2483,17 +2479,17 @@ struct ExternalViewerSyncWiringTests {
             env, handoff: handoff(env, sleep: gatedRecheckSleep(gate, delays), recheckLimit: .seconds(120)))
 
         state.openBooks([row])
-        try await waitUntil { state.watchNotice.notice != nil }
+        try await waitUntil(timeout: Self.waitTimeout) { state.watchNotice.notice != nil }
         #expect(env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer") == nil)
 
         let usedAt = Date(timeIntervalSince1970: 1_800_000_000)
         markUsed(env.tokens, viewer: "com.example.viewer/1.90; format=1", at: usedAt)
         gate.open()
-        try await waitUntil { env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer") != nil }
+        try await waitUntil(timeout: Self.waitTimeout) { env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer") != nil }
         let seen = try #require(env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer"))
         #expect(seen.viewerVersion == "1.90")
         #expect(abs(seen.confirmedAt.timeIntervalSince(usedAt)) < 0.001)
-        try await waitUntil { state.watchNotice.notice == nil }
+        try await waitUntil(timeout: Self.waitTimeout) { state.watchNotice.notice == nil }
     }
 
     // MARK: - Task 11 修正 1 回目（レビュー I-1・I-2・M-2）
@@ -2526,18 +2522,18 @@ struct ExternalViewerSyncWiringTests {
         state.handoffBatchBudget = .seconds(600)
 
         await state.openInExternalViewerSyncing(rows)
-        try await waitUntil { state.watchNotice.notice?.text == "FakeViewer が 2 冊の本を読み込んでいません" }
+        try await waitUntil(timeout: Self.waitTimeout) { state.watchNotice.notice?.text == "FakeViewer が 2 冊の本を読み込んでいません" }
         let listed = Set(try #require(state.viewerDidNotLoad).books.map(\.book.id))
         let held = try #require(rows.first { !listed.contains($0.id) })
 
         state.watchNotice.present(Notice(kind: .warning, text: "取り込みに失敗しました"))
         markUsed(env.tokens, bookIDs: listed)
         rechecks.open()
-        try await waitUntil { state.viewerDidNotLoad == nil }
+        try await waitUntil(timeout: Self.waitTimeout) { state.viewerDidNotLoad == nil }
         #expect(state.watchNotice.notice?.text == "取り込みに失敗しました", "ほかのお知らせは消さない")
 
         lateFirst.open()
-        try await waitUntil { state.watchNotice.notice?.text == "FakeViewer が本を読み込んでいません" }
+        try await waitUntil(timeout: Self.waitTimeout) { state.watchNotice.notice?.text == "FakeViewer が本を読み込んでいません" }
         let notice = try #require(state.watchNotice.notice)
         let before = launches.entries.count
         try #require(notice.action).perform()
@@ -2570,11 +2566,11 @@ struct ExternalViewerSyncWiringTests {
         state.handoffBatchBudget = .seconds(600)
 
         await state.openInExternalViewerSyncing(rows)
-        try await waitUntil { checks.values.count == 2 && state.watchNotice.notice?.text.contains("2 冊") == true }
+        try await waitUntil(timeout: Self.waitTimeout) { checks.values.count == 2 && state.watchNotice.notice?.text.contains("2 冊") == true }
 
         viewerReads.value = true
         await state.openInExternalViewerSyncing([rows[0]])
-        try await waitUntil { state.watchNotice.notice?.text == "FakeViewer が本を読み込んでいません" }
+        try await waitUntil(timeout: Self.waitTimeout) { state.watchNotice.notice?.text == "FakeViewer が本を読み込んでいません" }
         let notice = try #require(state.watchNotice.notice)
         let before = launches.entries.count
         try #require(notice.action).perform()
@@ -2595,18 +2591,18 @@ struct ExternalViewerSyncWiringTests {
 
         s.testPutManifestHandoff(bookID: 81, value: archiveManifest())
         s.openViewer(book: remoteBook(id: 81, filename: "a.zip", lastPage: 0))
-        try await waitUntil { s.viewerNotice.notice != nil && delays.values.contains(.seconds(5)) }
+        try await waitUntil(timeout: Self.waitTimeout) { s.viewerNotice.notice != nil && delays.values.contains(.seconds(5)) }
         // ビューアが A（今ある中継の鍵）を読んだ。A の確かめ直しは門で待っている。
         markUsed(env.tokens)
 
         s.testPutManifestHandoff(bookID: 82, value: archiveManifest())
         let noticeA = try #require(s.viewerNotice.notice)
         s.openViewer(book: remoteBook(id: 82, filename: "b.zip", lastPage: 0))
-        try await waitUntil { s.viewerNotice.notice != nil && s.viewerNotice.notice?.action?.id != noticeA.action?.id }
+        try await waitUntil(timeout: Self.waitTimeout) { s.viewerNotice.notice != nil && s.viewerNotice.notice?.action?.id != noticeA.action?.id }
         let noticeB = try #require(s.viewerNotice.notice)
 
         gate.open()
-        try await waitUntil { env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer") != nil }
+        try await waitUntil(timeout: Self.waitTimeout) { env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer") != nil }
         try await Task.sleep(for: .milliseconds(200))
         #expect(s.viewerNotice.notice?.action?.id == noticeB.action?.id, "A が読まれても B のお知らせは残る")
     }
@@ -2626,7 +2622,7 @@ struct ExternalViewerSyncWiringTests {
 
         s.testPutManifestHandoff(bookID: 83, value: archiveManifest())
         s.openViewer(book: remoteBook(id: 83, filename: "a.zip", lastPage: 0))
-        try await waitUntil { s.viewerNotice.notice != nil && delays.values.contains(.seconds(5)) }
+        try await waitUntil(timeout: Self.waitTimeout) { s.viewerNotice.notice != nil && delays.values.contains(.seconds(5)) }
         #expect(queries() == 1)
 
         s.closeViewerNotice()
@@ -2650,11 +2646,11 @@ struct ExternalViewerSyncWiringTests {
 
         s.testPutManifestHandoff(bookID: 84, value: archiveManifest())
         s.openViewer(book: remoteBook(id: 84, filename: "a.zip", lastPage: 0))
-        try await waitUntil { s.viewerNotice.notice != nil && delays.values.contains(.seconds(5)) }
+        try await waitUntil(timeout: Self.waitTimeout) { s.viewerNotice.notice != nil && delays.values.contains(.seconds(5)) }
 
         G60ViewerTokenStub.statusBody = Data(#"{"firstUsedAt":"2027-01-15T08:00:00Z","viewer":"com.example.fakeviewer/1.90; format=1"}"#.utf8)
         gate.open()
-        try await waitUntil { s.viewerNotice.notice == nil }
+        try await waitUntil(timeout: Self.waitTimeout) { s.viewerNotice.notice == nil }
         #expect(G60ViewerTokenStub.paths.filter { $0.hasPrefix("GET /api/v1/viewer-tokens/") }.count == 2)
     }
 
@@ -2701,7 +2697,7 @@ struct ExternalViewerSyncWiringTests {
 
         let run = Task { await state.openInExternalViewerSyncing([rows[0], video, added]) }
         // 3 冊目の用意が止まっている間に、動画はファイルで開き、1 冊目はタイマーで渡る。
-        try await waitUntil {
+        try await waitUntil(timeout: Self.waitTimeout) {
             launches.entries.contains { $0.file.lastPathComponent == "clip.mp4" }
                 && launches.entries.contains { $0.file.pathExtension == "stacknestbook" }
         }
@@ -2735,7 +2731,7 @@ struct ExternalViewerSyncWiringTests {
         state.handoffBatchBudget = .seconds(600)
 
         let run = Task { await state.openInExternalViewerSyncing([rows[0], added]) }
-        try await waitUntil { !reached.paths.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !reached.paths.isEmpty }
         state.closeBundle()
         gate.open()
         await run.value
@@ -2771,8 +2767,8 @@ struct ExternalViewerSyncWiringTests {
         }
 
         let run = Task { await state.openInExternalViewerSyncing([rows[0], added]) }
-        try await waitUntil { !reached.paths.isEmpty }
-        try await waitUntil { state.watchNotice.notice != nil }
+        try await waitUntil(timeout: Self.waitTimeout) { !reached.paths.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { state.watchNotice.notice != nil }
         gate.open()
         await run.value
 
@@ -2878,19 +2874,19 @@ struct ExternalViewerSyncWiringTests {
         #expect(launches.entries.map(\.viewer.lastPathComponent).sorted() == ["FakeViewer.app", "OtherViewer.app"],
                 "ビューアごとに 1 回ずつ渡す")
         // 先に知らせた本は、その本のビューアの名前で 1 冊の文言。
-        try await waitUntil { state.watchNotice.notice?.text.hasSuffix("が本を読み込んでいません") == true }
+        try await waitUntil(timeout: Self.waitTimeout) { state.watchNotice.notice?.text.hasSuffix("が本を読み込んでいません") == true }
         let firstReported = try #require(state.viewerDidNotLoad?.books.first?.book.id)
         let lastReported = firstReported == rows[0].id ? zipBook.id : rows[0].id
         #expect(state.watchNotice.notice?.text == "\(try #require(viewerName[firstReported])) が本を読み込んでいません")
 
         secondFirst.open()
-        try await waitUntil { state.watchNotice.notice?.text == "外部ビューアが 2 冊の本を読み込んでいません" }
+        try await waitUntil(timeout: Self.waitTimeout) { state.watchNotice.notice?.text == "外部ビューアが 2 冊の本を読み込んでいません" }
 
         // 後に知らせた本が読まれた: 残った本のビューアの名前で出し直す。
         markUsed(env.tokens, bookIDs: [lastReported])
         rechecks.open()
         let expected = "\(try #require(viewerName[firstReported])) が本を読み込んでいません"
-        try await waitUntil { state.watchNotice.notice?.text == expected }
+        try await waitUntil(timeout: Self.waitTimeout) { state.watchNotice.notice?.text == expected }
         let notice = try #require(state.watchNotice.notice)
         let before = launches.entries.count
         try #require(notice.action).perform()
@@ -2941,7 +2937,7 @@ struct ExternalViewerSyncWiringTests {
         }))
 
         state.openBooks([row])
-        try await waitUntil { !launches.entries.isEmpty && !delays.values.isEmpty }
+        try await waitUntil(timeout: Self.waitTimeout) { !launches.entries.isEmpty && !delays.values.isEmpty }
         state.closeBundle()
         gate.open()
         try await Task.sleep(for: .milliseconds(300))
@@ -2962,13 +2958,13 @@ struct ExternalViewerSyncWiringTests {
 
         s.testPutManifestHandoff(bookID: 85, value: archiveManifest())
         s.openViewer(book: remoteBook(id: 85, filename: "a.zip", lastPage: 0))
-        try await waitUntil { s.viewerNotice.notice != nil && s.activeViewerRecheckCountForTesting == 0 }
+        try await waitUntil(timeout: Self.waitTimeout) { s.viewerNotice.notice != nil && s.activeViewerRecheckCountForTesting == 0 }
         s.closeViewerNotice()
         #expect(s.settledViewerHandoffCountForTesting == 0, "×: 確かめ直しの終わった受け渡しは記録しない")
 
         s.testPutManifestHandoff(bookID: 86, value: archiveManifest())
         s.openViewer(book: remoteBook(id: 86, filename: "b.zip", lastPage: 0))
-        try await waitUntil { s.viewerNotice.notice != nil && s.activeViewerRecheckCountForTesting == 0 }
+        try await waitUntil(timeout: Self.waitTimeout) { s.viewerNotice.notice != nil && s.activeViewerRecheckCountForTesting == 0 }
         try #require(s.viewerNotice.notice?.action).perform()
         s.closeViewerNotice()
         #expect(s.settledViewerHandoffCountForTesting == 0, "ボタン: 確かめ直しの終わった受け渡しは記録しない")

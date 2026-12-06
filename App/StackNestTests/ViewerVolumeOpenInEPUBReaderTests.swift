@@ -26,7 +26,7 @@ struct ViewerVolumeOpenInEPUBReaderTests {
     final class Box { var persisted: [Int] = []; var opened: [Int] = []; var closed = false; var resolves = 0 }
     final class Gate { var open = false }
 
-    private func make(next: VolumeLoad?) async -> (ViewerWindowController, Box) {
+    private func make(next: VolumeLoad?) async throws -> (ViewerWindowController, Box) {
         let box = Box()
         let c = ViewerWindowController(
             content: SolidPNGContent(count: 3), book: .g51Fixture(id: 1, title: "t"), pageCount: 3,
@@ -36,47 +36,40 @@ struct ViewerVolumeOpenInEPUBReaderTests {
             persistState: { b, _, _, _, _ in box.persisted.append(b.id) },
             persistPageOverride: { _, _, _ in },
             suppressResumeDialog: true)
-        await waitUntil { !c.hasPendingDisplay }
+        try await waitUntil { !c.hasPendingDisplay }
         return (c, box)
     }
 
-    private func waitUntil(_ condition: () -> Bool) async {
-        for _ in 0..<300 {
-            if condition() { return }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-    }
-
-    @Test func textEPUBSiblingIsHandedToTheOwner() async {
-        let (c, box) = await make(next: .openInEPUBReader(.g51Fixture(id: 2, title: "t2")))
+    @Test func textEPUBSiblingIsHandedToTheOwner() async throws {
+        let (c, box) = try await make(next: .openInEPUBReader(.g51Fixture(id: 2, title: "t2")))
         c.onOpenInEPUBReader = { box.opened.append($0.id) }
         let before = box.persisted.count
         c.perform(.nextVolume)
-        await waitUntil { box.opened == [2] }
+        try await waitUntil { box.opened == [2] }
         #expect(box.opened == [2])
         // 旧巻の保存は loadVolume 冒頭の 1 回だけ（閉じるときに送り直さない＝リモートで 2 回 POST しない）
         #expect(box.persisted.count - before == 1)
         #expect(c.lastHUDNote != "次の巻を開けません（0ページ）")
     }
 
-    @Test func withoutTheOwnerHookItStaysAndSaysSo() async {
-        let (c, box) = await make(next: .openInEPUBReader(.g51Fixture(id: 2, title: "t2")))
+    @Test func withoutTheOwnerHookItStaysAndSaysSo() async throws {
+        let (c, box) = try await make(next: .openInEPUBReader(.g51Fixture(id: 2, title: "t2")))
         c.perform(.nextVolume)
-        await waitUntil { c.lastHUDNote != nil }
+        try await waitUntil { c.lastHUDNote != nil }
         #expect(c.lastHUDNote == "この巻はここでは開けません")
         #expect(box.opened.isEmpty)
     }
 
-    @Test func missingVolumeStillShowsTheUsualNote() async {
-        let (c, _) = await make(next: nil)
+    @Test func missingVolumeStillShowsTheUsualNote() async throws {
+        let (c, _) = try await make(next: nil)
         c.perform(.nextVolume)
-        await waitUntil { c.lastHUDNote != nil }
+        try await waitUntil { c.lastHUDNote != nil }
         #expect(c.lastHUDNote == "次の巻なし")
     }
 
     /// G54-S3cd 最終レビュー Important #1: 解決中（await resolve）にユーザーが窓を閉じたら、
     /// 遅れて届いた結果は捨てる。`EPUBReaderWindowSwapTests.closingWhileResolvingDiscardsTheResult` に倣う。
-    @Test func closingWhileResolvingDiscardsTheResult() async {
+    @Test func closingWhileResolvingDiscardsTheResult() async throws {
         let box = Box()
         let gate = Gate()
         let c = ViewerWindowController(
@@ -91,7 +84,7 @@ struct ViewerVolumeOpenInEPUBReaderTests {
             persistState: { b, _, _, _, _ in box.persisted.append(b.id) },
             persistPageOverride: { _, _, _ in },
             suppressResumeDialog: true)
-        await waitUntil { !c.hasPendingDisplay }
+        try await waitUntil { !c.hasPendingDisplay }
         c.onOpenInEPUBReader = { box.opened.append($0.id) }
         c.perform(.nextVolume)
         c.window?.close()
@@ -103,12 +96,12 @@ struct ViewerVolumeOpenInEPUBReaderTests {
 
     /// G54-S3e（spec §2.1-1）: 所有者が「次の巻は開けない」と判断したら、窓は閉じずに留まり、文言を HUD に出す。
     /// 以前は留まる手段が `nil`（＝「次の巻なし」という誤った文言）しか無かった。
-    @Test func unavailableStaysOpenAndShowsTheNote() async {
-        let (c, box) = await make(next: .unavailable(note: "次の巻を開けません（ファイルが見つかりません）"))
+    @Test func unavailableStaysOpenAndShowsTheNote() async throws {
+        let (c, box) = try await make(next: .unavailable(note: "次の巻を開けません（ファイルが見つかりません）"))
         c.onOpenInEPUBReader = { box.opened.append($0.id) }
         c.onClose = { box.closed = true }
         c.perform(.nextVolume)
-        await waitUntil { c.lastHUDNote != nil }
+        try await waitUntil { c.lastHUDNote != nil }
         #expect(c.lastHUDNote == "次の巻を開けません（ファイルが見つかりません）")
         #expect(box.opened.isEmpty)
         #expect(!box.closed)
@@ -117,7 +110,7 @@ struct ViewerVolumeOpenInEPUBReaderTests {
 
     /// G54-S3e: 文言が無い（錠の失効など、所有者が書庫側で別途知らせる）ときは何も出さない。
     /// Review Focus 2: 留まった後も、次の巻送りでもう一度解決に行く（`isSwapping` が戻っている）。
-    @Test func unavailableWithoutNoteIsSilentAndTheNextPressResolvesAgain() async {
+    @Test func unavailableWithoutNoteIsSilentAndTheNextPressResolvesAgain() async throws {
         let box = Box()
         let c = ViewerWindowController(
             content: SolidPNGContent(count: 3), book: .g51Fixture(id: 1, title: "t"), pageCount: 3,
@@ -131,16 +124,16 @@ struct ViewerVolumeOpenInEPUBReaderTests {
             persistState: { b, _, _, _, _ in box.persisted.append(b.id) },
             persistPageOverride: { _, _, _ in },
             suppressResumeDialog: true)
-        await waitUntil { !c.hasPendingDisplay }
+        try await waitUntil { !c.hasPendingDisplay }
         c.onClose = { box.closed = true }
         c.perform(.nextVolume)
-        await waitUntil { box.resolves == 1 }
+        try await waitUntil { box.resolves == 1 }
         // 結果の処理（MainActor の Task の続き）が終わるのを待つ。
         try? await Task.sleep(for: .milliseconds(100))
         #expect(c.lastHUDNote == nil)
         #expect(!box.closed)
         c.perform(.nextVolume)
-        await waitUntil { box.resolves == 2 }
+        try await waitUntil { box.resolves == 2 }
         #expect(box.resolves == 2)
         c.window?.close()
     }

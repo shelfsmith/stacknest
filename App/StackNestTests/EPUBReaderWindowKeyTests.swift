@@ -18,12 +18,13 @@ struct EPUBReaderWindowKeyTests {
                                 windowNumber: 0, context: nil, characters: chars,
                                 charactersIgnoringModifiers: chars, isARepeat: false, keyCode: keyCode)!
     }
+    /// 試験ごとの使い捨ての suite。スイートの実体が捨てられる（試験が終わる）と消える。
+    private let temps = TemporaryDefaultsBag()
+
     /// 専用の suite（実ユーザーの設定に依存しない）。見開きの既定は OFF にしておく
     /// （G57 で開くときに `columnMode` が決まるようになったため。OFF は単ページ〔`.single`〕で開く）。
     private func freshSettings() -> ViewerSettings {
-        let name = "g51-epub-keys-\(UUID().uuidString)"
-        let ud = UserDefaults(suiteName: name)!
-        ud.removePersistentDomain(forName: name)
+        let ud = temps.make("g51-epub-keys")
         let s = ViewerSettings(defaults: ud)
         s.spreadByDefault = false
         return s

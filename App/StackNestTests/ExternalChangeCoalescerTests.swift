@@ -30,17 +30,11 @@ struct ExternalChangeCoalescerTests {
         return (state, try #require(state.librarySettings?.libraryUUID))
     }
 
-    /// 条件が満たされるまで MainActor を手放しながら待つ（上限つき）。
+    /// 共通の `waitUntil`（`Support/TestSupport.swift`）に渡す上限。
     /// 全スイート並行のときは MainActor が混む（ほかのスイートの 1 つの試験が数秒続けて塞ぐ）ので、上限は
-    /// `ExternalViewerSyncWiringTests` と同じく 60 秒にする（成功時は即戻る）。5 秒では、塞がれていた間に上限を過ぎ、
-    /// 待っていた反映より先にこの確認が走って時間切れになった（全体の実行で実際に起きた）。
-    private func waitUntil(_ timeout: Duration = .seconds(60), _ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while !condition() {
-            if ContinuousClock.now >= deadline { Issue.record("条件が満たされないまま時間切れ"); return }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-    }
+    /// `ExternalViewerSyncWiringTests` と同じく 60 秒にする（成功時は即戻る。共通の既定の 30 秒より長くしておく）。
+    /// 5 秒では、塞がれていた間に上限を過ぎ、待っていた反映より先にこの確認が走って時間切れになった（全体の実行で実際に起きた）。
+    private static let waitTimeout: Duration = .seconds(60)
 
     private func setSeries(_ state: AppState, _ id: Int, _ series: String) throws {
         var patch = BookPatch()
@@ -69,7 +63,7 @@ struct ExternalChangeCoalescerTests {
             try setSeries(state, id, "G62-\(id)")
             co.note(book: id, in: uuid, origin: .sharedServer)
         }
-        try await waitUntil {
+        try await waitUntil(timeout: Self.waitTimeout) {
             (1...100).allSatisfy { id in state.displayedBooks.first { $0.id == id }?.series == "G62-\(id)" }
         }
         #expect(log.count <= 2, Comment(rawValue: "deliveries=\(log.count)"))
@@ -86,12 +80,12 @@ struct ExternalChangeCoalescerTests {
             ExternalChangeCoalescer.deliver(batches, to: [state], bridge: { _ in })
         })
         co.note(book: 1, in: uuid, origin: .sharedServer)   // 1 回目はすぐ反映され、間隔が始まる
-        try await waitUntil { log.count == 1 }
+        try await waitUntil(timeout: Self.waitTimeout) { log.count == 1 }
         let readsBefore = state.booksDataVersion
         try setSeries(state, 2, "G62-mixed")
         co.note(book: 2, in: uuid, origin: .sharedServer)
         co.noteStructure(in: uuid, origin: .sharedServer)
-        try await waitUntil { log.count == 2 }
+        try await waitUntil(timeout: Self.waitTimeout) { log.count == 2 }
         #expect(log.batches[1][uuid] == ExternalChangeCoalescer.Batch(bookIDs: [2], structureChanged: true, bridged: []))
         #expect(state.booksDataVersion == readsBefore + 1)
         #expect(state.displayedBooks.first { $0.id == 2 }?.series == "G62-mixed")
@@ -106,10 +100,10 @@ struct ExternalChangeCoalescerTests {
             ExternalChangeCoalescer.deliver(batches, to: [state], bridge: { _ in })
         })
         co.note(book: 1, in: uuid, origin: .sharedServer)
-        try await waitUntil { log.count == 1 }
+        try await waitUntil(timeout: Self.waitTimeout) { log.count == 1 }
         co.note(book: 2, in: uuid, origin: .sharedServer)   // 予約される
         state.closeBundle()
-        try await waitUntil { log.count == 2 }
+        try await waitUntil(timeout: Self.waitTimeout) { log.count == 2 }
         #expect(state.database == nil)
         #expect(state.displayedBooks.isEmpty)
 
@@ -131,11 +125,11 @@ struct ExternalChangeCoalescerTests {
         let log = Deliveries()
         let co = ExternalChangeCoalescer(interval: .seconds(1), deliver: { log.batches.append($0) })
         co.note(book: 1, in: "L", origin: .localControl)
-        try await waitUntil { log.count == 1 }
+        try await waitUntil(timeout: Self.waitTimeout) { log.count == 1 }
         co.note(book: 2, in: "L", origin: .sharedServer)
         co.noteStructure(in: "L", origin: .localControl)
         co.note(book: 3, in: "L", origin: .localControl)
-        try await waitUntil { log.count == 2 }
+        try await waitUntil(timeout: Self.waitTimeout) { log.count == 2 }
         #expect(log.batches[0]["L"]?.bridged == [.bookChanged(library: "L", bookID: 1)])
         #expect(log.batches[1]["L"]?.bridged == [.structureChanged(library: "L"), .bookChanged(library: "L", bookID: 3)])
         #expect(log.batches[1]["L"]?.bookIDs == [2, 3])
@@ -172,12 +166,12 @@ struct ExternalChangeCoalescerTests {
             ExternalChangeCoalescer.deliver(batches, to: [state], bridge: { _ in })
         })
         co.note(book: 1, in: uuid, origin: .sharedServer)
-        try await waitUntil { log.count == 1 }
+        try await waitUntil(timeout: Self.waitTimeout) { log.count == 1 }
         try setSeries(state, 2, "G62-server")
         co.note(book: 2, in: uuid, origin: .sharedServer)          // 予約される
         let readAt = Date(timeIntervalSince1970: 1_800_000_000)
         state.markVolumeAsReadAndReflect(bookID: 2, at: readAt)   // 反映の前のローカルの書き込み
-        try await waitUntil { log.count == 2 }
+        try await waitUntil(timeout: Self.waitTimeout) { log.count == 2 }
         let shown = try #require(state.displayedBooks.first { $0.id == 2 })
         #expect(shown.playDate?.timeIntervalSince1970 == readAt.timeIntervalSince1970)
         #expect(shown.unseen == false)
@@ -189,7 +183,7 @@ struct ExternalChangeCoalescerTests {
         let (state, _) = try openState()
         defer { state.closeBundle() }
         state.applyExternalChanges(bookIDs: [1, 2, 3], structureChanged: false)
-        try await waitUntil { [1, 2, 3].allSatisfy { state.coverVersionByBook[$0] == 1 } }
+        try await waitUntil(timeout: Self.waitTimeout) { [1, 2, 3].allSatisfy { state.coverVersionByBook[$0] == 1 } }
         #expect(state.coverVersionByBook[4] == nil)
     }
 }

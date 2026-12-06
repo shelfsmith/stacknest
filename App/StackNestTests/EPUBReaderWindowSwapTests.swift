@@ -20,10 +20,11 @@ struct EPUBReaderWindowSwapTests {
     final class Sheets { var completions: [EPUBReaderWindowController.ResumeSheetCompletion] = [] }
     final class Gate { var open = false }
 
+    /// 試験ごとの使い捨ての suite。スイートの実体が捨てられる（試験が終わる）と消える。
+    private let temps = TemporaryDefaultsBag()
+
     private func freshSettings() -> ViewerSettings {
-        let name = "g54s3c-epub-swap-\(UUID().uuidString)"
-        let ud = UserDefaults(suiteName: name)!
-        ud.removePersistentDomain(forName: name)
+        let ud = temps.make("g54s3c-epub-swap")
         return ViewerSettings(defaults: ud)
     }
 
@@ -63,14 +64,7 @@ struct EPUBReaderWindowSwapTests {
         return (p, reader, box)
     }
 
-    private func waitUntil(_ condition: () -> Bool) async {
-        for _ in 0..<300 {
-            if condition() { return }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-    }
-
-    @Test func swapReplacesTheReaderInTheSameWindow() async {
+    @Test func swapReplacesTheReaderInTheSameWindow() async throws {
         let (c, old, oldBox, _) = make()
         let firstID = c.book.id
         defer { c.window?.close(); EPUBTestWindowID.clearFrame(firstID) }
@@ -84,7 +78,7 @@ struct EPUBReaderWindowSwapTests {
         // G54-S3e: 固有 id なので名前は必ず付いている（"" 同士の比較で素通りしない）。
         #expect(autosaveName == "EPUBReaderWindow-\(c.book.id)")
         c.perform(.nextVolume)
-        await waitUntil { c.book.id == 2 }
+        try await waitUntil { c.book.id == 2 }
         #expect(c.book.id == 2)
         #expect(swapped == [2])
         #expect(c.window === window)
@@ -108,7 +102,7 @@ struct EPUBReaderWindowSwapTests {
         #expect(c.lastHUDNote == "次の巻を開きました：二巻")
     }
 
-    @Test func afterSwapSavesGoToTheNewBookOnly() async {
+    @Test func afterSwapSavesGoToTheNewBookOnly() async throws {
         let (c, old, oldBox, _) = make()
         let firstID = c.book.id
         defer { EPUBTestWindowID.clearFrame(firstID) }
@@ -116,7 +110,7 @@ struct EPUBReaderWindowSwapTests {
         let (next, new, newBox) = prepared()
         c.resolveSibling = { _, _ in .swapIn(next) }
         c.perform(.nextVolume)
-        await waitUntil { c.book.id == 2 }
+        try await waitUntil { c.book.id == 2 }
         old.onLocatorChange?(loc(9, 0.9))     // 外れているので何も起きない
         new.onLocatorChange?(loc(1, 0.25))
         c.window?.close()                      // 閉じるときの flush は新しい本へ
@@ -124,7 +118,7 @@ struct EPUBReaderWindowSwapTests {
         #expect(newBox.persisted.map(\.spine) == [1])
     }
 
-    @Test func swapAppliesFontScaleThemeAndPresentation() async {
+    @Test func swapAppliesFontScaleThemeAndPresentation() async throws {
         let s = freshSettings()
         s.epubFontScale = 1.4
         s.epubTheme = .dark
@@ -134,21 +128,21 @@ struct EPUBReaderWindowSwapTests {
         let (next, new, _) = prepared()
         c.resolveSibling = { _, _ in .swapIn(next) }
         c.perform(.nextVolume)
-        await waitUntil { c.book.id == 2 }
+        try await waitUntil { c.book.id == 2 }
         #expect(new.fontScale == 1.4)
         #expect(new.appearances.map(\.theme) == [.dark])
         #expect(new.pageTurnStyle == .off)     // 偽物の初期値は .slide / true。窓が設定を入れたことを見る
         #expect(new.showsFolio == false)
     }
 
-    @Test func failureKeepsTheCurrentBook() async {
+    @Test func failureKeepsTheCurrentBook() async throws {
         let (c, old, oldBox, _) = make()
         let firstID = c.book.id
         defer { c.window?.close(); EPUBTestWindowID.clearFrame(firstID) }
         old.locator = loc(3, 0.5)
         c.resolveSibling = { _, _ in .failed }
         c.perform(.nextVolume)
-        await waitUntil { c.lastHUDNote == "次の巻を開けません" }
+        try await waitUntil { c.lastHUDNote == "次の巻を開けません" }
         #expect(c.lastHUDNote == "次の巻を開けません")
         #expect(c.book.id == firstID)
         #expect(!old.calls.contains("tearDown"))
@@ -157,18 +151,18 @@ struct EPUBReaderWindowSwapTests {
         #expect(oldBox.persisted.isEmpty)
     }
 
-    @Test func missingSiblingShowsNote() async {
+    @Test func missingSiblingShowsNote() async throws {
         let (c, _, _, _) = make()
         let firstID = c.book.id
         defer { c.window?.close(); EPUBTestWindowID.clearFrame(firstID) }
         c.resolveSibling = { _, _ in .noSibling }
         c.perform(.prevVolume)
-        await waitUntil { c.lastHUDNote == "前の巻なし" }
+        try await waitUntil { c.lastHUDNote == "前の巻なし" }
         #expect(c.lastHUDNote == "前の巻なし")
         #expect(c.book.id == firstID)
     }
 
-    @Test func nonTextSiblingClosesAndReopensThroughTheOwner() async {
+    @Test func nonTextSiblingClosesAndReopensThroughTheOwner() async throws {
         let (c, old, oldBox, _) = make()
         let firstID = c.book.id
         defer { EPUBTestWindowID.clearFrame(firstID) }
@@ -177,23 +171,23 @@ struct EPUBReaderWindowSwapTests {
         c.openSibling = { opened.append($0.id) }
         c.resolveSibling = { _, _ in .reopen(.g51Fixture(id: 5, title: "zip")) }
         c.perform(.nextVolume)
-        await waitUntil { opened == [5] }
+        try await waitUntil { opened == [5] }
         #expect(opened == [5])
         #expect(oldBox.persisted.count == 1)   // close() の中の 1 回だけ
     }
 
-    @Test func asksAfterSwapWhenTheNextBookHasProgress() async {
+    @Test func asksAfterSwapWhenTheNextBookHasProgress() async throws {
         let (c, _, _, sheets) = make()
         let firstID = c.book.id
         defer { c.window?.close(); EPUBTestWindowID.clearFrame(firstID) }
         let (next, _, _) = prepared(resume: loc(2, 0))
         c.resolveSibling = { _, _ in .swapIn(next) }
         c.perform(.nextVolume)
-        await waitUntil { c.book.id == 2 }
+        try await waitUntil { c.book.id == 2 }
         #expect(sheets.completions.count == 1)
     }
 
-    @Test func doesNotAskAfterSwapAtTheBeginningOrWithoutAPosition() async {
+    @Test func doesNotAskAfterSwapAtTheBeginningOrWithoutAPosition() async throws {
         for resume in [nil, loc(0, 0)] as [EPUBLocatorValue?] {
             let (c, _, _, sheets) = make()
             let firstID = c.book.id
@@ -201,14 +195,14 @@ struct EPUBReaderWindowSwapTests {
             let (next, _, _) = prepared(resume: resume)
             c.resolveSibling = { _, _ in .swapIn(next) }
             c.perform(.nextVolume)
-            await waitUntil { c.book.id == 2 }
+            try await waitUntil { c.book.id == 2 }
             #expect(sheets.completions.isEmpty)
             c.window?.close()
         }
     }
 
     /// 古い本のシートが開いたまま差し替わっても、その「最初から」は新しい本に効かない。
-    @Test func oldSheetResultDoesNotRestartTheNewBook() async {
+    @Test func oldSheetResultDoesNotRestartTheNewBook() async throws {
         let (c, old, _, sheets) = make(resume: loc(3, 0.5))
         let firstID = c.book.id
         defer { c.window?.close(); EPUBTestWindowID.clearFrame(firstID) }
@@ -217,7 +211,7 @@ struct EPUBReaderWindowSwapTests {
         let (next, new, newBox) = prepared()
         c.resolveSibling = { _, _ in .swapIn(next) }
         c.perform(.nextVolume)
-        await waitUntil { c.book.id == 2 }
+        try await waitUntil { c.book.id == 2 }
         sheets.completions[0](.alertSecondButtonReturn)
         #expect(!new.calls.contains("goToBookStart"))
         #expect(!old.calls.contains("goToBookStart"))
@@ -226,7 +220,7 @@ struct EPUBReaderWindowSwapTests {
 
     /// G54-S3cd 最終レビュー Minor #2: 2 回続けて差し替えても、保存先・onBookSwapped の順序・
     /// 古い reader それぞれの後始末が正しく積み重なることを確かめる。
-    @Test func twoBackToBackSwapsLandOnTheThirdBook() async {
+    @Test func twoBackToBackSwapsLandOnTheThirdBook() async throws {
         let (c, one, oneBox, _) = make()
         let firstID = c.book.id
         defer { EPUBTestWindowID.clearFrame(firstID) }
@@ -241,10 +235,10 @@ struct EPUBReaderWindowSwapTests {
             return .swapIn(call == 1 ? secondPrepared : thirdPrepared)
         }
         c.perform(.nextVolume)
-        await waitUntil { c.book.id == 2 }
+        try await waitUntil { c.book.id == 2 }
         two.locator = loc(5, 0.2)
         c.perform(.nextVolume)
-        await waitUntil { c.book.id == 3 }
+        try await waitUntil { c.book.id == 3 }
         #expect(c.book.id == 3)
         #expect(swapped == [2, 3])
         // 1 冊目・2 冊目の reader はそれぞれちょうど 1 回だけ tearDown される。
@@ -262,7 +256,7 @@ struct EPUBReaderWindowSwapTests {
         #expect(threeBox.persisted.map(\.spine) == [2])
     }
 
-    @Test func closingWhileResolvingDiscardsTheResult() async {
+    @Test func closingWhileResolvingDiscardsTheResult() async throws {
         let (c, _, _, _) = make()
         let firstID = c.book.id
         defer { EPUBTestWindowID.clearFrame(firstID) }
@@ -275,14 +269,14 @@ struct EPUBReaderWindowSwapTests {
         c.perform(.nextVolume)
         c.window?.close()
         gate.open = true
-        await waitUntil { new.calls.contains("tearDown") }
+        try await waitUntil { new.calls.contains("tearDown") }
         #expect(new.calls.contains("tearDown"))
         #expect(c.book.id == firstID)
         #expect(new.view.superview == nil)
         #expect(newBox.persisted.isEmpty)
     }
 
-    @Test func repeatedPressesResolveOnlyOnce() async {
+    @Test func repeatedPressesResolveOnlyOnce() async throws {
         let (c, _, _, _) = make()
         let firstID = c.book.id
         defer { c.window?.close(); EPUBTestWindowID.clearFrame(firstID) }
@@ -297,12 +291,12 @@ struct EPUBReaderWindowSwapTests {
         c.perform(.nextVolume)
         c.perform(.nextVolume)
         gate.open = true
-        await waitUntil { c.lastHUDNote == "次の巻なし" }
+        try await waitUntil { c.lastHUDNote == "次の巻なし" }
         #expect(count == 1)
     }
 
     /// リモートのダウンロードなど解決が長引くときは、今の本を出したまま「読み込み中…」を出す。
-    @Test func slowResolutionShowsLoadingNoteWhileKeepingTheBook() async {
+    @Test func slowResolutionShowsLoadingNoteWhileKeepingTheBook() async throws {
         let (c, old, _, _) = make()
         let firstID = c.book.id
         defer { c.window?.close(); EPUBTestWindowID.clearFrame(firstID) }
@@ -314,16 +308,16 @@ struct EPUBReaderWindowSwapTests {
             return .swapIn(next)
         }
         c.perform(.nextVolume)
-        await waitUntil { c.lastHUDNote == "次の巻を読み込み中…" }
+        try await waitUntil { c.lastHUDNote == "次の巻を読み込み中…" }
         #expect(c.lastHUDNote == "次の巻を読み込み中…")
         #expect(c.book.id == firstID)
         #expect(old.view.superview != nil)
         gate.open = true
-        await waitUntil { c.book.id == 2 }
+        try await waitUntil { c.book.id == 2 }
         #expect(c.lastHUDNote == "次の巻を開きました：二巻")
     }
 
-    @Test func oldReaderIsReleased() async {
+    @Test func oldReaderIsReleased() async throws {
         weak var weakOld: FakeEPUBReader?
         let c: EPUBReaderWindowController
         let firstID = EPUBTestWindowID.fresh()
@@ -338,13 +332,13 @@ struct EPUBReaderWindowSwapTests {
         let (next, _, _) = prepared()
         c.resolveSibling = { _, _ in .swapIn(next) }
         c.perform(.nextVolume)
-        await waitUntil { c.book.id == 2 }
-        await waitUntil { weakOld == nil }
+        try await waitUntil { c.book.id == 2 }
+        try await waitUntil { weakOld == nil }
         #expect(weakOld == nil)
     }
 
     /// 古い WebView ごとファーストレスポンダが消えるので、差し替え後は新しい本の中のビューへ渡す。
-    @Test func swapHandsFocusToTheNewReader() async {
+    @Test func swapHandsFocusToTheNewReader() async throws {
         let (c, _, _, _) = make()
         let firstID = c.book.id
         defer { c.window?.close(); EPUBTestWindowID.clearFrame(firstID) }
@@ -353,13 +347,13 @@ struct EPUBReaderWindowSwapTests {
         new.view.addSubview(leaf)
         c.resolveSibling = { _, _ in .swapIn(next) }
         c.perform(.nextVolume)
-        await waitUntil { c.book.id == 2 }
+        try await waitUntil { c.book.id == 2 }
         #expect(c.window?.firstResponder === leaf)
     }
 
     /// G54-S3e（spec §2.3 ①）: 保存タイマーが発火して Task を積んだ後に差し替えが走ると、その Task は
     /// 新しい本に対して早すぎる保存をしていた。世代が変わっていたら何もしない。
-    @Test func staleTimerFireAfterSwapDoesNotSaveTheNewBook() async {
+    @Test func staleTimerFireAfterSwapDoesNotSaveTheNewBook() async throws {
         let (c, old, _, _) = make()
         let firstID = c.book.id
         defer { c.window?.close(); EPUBTestWindowID.clearFrame(firstID) }
@@ -369,7 +363,7 @@ struct EPUBReaderWindowSwapTests {
         new.locator = loc(0, 0)
         c.resolveSibling = { _, _ in .swapIn(next) }
         c.perform(.nextVolume)
-        await waitUntil { c.book.id == 2 }
+        try await waitUntil { c.book.id == 2 }
         c.persistTimerFired(generation: staleGeneration) // 差し替え前に積まれた Task が後から走った
         #expect(newBox.persisted.isEmpty)
     }
@@ -377,7 +371,7 @@ struct EPUBReaderWindowSwapTests {
     /// G54-S3e fix round 1（レビュー指摘 Minor #2）: 窓を閉じる前に張られた保存タイマーの Task が、
     /// 閉じた後に遅れて発火しても、windowWillClose の flush に続けてもう一度 POST しない
     /// （二重送信を防ぐ）。
-    @Test func staleTimerFireAfterCloseDoesNotDoubleSave() async {
+    @Test func staleTimerFireAfterCloseDoesNotDoubleSave() async throws {
         let (c, old, box, _) = make()
         let firstID = c.book.id
         defer { EPUBTestWindowID.clearFrame(firstID) }
@@ -404,7 +398,7 @@ struct EPUBReaderWindowSwapTests {
         let (next, _, _) = prepared()
         c.resolveSibling = { _, _ in .swapIn(next) }
         c.perform(.nextVolume)
-        await waitUntil { c.book.id == 2 }
+        try await waitUntil { c.book.id == 2 }
         #expect(window.attachedSheet === other)
         window.endSheet(other)
     }
@@ -427,12 +421,12 @@ struct EPUBReaderWindowSwapTests {
         let (next, _, _) = prepared()
         c.resolveSibling = { _, _ in .swapIn(next) }
         c.perform(.nextVolume)
-        await waitUntil { c.book.id == 2 }
+        try await waitUntil { c.book.id == 2 }
         #expect(window.attachedSheet == nil)
     }
 
     /// G54-S3e（spec §2.3 ③）: `openSibling` は `.reopen` のときだけ要る。差し替えは無くても動く。
-    @Test func swapWorksWithoutOpenSibling() async {
+    @Test func swapWorksWithoutOpenSibling() async throws {
         let (c, _, _, _) = make()
         let firstID = c.book.id
         defer { c.window?.close(); EPUBTestWindowID.clearFrame(firstID) }
@@ -440,12 +434,12 @@ struct EPUBReaderWindowSwapTests {
         let (next, _, _) = prepared()
         c.resolveSibling = { _, _ in .swapIn(next) }
         c.perform(.nextVolume)
-        await waitUntil { c.book.id == 2 }
+        try await waitUntil { c.book.id == 2 }
         #expect(c.book.id == 2)
     }
 
     /// G54-S3e: `.reopen` で開き直す手段が無ければ、窓を閉じずに知らせる（画像ビューアと同じ文言）。
-    @Test func reopenWithoutOpenSiblingStays() async {
+    @Test func reopenWithoutOpenSiblingStays() async throws {
         let (c, _, _, _) = make()
         let firstID = c.book.id
         defer { c.window?.close(); EPUBTestWindowID.clearFrame(firstID) }
@@ -454,7 +448,7 @@ struct EPUBReaderWindowSwapTests {
         c.onClose = { closed = true }
         c.resolveSibling = { _, _ in .reopen(.g51Fixture(id: 5, title: "zip")) }
         c.perform(.nextVolume)
-        await waitUntil { c.lastHUDNote == "この巻はここでは開けません" }
+        try await waitUntil { c.lastHUDNote == "この巻はここでは開けません" }
         #expect(c.lastHUDNote == "この巻はここでは開けません")
         #expect(!closed)
     }
@@ -470,7 +464,7 @@ struct EPUBReaderWindowSwapTests {
     }
 
     /// G57: 巻送りで差し替えた巻も「見開きを既定で表示」で開く（前の巻で `d` を押した状態は引き継がない）。
-    @Test func swappedInBookFollowsSpreadDefault() async {
+    @Test func swappedInBookFollowsSpreadDefault() async throws {
         let s = freshSettings()
         s.spreadByDefault = true
         let (c, old, _, _) = make(settings: s)
@@ -482,7 +476,7 @@ struct EPUBReaderWindowSwapTests {
         new.columnMode = .single
         c.resolveSibling = { _, _ in .swapIn(next) }
         c.perform(.nextVolume)
-        await waitUntil { c.book.id == 2 }
+        try await waitUntil { c.book.id == 2 }
         #expect(new.columnMode == .double)
     }
 }

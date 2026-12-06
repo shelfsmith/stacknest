@@ -30,9 +30,8 @@ struct RemoteManifestHandoffTests {
     /// G60: `openViewer` は外部ビューアの設定（同期の ON/OFF）で分岐する。実機の設定（`UserDefaults.standard`）に
     /// 左右されないよう、同期 OFF の隔離した suite を差し込む。戻り値の `cleanup` を `defer` で呼ぶこと。
     private func makeState() -> (state: RemoteLibraryState, cleanup: () -> Void) {
-        let suiteName = "g60-handoff-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
-        let settings = ViewerSettings(defaults: suite)
+        let temp = TemporaryDefaults("g60-handoff")
+        let settings = ViewerSettings(defaults: temp.defaults)
         settings.syncsReadingPositionWithExternalViewer = false
         let s = RemoteLibraryState(
             client: RemoteLibraryClient(baseURL: URL(string: "http://127.0.0.1:1/")!, deviceToken: "device"),
@@ -40,7 +39,7 @@ struct RemoteManifestHandoffTests {
             libraryName: "テスト", locked: false, libraryToken: "TOKEN",
             coverCache: makeMemoryOnlyCache())
         s.viewerSettings = settings
-        return (s, { suite.removePersistentDomain(forName: suiteName) })
+        return (s, { temp.remove() })
     }
 
     private func makeBook(id: Int) -> BookListItemDTO {

@@ -47,14 +47,6 @@ struct LocalControlControllerReloadTests {
         return c
     }
 
-    func waitUntil(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(30)
-        while !condition() {
-            if ContinuousClock.now >= deadline { Issue.record("待ちきれなかった"); return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-    }
-
     /// 走っているサーバに `reload()` を 2 回続けて送る。ポートは変わらず、最後に 1 つだけ走っている。
     @Test func twoRapidReloadsKeepThePortAndEndWithOneServer() async throws {
         let ports = FakePorts()
@@ -182,9 +174,9 @@ struct LocalControlControllerReloadTests {
         let c = LocalControlController()
         let changes = StopCount()
         c.wholeBookPrefetchChanged = { _ in changes.value += 1 }
-        let name = "g60-59-whole-book-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let temp = TemporaryDefaults("g60-59-whole-book")
+        defer { temp.remove() }
+        let defaults = temp.defaults
 
         RemoteCacheSettings.setWholeBookPrefetch(true, defaults)
         try await waitUntil { changes.value == 1 }

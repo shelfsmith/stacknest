@@ -10,10 +10,9 @@ import AppCore
 @Suite("G64: 拡張子と種類の設定")
 struct UserExtensionSettingsModelTests {
     private func makeModel() -> (UserExtensionSettingsModel, UserExtensionStore, () -> Void) {
-        let name = "g64-model-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
-        let store = UserExtensionStore(defaults: defaults)
-        return (UserExtensionSettingsModel(store: store), store, { defaults.removePersistentDomain(forName: name) })
+        let temp = TemporaryDefaults("g64-model")
+        let store = UserExtensionStore(defaults: temp.defaults)
+        return (UserExtensionSettingsModel(store: store), store, { temp.remove() })
     }
 
     @Test("足す: 正規化して足し、欄を空にする・種類は選んだもの")
@@ -108,9 +107,9 @@ struct UserExtensionSettingsModelTests {
 
     @Test("手で編集した 101 個でも全行を出し、足すのだけ止める")
     func moreThanTheLimitStillDisplaysEveryRow() {
-        let name = "g64-model-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
-        defer { defaults.removePersistentDomain(forName: name) }
+        let temp = TemporaryDefaults("g64-model")
+        defer { temp.remove() }
+        let defaults = temp.defaults
         var raw: [String: String] = [:]
         for i in 0..<101 { raw[String(format: "x%03d", i)] = BookCategory.archive.rawValue }
         defaults.set(raw, forKey: UserExtensionStore.defaultsKey)

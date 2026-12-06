@@ -14,10 +14,11 @@ import LibraryStore
 struct EPUBReaderWindowPersistGateTests {
     final class Box { var persisted: [EPUBLocatorValue] = [] }
 
+    /// 試験ごとの使い捨ての suite。スイートの実体が捨てられる（試験が終わる）と消える。
+    private let temps = TemporaryDefaultsBag()
+
     private func freshSettings() -> ViewerSettings {
-        let name = "g54s3e-epub-gate-\(UUID().uuidString)"
-        let ud = UserDefaults(suiteName: name)!
-        ud.removePersistentDomain(forName: name)
+        let ud = temps.make("g54s3e-epub-gate")
         return ViewerSettings(defaults: ud)
     }
 
@@ -45,13 +46,6 @@ struct EPUBReaderWindowPersistGateTests {
             book: .g51Fixture(id: id, title: "二巻"), reader: reader, resumeLocator: nil,
             persist: { box.persisted.append($0) }, holdsPersistUntilMoved: holds)
         return (p, reader, box)
-    }
-
-    private func waitUntil(_ condition: () -> Bool) async {
-        for _ in 0..<300 {
-            if condition() { return }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
     }
 
     @Test func heldBookIsNotSavedWhenClosedWithoutMoving() {
@@ -82,14 +76,14 @@ struct EPUBReaderWindowPersistGateTests {
     }
 
     /// 普通の本 → manifest なしの本へ差し替え: 古い本は 1 回保存、新しい本は動くまで保存しない。
-    @Test func swapIntoAHeldBookHoldsTheNewBookOnly() async {
+    @Test func swapIntoAHeldBookHoldsTheNewBookOnly() async throws {
         let (c, old, oldBox, id) = make(holds: false)
         defer { EPUBTestWindowID.clearFrame(id) }
         old.locator = loc(3, 0.5)
         let (next, new, newBox) = prepared(id: 2, holds: true)
         c.resolveSibling = { _, _ in .swapIn(next) }
         c.perform(.nextVolume)
-        await waitUntil { c.book.id == 2 }
+        try await waitUntil { c.book.id == 2 }
         #expect(c.book.id == 2)
         new.locator = loc(0, 0)
         new.onLocatorChange?(loc(0, 0))
@@ -99,7 +93,7 @@ struct EPUBReaderWindowPersistGateTests {
     }
 
     /// manifest なしの本 → 普通の本へ差し替え: 門は作り直され、新しい本は今までどおり保存される。
-    @Test func swapOutOfAHeldBookResetsTheGate() async {
+    @Test func swapOutOfAHeldBookResetsTheGate() async throws {
         let (c, old, oldBox, id) = make(holds: true)
         defer { EPUBTestWindowID.clearFrame(id) }
         old.onLocatorChange?(loc(0, 0))
@@ -107,7 +101,7 @@ struct EPUBReaderWindowPersistGateTests {
         let (next, new, newBox) = prepared(id: 2, holds: false)
         c.resolveSibling = { _, _ in .swapIn(next) }
         c.perform(.nextVolume)
-        await waitUntil { c.book.id == 2 }
+        try await waitUntil { c.book.id == 2 }
         #expect(c.book.id == 2)
         new.onLocatorChange?(loc(0, 0))
         c.window?.close()

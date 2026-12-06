@@ -7,17 +7,16 @@ import Testing
 /// G69: 更新の係 `AppUpdater` の試験。
 ///
 /// どの試験も `startingUpdater: false` で作り、本物の更新の確認を走らせない（`AppUpdater.shared` には触らない）。
-/// defaults を使う試験は使い捨ての `UserDefaults(suiteName:)` を使い、終わりに消す。
+/// defaults を使う試験は使い捨ての suite（`TemporaryDefaults`）を使い、終わりに消す。
 @MainActor
 @Suite(.serialized) struct AppUpdaterTests {
     private static let appFeedURL = "https://github.com/shelfsmith/stacknest/releases/latest/download/appcast.xml"
 
     /// 使い捨ての defaults を作り、本体を走らせてから消す。
     private func withScratchDefaults(_ body: (UserDefaults) throws -> Void) throws {
-        let name = "AppUpdaterTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        try body(defaults)
+        let temp = TemporaryDefaults("AppUpdaterTests")
+        defer { temp.remove() }
+        try body(temp.defaults)
     }
 
     @Test func feedURLIgnoresUserDefaults() throws {
@@ -137,9 +136,9 @@ import Testing
         let seeded = Date(timeIntervalSince1970: 1_800_000_000)
         standard.set(seeded, forKey: key)
 
-        let name = "AppUpdaterTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let temp = TemporaryDefaults("AppUpdaterTests")
+        defer { temp.remove() }
+        let defaults = temp.defaults
         let updater = AppUpdater(
             startingUpdater: false, defaults: defaults, bundle: Bundle(for: StackNestAppDelegate.self))
         // まだ届いていない（受け取りはメインのキューの次の回）。
