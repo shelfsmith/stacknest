@@ -53,6 +53,23 @@ struct WashiEPUBReaderTests {
         await #expect(throws: CancellationError.self) { _ = try await task.value }
     }
 
+    // G71（G68 (1)）: 上の 3 件は入口の Task.checkCancellation() で止まり、Washi の inflate の中の
+    // 取り消しの確かめ（ZipArchive.inflate の出力窓ごとの Task.isCancelled）を通らない。
+    // 取り消さずに開いた画像本から、取り消し済みの Task で圧縮（deflate）された画像を読むと、
+    // imageData(at:) → resource(at:) → ZipArchive.data(forEntry:) → inflate の道に他の確かめは無いので、
+    // inflate の中の確かめで必ず止まる（時間に頼らない）。素材の画像が無圧縮（stored）だと
+    // inflate を通らずにデータが返り、この試験は落ちる。
+    @Test("取り消された Task で画像本の画像を読むと、Washi の inflate の中で CancellationError を投げる")
+    func imageDataThrowsCancellationInsideInflate() async throws {
+        let url = try MinimalEPUB.makeImageBook(in: tmpDir(), pages: 3, direction: "rtl")
+        let book = try #require(try await WashiEPUBReader().openImageBook(url: url))
+        let task = Task { () async throws -> Data in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await book.imageData(at: 0)
+        }
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+    }
+
     private func tmpDir() throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("washi-cancel-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

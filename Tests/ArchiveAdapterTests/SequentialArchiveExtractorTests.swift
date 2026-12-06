@@ -326,7 +326,7 @@ struct SequentialArchiveExtractorTests {
                                    allowsCompressedTar: true, pageOrder: book.names)
     }
 
-    @Test("読み飛ばす範囲に壊れたエントリがあっても、遠くのページは読める（壊れたエントリは読まずに通り過ぎる）",
+    @Test("読み飛ばす範囲に読めないエントリ（zip は壊れた中身・tar は上限を超える大きさ）があっても、遠くのページは読める（読めないエントリは読まずに通り過ぎる）",
           arguments: ["zip", "tar"])
     func farPageReadsPastCorruptEntryInSkippedRange(kind: String) async throws {
         let dir = try Self.temporaryDirectory()
@@ -339,7 +339,7 @@ struct SequentialArchiveExtractorTests {
         #expect(await ext.resetCountForTesting == 0)
     }
 
-    @Test("読み飛ばした壊れたページを頼むと、開き直しは 1 回だけでそのページだけが失敗し、後のページは開き直さずに読める",
+    @Test("読み飛ばした読めないページを頼むと、開き直しは 1 回だけでそのページだけが失敗し、後のページは開き直さずに読める",
           arguments: ["zip", "tar"])
     func skippedCorruptPageFailsAloneWhenRequested(kind: String) async throws {
         let dir = try Self.temporaryDirectory()
@@ -465,7 +465,7 @@ struct SequentialArchiveExtractorTests {
         #expect(await ext.unreadableCountForTesting == fatalCount)
     }
 
-    @Test("まだ見ていない壊れたエントリの後ろにある、読み飛ばした読めるページは、開き直し 1 回で読める", arguments: ["zip", "tar"])
+    @Test("まだ見ていない読めないエントリの後ろにある、読み飛ばした読めるページは、開き直し 1 回で読める", arguments: ["zip", "tar"])
     func skippedGoodPageBehindUnseenCorruptEntry(kind: String) async throws {
         let dir = try Self.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
