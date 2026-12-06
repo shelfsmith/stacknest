@@ -169,6 +169,10 @@ let package = Package(
                     dependencies: ["WashiEPUBAdapter", "EPUBAdapter", "EPUBAdapterTestSupport"],
                     path: "Tests/WashiEPUBAdapterTests"),
         .target(name: "StackNestL10n", path: "Sources/StackNestL10n"),
+        // G71: test-only helpers (polling waits, throwaway UserDefaults). Not a product.
+        .target(name: "StackNestTestSupport", path: "Sources/StackNestTestSupport"),
+        .testTarget(name: "StackNestTestSupportTests", dependencies: ["StackNestTestSupport"],
+                    path: "Tests/StackNestTestSupportTests"),
         .testTarget(name: "StackNestL10nTests", dependencies: ["StackNestL10n"], path: "Tests/StackNestL10nTests"),
     ],
     swiftLanguageModes: [.v6]

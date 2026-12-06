@@ -75,6 +75,11 @@ jobs:
           python3 -m unittest Scripts/tests/test_check_private_identifiers.py
           python3 -m unittest Scripts/tests/test_g62_burst.py
 
+      # G71: the sweep for leftover test UserDefaults plists deletes only stacknest-test.*.plist and repeats until
+      # no new copies appear. The test points it at a temporary folder (STACKNEST_PREFS_DIR), never the real one.
+      - name: Test defaults sweep script
+        run: python3 -m unittest Scripts/tests/test_sweep_test_defaults.py
+
       # A bare directory argument (`node --test web-tests/`) fails on Node 22+ ("Cannot find module");
       # let the shell expand the files so it works on every Node version.
       - name: Web tests
