@@ -22,6 +22,7 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 - HTTP API: Scanning watched folders now (`POST /libraries/{lib}/watch/scan-now`) and re-importing them (`…/watch/import-existing`) now return 501 on a server with nothing to run the scan (re-importing then leaves the records unchanged).
 - Scanning the watched folders now also works on the local endpoint (local control) that the CLI and MCP use.
 - The Web reader's zip.js is updated to 2.25.1.
+- The "External Viewer" help section is shorter; the details for developers of external viewers are left to the StackNestViewerKit documentation.
 
 ### Fixed
 
