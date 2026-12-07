@@ -826,7 +826,11 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
             #else
             return ViewerImageDecoder.decode(data, maxPixelSize: maxPixelSize)
             #endif
+        } catch is CancellationError {
+            // G72 N9 (4): page turns cancel prefetches routinely; not a failure worth a warning.
+            return nil
         } catch {
+            if Task.isCancelled { return nil }
             Self.logger.warning("viewer page \(page, privacy: .public) load failed: \(String(describing: error), privacy: .public)")
             return nil
         }

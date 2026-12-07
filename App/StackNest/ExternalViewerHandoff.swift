@@ -340,8 +340,10 @@ struct ExternalViewerHandoff {
     /// Task 11（2026-12-03 作者の判断）: 最初の確認（`delay` 後）の結果を `report` に渡し、使われていなければ、`interval`
     /// ごとに確かめ直す。使われたと分かったら `report(.used)` して終わる。確かめ直しで「まだ」でも知らせ直さない
     /// （お知らせは最初の確認のものだけ）。終わるのは、渡してから `limit` を過ぎる前の最後の確かめ直しの後（15・5・120 秒なら
-    /// 21 回）、待ちが取り消されたとき、確かめられなかった（`.unknown`）とき、`keepsChecking` が false のとき（待ちが明けるたび、
-    /// 読む前に見る）。経過は待った時間の和で数える（照会にかかった時間は数えない・試験は待たずに数えられる）。
+    /// 21 回）、待ちが取り消されたとき、最初の確認が確かめられなかった（`.unknown`。待ちの取り消しを含む）とき、
+    /// `keepsChecking` が false のとき（待ちが明けるたび、読む前に見る）。G72 N11: 確かめ直しの中の `.unknown`
+    /// （照会の一時的な失敗など）では止めず、上限まで続ける（取り消されていれば止める）。経過は待った時間の和で数える
+    /// （照会にかかった時間は数えない・試験は待たずに数えられる）。
     static func watchUse(delay: Duration, interval: Duration, limit: Duration,
                          sleep: @Sendable (Duration) async throws -> Void,
                          read: @Sendable () async -> UseOutcome,
@@ -364,7 +366,10 @@ struct ExternalViewerHandoff {
                 report(.used(firstUsedAt: firstUsedAt, viewer: viewer))
                 return
             case .unknown:
-                return
+                // G72 N11: 確かめ直しの中で確かめられなかった（照会の一時的な失敗・記録が見えない）だけなら続ける。
+                // 照会の最中に取り消された・片付けられたなら止める。
+                guard !Task.isCancelled, keepsChecking() else { return }
+                continue
             }
         }
     }

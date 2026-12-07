@@ -198,11 +198,11 @@ final class RemoteLibraryState {
     private func trackViewerUseCheck(_ task: Task<Void, Never>, cancelsOnClose: Bool, handoff: UUID) {
         let id = UUID()
         viewerUseChecks[id] = (task, cancelsOnClose)
-        recheckingViewerHandoffs.insert(handoff)
+        checkingViewerHandoffs.insert(handoff)
         Task { [weak self] in
             await task.value
             self?.viewerUseChecks[id] = nil
-            self?.recheckingViewerHandoffs.remove(handoff)
+            self?.checkingViewerHandoffs.remove(handoff)
             self?.settledViewerHandoffs.remove(handoff)
         }
     }
@@ -2339,14 +2339,14 @@ final class RemoteLibraryState {
     /// 確かめ直しが走っている受け渡しだけを載せ、確かめ直しが止まるとき・終わったときに外す（溜めない）。
     @ObservationIgnored private var settledViewerHandoffs: Set<UUID> = []
     /// 確認（確かめ直しを含む）が走っている受け渡し（`trackViewerUseCheck`）。
-    @ObservationIgnored private var recheckingViewerHandoffs: Set<UUID> = []
+    @ObservationIgnored private var checkingViewerHandoffs: Set<UUID> = []
     /// 試験用: 片付けた受け渡しの記録の数と、確認が走っている受け渡しの数。
     var settledViewerHandoffCountForTesting: Int { settledViewerHandoffs.count }
-    var activeViewerRecheckCountForTesting: Int { recheckingViewerHandoffs.count }
+    var activeViewerCheckCountForTesting: Int { checkingViewerHandoffs.count }
 
     /// 受け渡しを片付けた（ボタン・×）。確かめ直しが走っているときだけ記録する（終わった後に記録すると、もう誰も外さない）。
     private func settleViewerHandoff(_ handoff: UUID) {
-        if recheckingViewerHandoffs.contains(handoff) { settledViewerHandoffs.insert(handoff) }
+        if checkingViewerHandoffs.contains(handoff) { settledViewerHandoffs.insert(handoff) }
     }
 
     /// 「読み込んでいません」の枠を手で閉じる（バナーの ×・ボタンの後）。このお知らせなら、その本の確かめ直しをやめる。

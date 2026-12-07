@@ -2437,6 +2437,55 @@ struct ExternalViewerSyncWiringTests {
         #expect(state.watchNotice.notice?.text == "FakeViewer が本を読み込んでいません")
     }
 
+    /// G72 N11: 確かめ直しの中で 1 度確かめられなくても（照会の一時的な失敗）、輪は続き、後で読まれたら知らせる。
+    @Test func recheckContinuesThroughUnknown() async {
+        final class Script: @unchecked Sendable {
+            private let lock = NSLock()
+            private var queue: [ExternalViewerHandoff.UseOutcome]
+            private var n = 0
+            init(_ queue: [ExternalViewerHandoff.UseOutcome]) { self.queue = queue }
+            var count: Int { lock.withLock { n } }
+            func next() -> ExternalViewerHandoff.UseOutcome {
+                lock.withLock { n += 1; return queue.isEmpty ? .notUsed : queue.removeFirst() }
+            }
+        }
+        let usedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let script = Script([.notUsed, .unknown, .used(firstUsedAt: usedAt, viewer: nil)])
+        let delays = Delays()
+        var reports: [ExternalViewerHandoff.UseOutcome] = []
+        await ExternalViewerHandoff.watchUse(
+            delay: .seconds(15), interval: .seconds(5), limit: .seconds(120),
+            sleep: { delays.append($0) },
+            read: { script.next() },
+            keepsChecking: { true },
+            report: { reports.append($0) })
+        #expect(script.count == 3, "最初の 1 回・確かめられない 1 回・読まれた 1 回")
+        #expect(delays.values == [.seconds(15), .seconds(5), .seconds(5)])
+        #expect(reports == [.notUsed, .used(firstUsedAt: usedAt, viewer: nil)])
+    }
+
+    /// G72 N11: 最初の確認が確かめられない（`.unknown`）ときは、今どおり確かめ直さない。
+    @Test func firstCheckUnknownStillStops() async {
+        final class Reads: @unchecked Sendable {
+            private let lock = NSLock()
+            private var n = 0
+            var count: Int { lock.withLock { n } }
+            func hit() { lock.withLock { n += 1 } }
+        }
+        let reads = Reads()
+        let delays = Delays()
+        var reports: [ExternalViewerHandoff.UseOutcome] = []
+        await ExternalViewerHandoff.watchUse(
+            delay: .seconds(15), interval: .seconds(5), limit: .seconds(120),
+            sleep: { delays.append($0) },
+            read: { reads.hit(); return .unknown },
+            keepsChecking: { true },
+            report: { reports.append($0) })
+        #expect(reads.count == 1)
+        #expect(delays.values == [.seconds(15)])
+        #expect(reports == [.unknown])
+    }
+
     /// お知らせを閉じた（×）: 載っていた本は確かめ直さず（読みもしない）、後で読まれても何も出し直さない。
     @Test func settledBooksAreNotRechecked() async throws {
         let env = try makeEnv(sync: true); defer { env.cleanup() }
@@ -2958,13 +3007,13 @@ struct ExternalViewerSyncWiringTests {
 
         s.testPutManifestHandoff(bookID: 85, value: archiveManifest())
         s.openViewer(book: remoteBook(id: 85, filename: "a.zip", lastPage: 0))
-        try await waitUntil(timeout: Self.waitTimeout) { s.viewerNotice.notice != nil && s.activeViewerRecheckCountForTesting == 0 }
+        try await waitUntil(timeout: Self.waitTimeout) { s.viewerNotice.notice != nil && s.activeViewerCheckCountForTesting == 0 }
         s.closeViewerNotice()
         #expect(s.settledViewerHandoffCountForTesting == 0, "×: 確かめ直しの終わった受け渡しは記録しない")
 
         s.testPutManifestHandoff(bookID: 86, value: archiveManifest())
         s.openViewer(book: remoteBook(id: 86, filename: "b.zip", lastPage: 0))
-        try await waitUntil(timeout: Self.waitTimeout) { s.viewerNotice.notice != nil && s.activeViewerRecheckCountForTesting == 0 }
+        try await waitUntil(timeout: Self.waitTimeout) { s.viewerNotice.notice != nil && s.activeViewerCheckCountForTesting == 0 }
         try #require(s.viewerNotice.notice?.action).perform()
         s.closeViewerNotice()
         #expect(s.settledViewerHandoffCountForTesting == 0, "ボタン: 確かめ直しの終わった受け渡しは記録しない")
