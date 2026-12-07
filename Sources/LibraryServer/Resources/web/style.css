@@ -139,8 +139,6 @@ body {
   font-size: 17px;
   font-weight: 600;
   cursor: pointer;
-  /* B6: keep the label on one line; the row wraps instead (see .modal-actions). */
-  white-space: nowrap;
 }
 
 .btn-primary { background: var(--accent); color: #fff; }
@@ -249,6 +247,12 @@ body {
   flex-wrap: wrap;
   gap: 10px;
   justify-content: flex-end;
+}
+
+/* B6: keep modal button labels on one line; the row wraps instead. */
+.modal-actions .btn-primary,
+.modal-actions .btn-secondary {
+  white-space: nowrap;
 }
 
 /* ---- トースト ---- */
