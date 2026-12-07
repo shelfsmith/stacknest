@@ -52,9 +52,12 @@ public struct WashiEPUBReader: EPUBReading {
             spreads.append(Self.spread(from: info.pageSpread))
         }
         guard EPUBImageBookDetection.isImageBook(simpleImagePaths: paths.map { $0 as String? }) else { return nil }
-        // G72 N9 (2): WashiImageBook の init は向きを解決する。取り消し中に「不明」の向きで作らない。
+        // G72 N9 (2): WashiImageBook の init は向きを解決する。取り消し中に「不明」の向きで作らない
+        // （解決の途中で取り消されても「不明」になるので、作った後にも確かめる）。
         try Task.checkCancellation()
-        return WashiImageBook(publication: pub, imagePaths: paths, spreads: spreads)
+        let book = WashiImageBook(publication: pub, imagePaths: paths, spreads: spreads)
+        try Task.checkCancellation()
+        return book
     }
 
     private func publication(_ url: URL) async throws -> EPUBPublication {
@@ -102,9 +105,12 @@ public struct WashiEPUBReader: EPUBReading {
 
     /// G72 N9 (2): 取り消し中は向きを解決しない。Washi は取り消し中の読み取りで手がかりを失い、
     /// `.fallback`（→ `.unknown`）を返しうるので、「不明」を本の規定として返さず `CancellationError` で抜ける。
+    /// 解決は同期で、途中で取り消されると `.unknown` が普通の結果として返るので、前後で確かめる。
     static func checkedDirection(of pub: EPUBPublication) throws -> ContractReadingDirection {
         try Task.checkCancellation()
-        return resolvedDirection(of: pub)
+        let direction = resolvedDirection(of: pub)
+        try Task.checkCancellation()
+        return direction
     }
 
     /// Washi の `PageSpreadSlot` を rawValue 文字列で写す（enum 名に依存しない）。nil は "none" 扱い。

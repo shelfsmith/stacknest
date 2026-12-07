@@ -57,6 +57,7 @@ struct EPUBReaderWindowVolumeTests {
         }
         c.openSibling = { _ in Issue.record("開いてはいけない") }
         c.perform(.nextVolume)
+        // 1 回目の解決が終わるまで 2 回目の巻送りは無視される。押し直し続け、通った（HUD が出た）ことで終わりを知る。
         try await waitUntil {
             if c.lastHUDNote == nil { c.perform(.nextVolume) }
             return c.lastHUDNote != nil
