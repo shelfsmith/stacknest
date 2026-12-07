@@ -14,9 +14,18 @@ public struct WashiEPUBRenderer: EPUBRendering {
 
     @MainActor
     public func makeReaderView(url: URL, at locator: EPUBLocatorValue?) async throws -> any EPUBReaderViewing {
+        // G72 N9 (3): `WashiEPUBReader.publication(_:)` と同じ形。取り消しは「開けない本」ではないので
+        // cannotOpen に包まずそのまま投げる。Washi の open は Task.detached で開くので呼び手の取り消しが
+        // 伝わらない — 前後で自分で確かめる。
+        try Task.checkCancellation()
         let pub: EPUBPublication
         do { pub = try await EPUBPublication.open(url: url, readStrategy: .alwaysCopy) }
-        catch { throw EPUBAdapterError.cannotOpen("\(type(of: error)): \(error)") }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            try Task.checkCancellation()
+            throw EPUBAdapterError.cannotOpen("\(type(of: error)): \(error)")
+        }
+        try Task.checkCancellation()
         let host = WashiReaderHost()
         // G48-2 smoke fix: ここでは load() しない。Washi は load() 時点の `bounds.size` で
         // 内部 WebView のフレームを決めるため、窓に載る前（frame .zero）に呼ぶと先頭項目

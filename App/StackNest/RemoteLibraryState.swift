@@ -2402,6 +2402,10 @@ final class RemoteLibraryState {
             wireRemoteEPUBWindow(controller)
             ViewerWindowRegistry.shared.finishOpen(identity, controller: controller)
             controller.present()
+        } catch is CancellationError {
+            // G72 N9 (3): 取り消しは「開けない本」ではない。エラーを出さずにやめる。
+            ViewerWindowRegistry.shared.cancelOpen(identity)
+            Self.epubLog.info("openRemoteEPUBReader: cancelled bookID=\(book.id, privacy: .public)")
         } catch RemoteEPUBPrepareError.noRenderer {
             errorText = String(localized: "電子書籍リーダーが使えません")
             ViewerWindowRegistry.shared.cancelOpen(identity)
@@ -2561,6 +2565,9 @@ final class RemoteLibraryState {
         do {
             return .swapIn(try await prepareRemoteEPUBReader(book: dto, initial: m?.epubLocator, version: m?.etag,
                                                              localFile: localFile, holdPersistUntilMoved: m == nil))
+        } catch is CancellationError {
+            // G72 N9 (3): 取り消しは失敗の表示にしない。
+            return .cancelled
         } catch {
             Self.epubLog.warning("resolveRemoteEPUBSibling: prepare failed bookID=\(dto.id, privacy: .public)")
             return .failed

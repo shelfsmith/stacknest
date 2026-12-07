@@ -1204,6 +1204,10 @@ final class AppState {
                 ViewerWindowRegistry.shared.finishOpen(identity, controller: controller)
                 controller.present()
                 self.markAsRead(book: book)   // 画像本と同じ: 開いたら unseen=0・play_date=now
+            } catch is CancellationError {
+                // G72 N9 (3): 取り消しは「開けない本」ではない。外部ビューアへ逃がさず、エラーも出さずにやめる。
+                ViewerWindowRegistry.shared.cancelOpen(identity)
+                Self.logger.info("openEPUBReader: cancelled bookID=\(book.id, privacy: .public)")
             } catch {
                 // G48-2 最終レビュー B: 以前（画像本の BookContentFactory.make と同じ作法）は
                 // 内蔵での開封に失敗すると外部ビューアへフォールバックしていた。ここで
@@ -1282,6 +1286,9 @@ final class AppState {
         guard kind == .textEPUB else { return .reopen(sibling) }
         do {
             return .swapIn(try await prepareEPUBReader(sibling))
+        } catch is CancellationError {
+            // G72 N9 (3): 取り消しは失敗の表示（「次の巻を開けません」）にしない。
+            return .cancelled
         } catch {
             Self.logger.warning("resolveEPUBSibling: makeReaderView failed for bookID=\(sibling.id, privacy: .public): \(String(describing: error), privacy: .public)")
             return .failed

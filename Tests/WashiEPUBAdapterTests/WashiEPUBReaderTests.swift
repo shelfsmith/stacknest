@@ -3,6 +3,7 @@ import Foundation
 import Testing
 import EPUBAdapter
 import EPUBAdapterTestSupport
+import WashiCore
 @testable import WashiEPUBAdapter
 
 @Suite("Washi 実装")
@@ -68,6 +69,58 @@ struct WashiEPUBReaderTests {
             return try await book.imageData(at: 0)
         }
         await #expect(throws: CancellationError.self) { _ = try await task.value }
+    }
+
+    // G72 N9 (2): 向きの解決（Washi の effectiveReadingDirection）は取り消し中に「手がかりなし」へ落ちうる。
+    // 取り消し中に「不明」の向きを返さず、CancellationError で抜ける。
+    @Test("取り消された Task で checkedDirection を呼ぶと CancellationError を投げる")
+    func checkedDirectionThrowsWhenCancelled() async throws {
+        let url = try MinimalEPUB.makeImageBook(in: tmpDir(), pages: 2, direction: "rtl")
+        let pub = try await EPUBPublication.open(url: url, readStrategy: .alwaysCopy)
+        let task = Task { () async throws -> ContractReadingDirection in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try WashiEPUBReader.checkedDirection(of: pub)
+        }
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+    }
+
+    @Test("取り消していなければ checkedDirection は resolvedDirection と同じ値を返す")
+    func checkedDirectionMatchesResolvedWhenNotCancelled() async throws {
+        let url = try MinimalEPUB.makeImageBook(in: tmpDir(), pages: 2, direction: "rtl")
+        let pub = try await EPUBPublication.open(url: url, readStrategy: .alwaysCopy)
+        let checked = try WashiEPUBReader.checkedDirection(of: pub)
+        #expect(checked == WashiEPUBReader.resolvedDirection(of: pub))
+        #expect(checked == .rtl)
+    }
+
+    // G72 N9 (3): makeReaderView も publication(_:) と同じく、取り消しを cannotOpen に包まず
+    // CancellationError で抜ける。Washi の EPUBPublication.open は Task.detached で開くので、呼び手の
+    // 取り消しは伝わらず、そのままでは取り消し中でも reader を作って返してしまう。
+    @Test("取り消された Task で makeReaderView を呼ぶと CancellationError を投げる")
+    @MainActor
+    func makeReaderViewRethrowsCancellation() async throws {
+        let url = try MinimalEPUB.make(in: tmpDir(), title: "開く本", author: nil, withCover: false)
+        let task = Task { @MainActor () async throws -> Bool in
+            withUnsafeCurrentTask { $0?.cancel() }
+            let reader = try await WashiEPUBRenderer().makeReaderView(url: url, at: nil)
+            reader.tearDown()
+            return true
+        }
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+    }
+
+    @Test("開けない本の makeReaderView は cannotOpen を投げる（取り消していないとき）")
+    @MainActor
+    func makeReaderViewWrapsOtherErrors() async throws {
+        let url = try tmpDir().appendingPathComponent("broken.epub")
+        try Data("not a zip".utf8).write(to: url)
+        do {
+            let reader = try await WashiEPUBRenderer().makeReaderView(url: url, at: nil)
+            reader.tearDown()
+            Issue.record("makeReaderView should have thrown")
+        } catch let EPUBAdapterError.cannotOpen(message) {
+            #expect(!message.isEmpty)
+        }
     }
 
     private func tmpDir() throws -> URL {

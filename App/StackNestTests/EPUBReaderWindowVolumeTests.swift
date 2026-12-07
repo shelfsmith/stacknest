@@ -44,6 +44,28 @@ struct EPUBReaderWindowVolumeTests {
         #expect(c.lastHUDNote == "前の巻なし")
     }
 
+    /// G72 N9 (3): 巻の用意が取り消されたら、何も表示せず今の本のまま（「開けません」を出さない）。
+    /// 解決が終わったことは、次の巻送りが通る（`isResolvingSibling` が下りる）ことで確かめる。
+    @Test func cancelledSiblingShowsNothing() async throws {
+        let (c, _) = make()
+        defer { EPUBTestWindowID.clearFrame(c.book.id) }
+        let firstID = c.book.id
+        var calls = 0
+        c.resolveSibling = { _, _ in
+            calls += 1
+            return calls == 1 ? .cancelled : .noSibling
+        }
+        c.openSibling = { _ in Issue.record("開いてはいけない") }
+        c.perform(.nextVolume)
+        try await waitUntil {
+            if c.lastHUDNote == nil { c.perform(.nextVolume) }
+            return c.lastHUDNote != nil
+        }
+        #expect(calls == 2)
+        #expect(c.lastHUDNote == "次の巻なし")
+        #expect(c.book.id == firstID)
+    }
+
     @Test func withoutInjectionShowsNote() {
         let (c, _) = make()
         defer { EPUBTestWindowID.clearFrame(c.book.id) }

@@ -20,7 +20,7 @@ public struct WashiEPUBReader: EPUBReading {
             title: pub.metadata.mainTitle,
             author: pub.metadata.creators.first?.value,
             language: pub.metadata.languages.first,
-            readingDirection: Self.resolvedDirection(of: pub))
+            readingDirection: try Self.checkedDirection(of: pub))
     }
 
     public func coverImageData(url: URL, maxPixelSize: Int) async throws -> Data? {
@@ -52,6 +52,8 @@ public struct WashiEPUBReader: EPUBReading {
             spreads.append(Self.spread(from: info.pageSpread))
         }
         guard EPUBImageBookDetection.isImageBook(simpleImagePaths: paths.map { $0 as String? }) else { return nil }
+        // G72 N9 (2): WashiImageBook の init は向きを解決する。取り消し中に「不明」の向きで作らない。
+        try Task.checkCancellation()
         return WashiImageBook(publication: pub, imagePaths: paths, spreads: spreads)
     }
 
@@ -96,6 +98,13 @@ public struct WashiEPUBReader: EPUBReading {
     static func resolvedDirection(of pub: EPUBPublication) -> ContractReadingDirection {
         let effective = pub.effectiveReadingDirectionSource == .fallback ? "" : pub.effectiveReadingDirection.rawValue
         return direction(declared: pub.readingDirection.rawValue, effective: effective)
+    }
+
+    /// G72 N9 (2): 取り消し中は向きを解決しない。Washi は取り消し中の読み取りで手がかりを失い、
+    /// `.fallback`（→ `.unknown`）を返しうるので、「不明」を本の規定として返さず `CancellationError` で抜ける。
+    static func checkedDirection(of pub: EPUBPublication) throws -> ContractReadingDirection {
+        try Task.checkCancellation()
+        return resolvedDirection(of: pub)
     }
 
     /// Washi の `PageSpreadSlot` を rawValue 文字列で写す（enum 名に依存しない）。nil は "none" 扱い。

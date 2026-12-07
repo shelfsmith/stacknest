@@ -321,6 +321,10 @@ struct OfflineLibraryView: View {
                     self.wireOfflineEPUBWindow(controller, serverID: book.serverID, libraryUUID: book.libraryUUID)
                     ViewerWindowRegistry.shared.finishOpen(identity, controller: controller)
                     controller.present()
+                } catch is CancellationError {
+                    // G72 N9 (3): 取り消しは「開けない本」ではない。外部ビューアへ逃がさず、エラーも出さずにやめる。
+                    ViewerWindowRegistry.shared.cancelOpen(identity)
+                    Self.logger.info("openOffline: cancelled bookID=\(book.bookID, privacy: .public)")
                 } catch {
                     // G54-S2: EPUB の窓を作れなければ外部へ落とす（ローカルと同じ扱い）。
                     Self.logger.warning("openOffline: makeReaderView failed for bookID=\(book.bookID, privacy: .public) path=\(fileURL.path, privacy: .public): \(String(describing: error), privacy: .public) → falling back to external viewer")
@@ -410,6 +414,9 @@ struct OfflineLibraryView: View {
         guard kind == .textEPUB, EPUBAdapter.renderer != nil else { return .reopen(row) }
         do {
             return .swapIn(try await prepareOfflineEPUBReader(store: store, book: sib))
+        } catch is CancellationError {
+            // G72 N9 (3): 取り消しは失敗の表示にしない。
+            return .cancelled
         } catch {
             logger.warning("resolveOfflineEPUBSibling: makeReaderView failed for bookID=\(sib.bookID, privacy: .public): \(String(describing: error), privacy: .public)")
             return .failed

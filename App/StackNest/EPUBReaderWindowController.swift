@@ -90,6 +90,8 @@ final class EPUBReaderWindowController: NSWindowController, NSWindowDelegate, Vi
         case noSibling
         /// 次の巻はテキスト EPUB だが reader を用意できなかった。今の本のまま。
         case failed
+        /// G72 N9 (3): 用意の途中で取り消された。今の本のまま、何も表示しない。
+        case cancelled
 
         /// 使わなかった結果の後始末（用意済みの reader を放す）。
         @MainActor func discard() {
@@ -439,6 +441,8 @@ final class EPUBReaderWindowController: NSWindowController, NSWindowDelegate, Vi
             case .failed:
                 // reader を用意できなかった: 今の本のまま（窓・保存先・reader を変えない）。
                 self.hudNote(direction == .next ? String(localized: "次の巻を開けません") : String(localized: "前の巻を開けません"))
+            case .cancelled:
+                break
             case .reopen(let row):
                 // G54-S3e: 開き直す手段が無ければ窓を閉じない（画像ビューアの `handOverToEPUBReader` と同じ文言）。
                 guard let openSibling = self.openSibling else {
