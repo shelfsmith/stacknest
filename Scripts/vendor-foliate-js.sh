@@ -3,7 +3,7 @@
 # 再実行すると同じ内容になる（コミット・版を固定）。vendor の中身は手で編集しない。
 set -euo pipefail
 COMMIT=78914aef4466eb960965702401634c2cb348e9b1
-ZIPJS_VERSION=2.11.1
+ZIPJS_VERSION=2.25.1
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="$ROOT/Sources/LibraryServer/Resources/web/vendor/foliate-js"
 mkdir -p "$DEST/vendor"

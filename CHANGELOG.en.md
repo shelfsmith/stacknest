@@ -21,11 +21,13 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 - HTTP API: The cover update body may now omit `setCoverImageName` and `setCoverCropRect` (omitted means false, as documented).
 - HTTP API: Scanning watched folders now (`POST /libraries/{lib}/watch/scan-now`) and re-importing them (`…/watch/import-existing`) now return 501 on a server with nothing to run the scan (re-importing then leaves the records unchanged).
 - Scanning the watched folders now also works on the local endpoint (local control) that the CLI and MCP use.
+- The Web reader's zip.js is updated to 2.25.1.
 
 ### Fixed
 
 - Package folders such as apps and StackNest libraries (`.stacknest`) are no longer imported as books.
 - After switching to Dark mode, white stripes no longer linger in the empty part of the list.
+- In the Web reader's book details, button labels no longer wrap on narrow screens.
 
 ## [0.18.0] - 2026-12-06 — In-app automatic updates, handing several books to an external viewer at once, Washi 1.28.0 (Phase G67–G69)
 
