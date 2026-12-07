@@ -341,7 +341,6 @@ def watch_set(library: str, config: dict, *, library_token: str | None = None) -
                         library_token=tok))
 
 
-
 def watch_scan_now(library: str, *, library_token: str | None = None) -> None:
     """Ask the app to scan the library's watched folders now (does not wait for the scan)."""
     _with_library(library, library_token,

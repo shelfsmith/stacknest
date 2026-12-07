@@ -143,6 +143,8 @@ App の文字列カタログは **1 つの日本語キーに 1 つの英訳**し
 | 有効／無効 | On／Off | このライブラリで有効 → On for This Library |
 | サブフォルダ | Subfolder | 選択肢 Don't Import Subfolders／Import Each Subfolder as One Book／Import Subfolder Contents Individually |
 | 既存も取り込む | Import Existing Files | |
+| 取り込み直し（監視フォルダの取り込み済みの記録を消して取り込み直す） | Re-import | CLI `watch import-existing`・MCP `stacknest_watch_import_existing`（G72）。例 “Requested a re-import of the watched folder” |
+| 監視フォルダを今すぐスキャン | Scan the Watched Folders Now | CLI `watch scan-now`・MCP（G72）。文中は小文字 “scan the watched folders now”。完了の文は “Requested a scan of the watched folders” |
 | 厚い本判定閾値 | Thick Book Threshold | ハイフンを付けない |
 | Finder タグ | Finder Tag(s) | |
 | 同期／再照合 | Sync／Re-sync | 今すぐ再照合 → Re-sync Now、メニュー Re-sync Finder Tags。CLI・MCP・ヘルプも Re-sync（Reconcile は使わない） |

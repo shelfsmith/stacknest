@@ -19,7 +19,8 @@
 - HTTP API: 施錠していない書庫の施錠の解除（`DELETE /libraries/{lib}/lock`）では、何も変えないので、設定の変更のイベント（`settingsChanged`）を出さないようにしました。
 - HTTP API: `POST /local/libraries/close` は、アプリの起動が終わっていないときに 400 ではなく 500 を返すようにしました（開くときと同じです）。
 - HTTP API: 表紙の更新の本文で、`setCoverImageName`・`setCoverCropRect` を省けるようにしました（省くと false です。文書のとおりです）。
-- HTTP API: 監視フォルダの今すぐスキャン（`POST /libraries/{lib}/watch/scan-now`）と取り込み直し（`…/watch/import-existing`）は、スキャンを頼む先の無いサーバでは 501 を返すようにしました（取り込み直しは記録を変えません）。CLI・MCP が使う手元の口でも、今すぐスキャンが効くようになりました。
+- HTTP API: 監視フォルダの今すぐスキャン（`POST /libraries/{lib}/watch/scan-now`）と取り込み直し（`…/watch/import-existing`）は、スキャンを頼む先の無いサーバでは 501 を返すようにしました（取り込み直しは記録を変えません）。
+- CLI・MCP が使う手元の口（ローカルコントロール）でも、監視フォルダの今すぐスキャンが効くようになりました。
 
 ### Fixed
 

@@ -276,10 +276,11 @@ def test_watch_scan_now_runs_cli(monkeypatch):
 def test_watch_import_existing_runs_cli(monkeypatch):
     captured = {}
     def fake_run(argv, **k):
-        captured["argv"] = argv; return ""
+        captured["argv"] = argv; captured["token"] = k.get("library_token"); return ""
     monkeypatch.setattr(cli, "run", fake_run)
-    cli.watch_import_existing("M", "F1")
+    cli.watch_import_existing("M", "F1", library_token="T")
     assert captured["argv"] == ["watch", "import-existing", "--library", "M", "--folder-id", "F1"]
+    assert captured["token"] == "T"
 
 
 def test_build_argv_relink():
