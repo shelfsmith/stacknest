@@ -1865,6 +1865,7 @@ paths:
       summary: 書籍を追加（サーバローカルパス・in-place・admin 必須）
       description: |
         サーバローカルの絶対パスのファイルをライブラリに追加する（in-place。コピーはしない）。
+        パッケージ（`.app`・書庫など）のディレクトリは取り込まず `failed` に入る。
         **admin の tier が必要。** 施錠した書庫では書庫の鍵（`X-Library-Token`）が要る。
         1 冊でも追加したら `structureChanged` イベントを出す。
       tags: [Books]

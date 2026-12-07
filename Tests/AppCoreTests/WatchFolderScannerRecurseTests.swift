@@ -61,6 +61,18 @@ struct WatchFolderScannerRecurseTests {
         #expect(!names.contains("inner.cbz"))  // 孫には降りない
     }
 
+    // G72（B12）: archive でも、パッケージのディレクトリ（`.app` など）は 1 冊の候補にしない。
+    @Test func archiveSkipsPackageDirectories() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("g72-wfs-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("x.app"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("book"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("png".utf8).write(to: root.appendingPathComponent("x.app/page01.png"))
+        try Data("png".utf8).write(to: root.appendingPathComponent("book/page01.png"))
+        let cands = WatchFolderScanner.enumerateCandidates(folder: root, mode: .archive)
+        #expect(cands.map(\.lastPathComponent) == ["book"])
+    }
+
     @Test func recurseEmitsInnerFilesOnly() throws {
         let root = try makeFixture(); defer { try? FileManager.default.removeItem(at: root) }
         let cands = WatchFolderScanner.enumerateCandidates(folder: root, mode: .recurse)

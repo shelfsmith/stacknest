@@ -17,6 +17,8 @@ public enum BookImportError: Error, Equatable {
     /// 後から本物のページを追加しても二度と再取込されない永久破損 book になる。
     /// アーカイブファイル（zip/rar 等）の 0-page 挙動は変更しない（本 Finding のスコープ外）。
     case folderHasNoImportablePages
+    /// G72（B12）: パッケージのディレクトリ（`.app`・書庫など）は本として取り込まない。
+    case isPackage
 }
 
 /// headless 取り込みコア。GUI / CLI / サーバ / MCP から再利用できる純粋な Sendable 型。
@@ -111,6 +113,11 @@ public struct BookImporter: Sendable {
             // 存在しないパスをレコード化しない（CLI/API から任意パスを渡せるため検証）。
             guard FileManager.default.fileExists(atPath: url.path) else {
                 result.failed.append((url, BookImportError.fileNotFound))
+                continue
+            }
+            // G72（B12）: パッケージのディレクトリは中に画像があっても本にしない（どの入口から来ても）。
+            if PackageDirectory.isPackage(url) {
+                result.failed.append((url, BookImportError.isPackage))
                 continue
             }
             do {

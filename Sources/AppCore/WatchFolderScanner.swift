@@ -28,7 +28,7 @@ public enum WatchFolderScanner {
 
     /// 監視フォルダ直下の取り込み候補 URL を列挙する（G9b: 3-way）。
     /// - `.topLevelOnly`（ignore）: 直下の**ファイルのみ**（サブフォルダは無視・候補に出ない＝漏れ修正）。
-    /// - `.archive`: 直下の**サブフォルダ各1つ**（=1冊のフォルダ本）＋直下の素ファイルも候補。孫には降りない。
+    /// - `.archive`: 直下の**サブフォルダ各1つ**（=1冊のフォルダ本。パッケージのディレクトリは除く＝G72）＋直下の素ファイルも候補。孫には降りない。
     /// - `.recurse`: 全階層の**ファイル**を個別候補として列挙（従来どおり。ディレクトリ自体は候補にしない）。
     ///
     /// 全モード共通で `.skipsHiddenFiles` によりドットファイル・隠しディレクトリは候補に出ない
@@ -54,7 +54,8 @@ public enum WatchFolderScanner {
             for url in items {
                 let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
                 if isDir {
-                    if mode == .archive { out.append(url) }   // archive のみディレクトリを1冊候補に
+                    // archive のみディレクトリを1冊候補に（G72: パッケージのディレクトリは除く）
+                    if mode == .archive && !PackageDirectory.isPackage(url) { out.append(url) }
                     // topLevelOnly はディレクトリを捨てる＝漏れ修正
                 } else {
                     out.append(url)                            // 両モードとも直下ファイルは候補

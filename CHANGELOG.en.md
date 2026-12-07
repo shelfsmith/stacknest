@@ -7,6 +7,12 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 > **About versioning:** Tagged releases start at `0.8.0`. Earlier work was developed by phase (2.1–2.6) without explicit version numbers. The history before tagging is summarized under "Before 0.8.0 (phase-based, untagged)" at the end of this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Package folders, such as apps and bundles, are no longer imported as books.
+
 ## [0.18.0] - 2026-12-06 — In-app automatic updates, handing several books to an external viewer at once, Washi 1.28.0 (Phase G67–G69)
 
 > StackNest now tells you inside the app when a new version is out and can install it for you.

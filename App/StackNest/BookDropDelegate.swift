@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import SwiftUI
 import UniformTypeIdentifiers
-import AppCore  // BookCategory.registrableExtensions
+import AppCore  // BookCategory.registrableExtensions, PackageDirectory
 
 struct BookDropDelegate: DropDelegate {
     /// Called synchronously when the drop is accepted; returns the handler for the loaded URLs.
@@ -39,13 +39,13 @@ struct BookDropDelegate: DropDelegate {
         info.hasItemsConforming(to: [.fileURL])
     }
 
-    /// 受け付けるか: ディレクトリは無条件、ファイルは標準（`cbt`・`tar` を含む 29 個）か足した拡張子（G64）。
+    /// 受け付けるか: ディレクトリはパッケージ（`.app` など）でなければ通す（G72）、ファイルは標準（`cbt`・`tar` を含む 29 個）か足した拡張子（G64）。
     static func isAcceptable(url: URL, userExtensions: UserExtensionMap) -> Bool {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
             return false
         }
-        if isDir.boolValue { return true }
+        if isDir.boolValue { return !PackageDirectory.isPackage(url) }
         let ext = url.pathExtension.lowercased()
         return BookCategory.registrableExtensions(userExtensions: userExtensions).contains(ext)
     }

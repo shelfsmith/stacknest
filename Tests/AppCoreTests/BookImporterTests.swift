@@ -140,6 +140,30 @@ struct BookImporterTests {
         #expect(topLevelNames.contains("loose.txt"))
     }
 
+    // G72（B12）: パッケージのディレクトリ（`.app` など）は、直下に画像があっても本にしない。
+    // 普通のフォルダは今どおり 1 冊入る（対照）。
+    @Test func packageDirectoryIsFailedNotAdded() async throws {
+        let (importer, db, dir) = try makeImporter()
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("x.app"), withIntermediateDirectories: true)
+        try Self.onePixelPNG().write(to: dir.appendingPathComponent("x.app/page01.png"))
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("Plain"), withIntermediateDirectories: true)
+        try Self.onePixelPNG().write(to: dir.appendingPathComponent("Plain/page01.png"))
+        let app = dir.appendingPathComponent("x.app")
+        let plain = dir.appendingPathComponent("Plain")
+
+        let r = await importer.add(urls: [app], autoClassifyEnabled: false, thickThreshold: 100, preferEPUBTitle: false, userExtensions: [:])
+        #expect(r.addedIDs.isEmpty)
+        #expect(r.failed.count == 1)
+        #expect(r.failed.first?.0 == app)
+        #expect(r.failed.first?.1 as? BookImportError == .isPackage)
+        #expect(try db.fetchAllBooks().count == 0)
+
+        let r2 = await importer.add(urls: [plain], autoClassifyEnabled: false, thickThreshold: 100, preferEPUBTitle: false, userExtensions: [:])
+        #expect(r2.addedIDs.count == 1)
+        #expect(r2.failed.isEmpty)
+        #expect(try db.fetchAllBooks().count == 1)
+    }
+
     // Codex Finding 3: サイズ>0 でも importable な画像が1枚も無いディレクトリ（テキストのみ）は
     // 0-page book として insert してはいけない。dedup が path ベースのため、insert してしまうと
     // 後から本物のページを追加しても二度と再取込されない永久破損 book になる。

@@ -74,4 +74,19 @@ struct BookAddAcceptanceTests {
         // パネルを抜けた後の絞り込みも同じ規則。
         #expect(plain.filter([tgz, djvu, cbz, dir]) == [cbz, dir])
     }
+
+    @Test("G72: パッケージのディレクトリ（.app）はドロップでもパネルでも受け付けない")
+    func packageDirectoryIsRejected() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("g72-pkg-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("x.app"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data("png".utf8).write(to: dir.appendingPathComponent("x.app/page01.png"))
+        let cbz = try file(dir, "a.cbz")
+        let appDir = dir.appendingPathComponent("x.app")
+        #expect(!BookDropDelegate.isAcceptable(url: appDir, userExtensions: [:]), "直下に画像があってもパッケージは弾く")
+        #expect(BookDropDelegate.isAcceptable(url: dir, userExtensions: [:]), "普通のフォルダは今どおり通す")
+        let plain = AddPanelDelegate(userExtensions: [:])
+        #expect(!plain.panel(NSObject(), shouldEnable: appDir))
+        #expect(plain.filter([cbz, dir, appDir]) == [cbz, dir])
+    }
 }
