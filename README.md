@@ -118,7 +118,7 @@ StackNest は新しい版が出ていないかを自動で確認し（およそ 
 - **手動で確認** — StackNest メニュー ▸ **アップデートを確認…**
 - **自動の確認を止める** — 設定 ▸ 一般 ▸ **アップデートを自動で確認する** をオフ
 
-確認では GitHub（このリポジトリの Releases）に接続するだけで、Mac の情報は送りません。新しい版は作者の鍵（EdDSA）で署名してあり、署名が合わないものは入れません。仕組みには [Sparkle](https://sparkle-project.org) を使っています。
+確認では GitHub（このリポジトリの Releases）に接続するだけで、Mac の情報は送りません。新しい版は作者の鍵（EdDSA）で署名してあり、署名が合わないものは入れません。仕組みには [Sparkle](https://github.com/sparkle-project/Sparkle) を使っています。
 
 > **0.17.1 以前の版からは、一度だけ手で入れ替えてください。** 0.17.1 以前の版には自動アップデートの仕組みが無いため、Releases から新しい版を入手してアプリを置き換えます。その後は StackNest が新しい版を知らせます。
 
@@ -399,3 +399,5 @@ MIT — `LICENSE` を参照。
 アプリ内では「StackNest について」（About）の Credits と、ヘルプの「オープンソースと謝辞」に同じ一覧があります。
 ライセンスの全文は、アプリに同梱の `ThirdPartyNotices.txt`（ヘルプの「オープンソースと謝辞」から開けます）にまとめています。
 このファイルは `Scripts/release/generate-third-party-notices.py` が SwiftPM の checkouts から作ります（依存の版を変えたら作り直す）。
+
+関連: [StackNestViewerKit](https://github.com/shelfsmith/StackNestViewerKit)（MIT）— StackNest は使っていませんが、外部ビューアの作者向けの部品です。StackNest は外部ビューアに渡す参照ファイルをこの形式で書きます。
