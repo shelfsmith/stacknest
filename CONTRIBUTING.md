@@ -29,17 +29,24 @@ xcodegen generate --spec App/project.yml
 
 ```bash
 # SPM テスト（StackroomFormat / LibraryStore / ImageCache / ArchiveAdapter）
-swift test --parallel
+swift test --parallel --only-use-versions-from-resolved-file
 
 # macOS App ビルド（Release は Universal、Debug は active arch）
 xcodegen generate --spec App/project.yml
+Scripts/install-app-package-resolved.sh   # App/Package.resolved を生成したプロジェクトへ写す
 xcodebuild \
   -project App/StackNest.xcodeproj \
   -scheme StackNest \
   -configuration Debug \
   -destination 'platform=macOS' \
+  -onlyUsePackageVersionsFromResolvedFile \
   build
 ```
+
+依存の版は CI と同じく固定しています（SPM は `--only-use-versions-from-resolved-file`、`xcodebuild` は
+`-onlyUsePackageVersionsFromResolvedFile`。`Package.resolved`・`App/Package.resolved` と違う版は解決せずに失敗します）。
+`xcodegen generate` の後は毎回 `Scripts/install-app-package-resolved.sh` を実行してください。実行しないと Xcode が
+ルートの `Package.resolved` を読み書きします（`git checkout -- Package.resolved` で戻せます）。
 
 TDD 中の個別テスト絞り込み: `swift test --filter <SuiteName>`。
 

@@ -30,17 +30,25 @@ Re-run after editing `App/project.yml`. CI does this automatically before buildi
 
 ```bash
 # SPM tests (StackroomFormat / LibraryStore / ImageCache / ArchiveAdapter)
-swift test --parallel
+swift test --parallel --only-use-versions-from-resolved-file
 
 # macOS App build (Universal in Release; per-arch active in Debug)
 xcodegen generate --spec App/project.yml
+Scripts/install-app-package-resolved.sh   # copy App/Package.resolved into the generated project
 xcodebuild \
   -project App/StackNest.xcodeproj \
   -scheme StackNest \
   -configuration Debug \
   -destination 'platform=macOS' \
+  -onlyUsePackageVersionsFromResolvedFile \
   build
 ```
+
+Package versions are pinned as in CI (`--only-use-versions-from-resolved-file` for SPM,
+`-onlyUsePackageVersionsFromResolvedFile` for `xcodebuild`): a version different from `Package.resolved` /
+`App/Package.resolved` fails instead of being resolved. Run `Scripts/install-app-package-resolved.sh` after every
+`xcodegen generate`; without it Xcode reads and rewrites the root `Package.resolved`
+(restore it with `git checkout -- Package.resolved`).
 
 For per-test filtering during TDD: `swift test --filter <SuiteName>`.
 
