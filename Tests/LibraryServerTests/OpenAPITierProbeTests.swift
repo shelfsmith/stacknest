@@ -96,7 +96,8 @@ struct OpenAPITierProbeTests {
                 #expect(ok != .forbidden, "\(op.key): 文書は \(tier) だが、\(tier) の鍵で 403（文書の tier が低すぎる）")
                 #expect(ok != .unauthorized, "\(op.key): \(tier) の鍵が通らない（tier を確かめていない）")
                 // GET 以外のちょうどの鍵の呼び出しが成功（2xx）したら、何かを書いたかもしれない。
-                // 書庫の道は 404、/local は 501 で止まる。書庫も closure も持たない `PUT /import-config`（全体の取り込みの既定）は、
+                // 書庫の道は 404、/local は 501 で止まる（監視フォルダの scan-now・import-existing は、この fixture が
+                // 受け口 onScanNowRequested を渡さないので、書庫の解決より前に 501 で止まる）。書庫も closure も持たない `PUT /import-config`（全体の取り込みの既定）は、
                 // 本文が空で `GlobalImportConfigDTO` の decode が 400 を返すことだけが、実際の UserDefaults.standard への
                 // 書き込みを止めている（decoder に既定値が入るとここで落ちる）。
                 // 前後の値の比べ合いにしないのは、ImportConfigEndpointTests が同じ鍵を並行して書き戻すため（比べると揺れる）。

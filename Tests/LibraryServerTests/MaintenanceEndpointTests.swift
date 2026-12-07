@@ -125,6 +125,20 @@ struct MaintenanceEndpointTests {
         #expect(adminCalledUUID == adminLib.uuid)
     }
 
+    /// G72 B19②: 受け口（onScanNowRequested）を渡さない構成では、admin の scan-now は 501（頼む先が無い）。
+    @Test func scanNowWithoutHandlerReturnsNotImplemented() async throws {
+        let fixture = try TestLibraryFixture(name: "SNNoHandler", bookCount: 0)
+        defer { fixture.cleanup() }
+        let lib = fixture.servedLibrary()
+        let app = makeApp(fixture: fixture, adminTier: true, onScanNowRequested: nil)
+        try await app.test(.router) { client in
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/watch/scan-now",
+                method: .post, headers: [.authorization: "Bearer W"]
+            ) { resp in #expect(resp.status == .notImplemented) }
+        }
+    }
+
     // MARK: - G12b-3b: complete-metadata / compress-covers / cancel（admin・非同期ジョブ）
 
     /// POST /maintenance/complete-metadata: edit トークンは 403。

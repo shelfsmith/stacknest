@@ -136,12 +136,19 @@ final class LocalControlController {
         }
     }
 
-    /// 本物のローカル制御サーバを組み、走らせる処理を返す。
-    private static func makeServer(port usedPort: Int, mode: LocalEndpointMode,
-                                   maintenanceRegistry: MaintenanceJobRegistry,
-                                   maintenanceEventFanout: MaintenanceEventFanout,
-                                   viewerRelay: ViewerRelayConfig) -> () async throws -> Void {
-        let config = LibraryServerConfig(
+    /// G72 B19②: 監視フォルダの「今すぐスキャン」を、その書庫を開いている `AppState` で走らせる。
+    /// 手元の口（ここ）と共有サーバ（`ServerController`）の受け口 `onScanNowRequested` が共に呼ぶ。
+    static func scanWatchedFolders(libraryUUID uuid: String) {
+        for state in AppState.activeInstances.allObjects
+        where state.librarySettings?.libraryUUID == uuid {
+            state.scanWatchedFoldersNow()
+        }
+    }
+
+    /// 手元の口の `LibraryServerConfig` を組む（`makeServer` が使う。試験は受け口のつなぎを確かめる）。
+    static func makeConfig(port usedPort: Int, mode: LocalEndpointMode,
+                           viewerRelay: ViewerRelayConfig) -> LibraryServerConfig {
+        LibraryServerConfig(
             host: "127.0.0.1",
             port: usedPort,
             token: UUID().uuidString,                          // 使い捨て read（誰も使わない）
@@ -185,6 +192,11 @@ final class LocalControlController {
             },
             apiOnly: true,  // ローカルエンドポイントはアプリ Web UI を載せず API ドキュメント(Redoc)のみ
             adminTier: true, // B1: ローカルコントロール(loopback)= admin。CLI/MCP は add/trash/ロック/グローバル設定が可能
+            // G72 B19②: 手元の口（CLI／MCP）でも監視フォルダの今すぐスキャン・取り込み直しを受ける。
+            // 受け口が無いと scan-now・import-existing は 501 になる。
+            onScanNowRequested: { uuid in
+                Task { @MainActor in LocalControlController.scanWatchedFolders(libraryUUID: uuid) }
+            },
             sweepRuntimeTempOnStartup: true,  // G21 #6-2: 実サーバ起動経路のみ古い temp を掃除
             // G27b Task7: /local/libraries/open,close はローカル制御(127.0.0.1)にのみ生やす。
             // ServerController（共有サーバ）はこのフラグを立てない ―― それが唯一のゲート
@@ -204,6 +216,14 @@ final class LocalControlController {
             // G60 v3（spec §5.8・試用）: リモートの本を中継する（本専用トークンだけの形でも、全権の形でも）。
             viewerRelay: viewerRelay
         )
+    }
+
+    /// 本物のローカル制御サーバを組み、走らせる処理を返す。
+    private static func makeServer(port usedPort: Int, mode: LocalEndpointMode,
+                                   maintenanceRegistry: MaintenanceJobRegistry,
+                                   maintenanceEventFanout: MaintenanceEventFanout,
+                                   viewerRelay: ViewerRelayConfig) -> () async throws -> Void {
+        let config = makeConfig(port: usedPort, mode: mode, viewerRelay: viewerRelay)
         // 外部レビュー Low 指摘の是正: `SharedMaintenanceRegistry` のコメントは以前から
         // 「`ServerController`／`LocalControlController` はどちらも `maintenanceRegistry:` と
         // `maintenanceEventFanout:` の両方を注入する」と書いていたが、実際に両方注入していたのは

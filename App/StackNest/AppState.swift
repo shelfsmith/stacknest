@@ -2597,7 +2597,12 @@ final class AppState {
         folderWatcher?.reload()
     }
 
-    func scanWatchedFoldersNow() { folderWatcher?.scanNow() }
+    func scanWatchedFoldersNow() {
+        scanWatchedFoldersNowCallCountForTesting += 1
+        folderWatcher?.scanNow()
+    }
+    /// G72 B19②: `scanWatchedFoldersNow()` が呼ばれた回数（試験が受け口の届き先を見るための継ぎ目）。
+    @ObservationIgnored private(set) var scanWatchedFoldersNowCallCountForTesting = 0
 
     /// 初回プレビューで「取り込む」を押した既存候補を即時取り込む。
     /// FolderWatcher のサイズ安定化デバウンス（2 スキャン必要）を待たず、ユーザー確定済みの

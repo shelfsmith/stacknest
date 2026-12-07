@@ -113,13 +113,8 @@ final class ServerController {
             grantsProvider: { GrantStore.list() },  // C-③a: 毎リクエスト現在のグラントを参照（ライブ反映/即時失効）
             onScanNowRequested: { uuid in
                 // G12b-3a: リモートの「今すぐスキャン」を、該当ライブラリを開いているローカル
-                // AppState の FolderWatcher で即時発火する。
-                Task { @MainActor in
-                    for state in AppState.activeInstances.allObjects
-                    where state.librarySettings?.libraryUUID == uuid {
-                        state.scanWatchedFoldersNow()
-                    }
-                }
+                // AppState の FolderWatcher で即時発火する（G72: 手元の口と同じ関数）。
+                Task { @MainActor in LocalControlController.scanWatchedFolders(libraryUUID: uuid) }
             },
             sweepRuntimeTempOnStartup: true,  // G21 #6-2: 実サーバ起動経路のみ古い temp を掃除
             // G60: リモートの本の参照ファイル用に本専用トークンを発行・照合する（`POST …/viewer-token`）。

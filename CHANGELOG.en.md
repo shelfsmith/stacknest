@@ -15,6 +15,7 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 - HTTP API: Removing the lock of a library that is not locked (`DELETE /libraries/{lib}/lock`) no longer sends a settings-changed event (`settingsChanged`), since nothing changes.
 - HTTP API: `POST /local/libraries/close` now returns 500 instead of 400 when the app has not finished starting up (the same as opening).
 - HTTP API: The cover update body may now omit `setCoverImageName` and `setCoverCropRect` (omitted means false, as documented).
+- HTTP API: Scanning watched folders now (`POST /libraries/{lib}/watch/scan-now`) and re-importing them (`…/watch/import-existing`) now return 501 on a server with nothing to run the scan (re-importing then leaves the records unchanged). Scanning now also works on the local endpoint that the CLI and MCP use.
 
 ### Fixed
 

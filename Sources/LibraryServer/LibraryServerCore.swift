@@ -1438,16 +1438,20 @@ public struct LibraryServerCore: Sendable {
             return try Self.buildWatchConfigDTO(lib: lib)
         }
         // G12b-3a: 監視フォルダの今すぐスキャン（admin）。ホストの FolderWatcher を発火。
+        // G72 B19②: 頼む先（onScanNowRequested）が無い口では 501（以前は何もせず 204 を返していた）。
         api.post("libraries/:lib/watch/scan-now") { [self] request, context in
             try context.requireAdmin()
+            guard let onScanNowRequested = config.onScanNowRequested else { throw HTTPError(.notImplemented) }
             let lib = try await resolver.resolveLibrary(request, context)
-            config.onScanNowRequested?(lib.uuid)
+            onScanNowRequested(lib.uuid)
             return HTTPResponse.Status.noContent
         }
         // G12b-3c: 既存フォルダ一括再取込（admin）= 該当 folder の baseline をクリアして scan。
         // dedup が既取込済みファイルの再取込を防ぐため、baseline を空にしても実害はない。
+        // G72 B19②: 頼む先が無い口では、baseline を書き換える前に 501 で止める。
         api.post("libraries/:lib/watch/import-existing") { [self] request, context in
             try context.requireAdmin()
+            guard let onScanNowRequested = self.config.onScanNowRequested else { throw HTTPError(.notImplemented) }
             let lib = try await resolver.resolveLibrary(request, context)
             let req = try await request.decode(as: ImportExistingRequest.self, context: context)
 
@@ -1460,7 +1464,7 @@ public struct LibraryServerCore: Sendable {
             let data = try JSONEncoder().encode(folders)
             try lib.db.setLibrarySetting(key: "watched_folders", value: String(decoding: data, as: UTF8.self))
             self.notifySettingsChanged(lib.uuid)  // ホストが reloadWatchedFolders + reloadFolderWatcher
-            self.config.onScanNowRequested?(lib.uuid)  // G12b-3a と同じ scan 発火経路
+            onScanNowRequested(lib.uuid)  // G12b-3a と同じ scan 発火経路
             return HTTPResponse.Status.noContent
         }
         // A2: ライブラリロック設定（admin）。パスワードを salt+hash で DB に保存。

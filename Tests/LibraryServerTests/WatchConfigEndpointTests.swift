@@ -445,4 +445,32 @@ struct WatchConfigEndpointTests {
             }
         }
     }
+
+    /// G72 B19②: 受け口（onScanNowRequested）を渡さない構成では、admin の import-existing は 501 で、
+    /// DB を書き換える前に止まる（対象フォルダの baseline は要求の前と同じ）。
+    @Test func importExistingWithoutHandlerReturnsNotImplementedAndKeepsBaseline() async throws {
+        let fixture = try TestLibraryFixture(name: "IENoHandler", bookCount: 0)
+        defer { fixture.cleanup() }
+        let existing = [
+            WatchedFolder(id: "F1", path: "/tmp/ie-nh-f1", enabled: true, baseline: ["/tmp/ie-nh-f1/a.zip"])
+        ]
+        let existingJSON = String(decoding: try JSONEncoder().encode(existing), as: UTF8.self)
+        try fixture.db.setLibrarySetting(key: "watched_folders", value: existingJSON)
+        try fixture.db.setLibrarySetting(key: "folder_watch_enabled", value: "true")
+        let lib = fixture.servedLibrary()
+        let body = try JSONEncoder().encode(ImportExistingRequest(folderID: "F1"))
+
+        let app = makeApp(fixture: fixture, adminTier: true, onScanNowRequested: nil)
+        try await app.test(.router) { client in
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/watch/import-existing",
+                method: .post,
+                headers: [.authorization: "Bearer W", .contentType: "application/json"],
+                body: .init(bytes: Array(body))
+            ) { response in
+                #expect(response.status == .notImplemented)
+            }
+        }
+        #expect(try fixture.db.getLibrarySetting(key: "watched_folders") == existingJSON)
+    }
 }

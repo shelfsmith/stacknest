@@ -3169,7 +3169,7 @@ paths:
     post:
       summary: 監視フォルダを今すぐ走査（admin）
       description: |
-        サーバを動かすアプリに、この書庫の監視フォルダを今すぐ走査するよう頼む（終わるのは待たない。頼む先の無い口では何もしない）。
+        サーバを動かすアプリに、この書庫の監視フォルダを今すぐ走査するよう頼む（終わるのは待たない）。頼む先の無い口（アプリにつながっていないサーバ）では 501。
         **admin の tier が必要。** 施錠した書庫では書庫の鍵（`X-Library-Token`）が要る。
       tags: [Settings]
       operationId: scanWatchFoldersNow
@@ -3194,6 +3194,8 @@ paths:
           $ref: '#/components/responses/ForbiddenOrLocked'
         '404':
           $ref: '#/components/responses/NotFound'
+        '501':
+          description: この口には走査を頼む先が無い
         '503':
           $ref: '#/components/responses/LibraryUnavailable'
 
@@ -3203,6 +3205,7 @@ paths:
       description: |
         指定した監視フォルダの baseline（足した時点で既にあったので取り込まないファイル）を空にし、走査を頼む。既に書庫にあるファイルは取り込みの重複の判定で飛ばされる。
         その id の監視フォルダが無ければ 404。`settingsChanged` イベントを出す。
+        頼む先の無い口（アプリにつながっていないサーバ）では、baseline を変えずに 501。
         **admin の tier が必要。** 施錠した書庫では書庫の鍵（`X-Library-Token`）が要る。
       tags: [Settings]
       operationId: importExistingWatchFiles
@@ -3235,6 +3238,8 @@ paths:
           $ref: '#/components/responses/ForbiddenOrLocked'
         '404':
           $ref: '#/components/responses/NotFound'
+        '501':
+          description: この口には走査を頼む先が無い（baseline は変えない）
         '503':
           $ref: '#/components/responses/LibraryUnavailable'
 
