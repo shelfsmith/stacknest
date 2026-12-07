@@ -193,7 +193,7 @@ final class RemoteLibraryState {
         }
     }
 
-    /// `handoff` は、その確認（確かめ直しを含む）が走っている間だけ「確かめ直している受け渡し」に載せる（片付けた記録は、
+    /// `handoff` は、その確認（確かめ直しを含む）が走っている間だけ「確認が走っている受け渡し」に載せる（片付けた記録は、
     /// 確かめ直しが走っている受け渡しにだけ付け、終わったら外す。溜めない・最終レビュー F）。
     private func trackViewerUseCheck(_ task: Task<Void, Never>, cancelsOnClose: Bool, handoff: UUID) {
         let id = UUID()

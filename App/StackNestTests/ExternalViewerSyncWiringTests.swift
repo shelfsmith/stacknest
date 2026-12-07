@@ -2464,6 +2464,29 @@ struct ExternalViewerSyncWiringTests {
         #expect(reports == [.notUsed, .used(firstUsedAt: usedAt, viewer: nil)])
     }
 
+    /// G72 N11: 確かめ直しの中で確かめられず（`.unknown`）、その照会の間に片付けられた（`keepsChecking` が false）なら、
+    /// 次を待たずに止まる。
+    @Test func recheckUnknownStopsWhenNoLongerChecking() async {
+        final class Reads: @unchecked Sendable {
+            private let lock = NSLock()
+            private var n = 0
+            var count: Int { lock.withLock { n } }
+            func hit() { lock.withLock { n += 1 } }
+        }
+        let reads = Reads()
+        let delays = Delays()
+        var reports: [ExternalViewerHandoff.UseOutcome] = []
+        await ExternalViewerHandoff.watchUse(
+            delay: .seconds(15), interval: .seconds(5), limit: .seconds(120),
+            sleep: { delays.append($0) },
+            read: { reads.hit(); return reads.count == 1 ? .notUsed : .unknown },
+            keepsChecking: { reads.count < 2 },
+            report: { reports.append($0) })
+        #expect(reads.count == 2)
+        #expect(delays.values == [.seconds(15), .seconds(5)], "片付けられた後の待ちに入らない")
+        #expect(reports == [.notUsed])
+    }
+
     /// G72 N11: 最初の確認が確かめられない（`.unknown`）ときは、今どおり確かめ直さない。
     @Test func firstCheckUnknownStillStops() async {
         final class Reads: @unchecked Sendable {
@@ -2654,6 +2677,7 @@ struct ExternalViewerSyncWiringTests {
         try await waitUntil(timeout: Self.waitTimeout) { env.confirmed.confirmed(bundleIdentifier: "com.example.fakeviewer") != nil }
         try await Task.sleep(for: .milliseconds(200))
         #expect(s.viewerNotice.notice?.action?.id == noticeB.action?.id, "A が読まれても B のお知らせは残る")
+        #expect(s.viewerNotice.notice?.text == noticeB.text, "文も B のまま")
     }
 
     /// I-2（b）: 直接つなぐ形。お知らせを閉じたら（×）、その本の確かめ直し（照会）をやめる。後から読まれたことにも反応しない。

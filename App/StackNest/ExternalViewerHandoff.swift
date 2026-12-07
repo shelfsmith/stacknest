@@ -343,7 +343,8 @@ struct ExternalViewerHandoff {
     /// 21 回）、待ちが取り消されたとき、最初の確認が確かめられなかった（`.unknown`。待ちの取り消しを含む）とき、
     /// `keepsChecking` が false のとき（待ちが明けるたび、読む前に見る）。G72 N11: 確かめ直しの中の `.unknown`
     /// （照会の一時的な失敗など）では止めず、上限まで続ける（取り消されていれば止める）。経過は待った時間の和で数える
-    /// （照会にかかった時間は数えない・試験は待たずに数えられる）。
+    /// （照会にかかった時間は数えない・試験は待たずに数えられる）。直接つなぐ形で照会の失敗（時間切れ）が続くと、
+    /// 実際の経過は `limit`（120 秒）を超えうる（数えるのは待った時間だけ）。
     static func watchUse(delay: Duration, interval: Duration, limit: Duration,
                          sleep: @Sendable (Duration) async throws -> Void,
                          read: @Sendable () async -> UseOutcome,
