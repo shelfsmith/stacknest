@@ -164,6 +164,30 @@ struct BookImporterTests {
         #expect(try db.fetchAllBooks().count == 1)
     }
 
+    // 0.18.1 のレビュー: パッケージを指すシンボリックリンクも、入口（add）で `.isPackage` として弾く。
+    // 普通のフォルダを指すリンクは今どおり 1 冊入る（対照）。
+    @Test func symlinkToPackageDirectoryIsFailedNotAdded() async throws {
+        let (importer, db, dir) = try makeImporter()
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir.appendingPathComponent("x.app"), withIntermediateDirectories: true)
+        try Self.onePixelPNG().write(to: dir.appendingPathComponent("x.app/page01.png"))
+        try fm.createDirectory(at: dir.appendingPathComponent("Plain"), withIntermediateDirectories: true)
+        try Self.onePixelPNG().write(to: dir.appendingPathComponent("Plain/page01.png"))
+        let linkToApp = dir.appendingPathComponent("link-to-app")
+        let linkToPlain = dir.appendingPathComponent("link-to-plain")
+        try fm.createSymbolicLink(at: linkToApp, withDestinationURL: dir.appendingPathComponent("x.app"))
+        try fm.createSymbolicLink(at: linkToPlain, withDestinationURL: dir.appendingPathComponent("Plain"))
+
+        let r = await importer.add(urls: [linkToApp], autoClassifyEnabled: false, thickThreshold: 100, preferEPUBTitle: false, userExtensions: [:])
+        #expect(r.addedIDs.isEmpty)
+        #expect(r.failed.first?.1 as? BookImportError == .isPackage)
+        #expect(try db.fetchAllBooks().count == 0)
+
+        let r2 = await importer.add(urls: [linkToPlain], autoClassifyEnabled: false, thickThreshold: 100, preferEPUBTitle: false, userExtensions: [:])
+        #expect(r2.addedIDs.count == 1)
+        #expect(try db.fetchAllBooks().count == 1)
+    }
+
     // Codex Finding 3: サイズ>0 でも importable な画像が1枚も無いディレクトリ（テキストのみ）は
     // 0-page book として insert してはいけない。dedup が path ベースのため、insert してしまうと
     // 後から本物のページを追加しても二度と再取込されない永久破損 book になる。

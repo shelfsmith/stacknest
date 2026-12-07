@@ -17,6 +17,7 @@ Xcode プロジェクトはリポジトリに**コミットされていません
 
 ```bash
 xcodegen generate --spec App/project.yml
+Scripts/install-app-package-resolved.sh   # 依存の版を CI と同じに固定する（下の「ワークフロー」の 3）
 ```
 
 `App/project.yml` を編集したら再実行してください。CI はビルド前に自動で実行します。

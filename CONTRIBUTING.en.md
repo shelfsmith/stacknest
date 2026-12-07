@@ -18,6 +18,7 @@ The Xcode project is **not** committed to the repository. Generate it locally:
 
 ```bash
 xcodegen generate --spec App/project.yml
+Scripts/install-app-package-resolved.sh   # pin package versions as CI does (step 3 under "Workflow" below)
 ```
 
 Re-run after editing `App/project.yml`. CI does this automatically before building.
