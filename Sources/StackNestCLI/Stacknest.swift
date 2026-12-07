@@ -646,8 +646,12 @@ struct WatchScanNow: ParsableCommand {
         let ep = try resolveEndpoint(common: common); let client = APIClient(endpoint: ep)
         let lib = try resolveLibrary(client: client, libArg: common.library)
         try client.watchScanNow(uuid: lib.id)
-        print(L10n.text("監視フォルダのスキャンを頼みました"))
+        if let message = Self.doneMessage(json: common.json) { print(message) }
     } }
+    /// 終わりの確認の文。`--json` では出さない（本文の無い応答。`set` と同じ）。
+    static func doneMessage(json: Bool) -> String? {
+        json ? nil : L10n.text("監視フォルダのスキャンを頼みました")
+    }
 }
 /// G72 B19②: 監視フォルダ 1 つの取り込み済みの記録を消し、中のファイルを取り込み直させる（admin）。
 struct WatchImportExisting: ParsableCommand {
@@ -660,8 +664,12 @@ struct WatchImportExisting: ParsableCommand {
         let ep = try resolveEndpoint(common: common); let client = APIClient(endpoint: ep)
         let lib = try resolveLibrary(client: client, libArg: common.library)
         try client.watchImportExisting(uuid: lib.id, folderID: folderID)
-        print(L10n.format("監視フォルダの取り込み直しを頼みました (folder=%@)", folderID))
+        if let message = Self.doneMessage(folderID: folderID, json: common.json) { print(message) }
     } }
+    /// 終わりの確認の文。`--json` では出さない（本文の無い応答。`set` と同じ）。
+    static func doneMessage(folderID: String, json: Bool) -> String? {
+        json ? nil : L10n.format("監視フォルダの取り込み直しを頼みました (folder=%@)", folderID)
+    }
 }
 
 // MARK: - lock グループ
