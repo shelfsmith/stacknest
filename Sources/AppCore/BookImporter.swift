@@ -17,7 +17,7 @@ public enum BookImportError: Error, Equatable {
     /// 後から本物のページを追加しても二度と再取込されない永久破損 book になる。
     /// アーカイブファイル（zip/rar 等）の 0-page 挙動は変更しない（本 Finding のスコープ外）。
     case folderHasNoImportablePages
-    /// G72（B12）: パッケージのディレクトリ（`.app`・書庫など）は本として取り込まない。
+    /// G72（B12）: パッケージのディレクトリ（`.app`・StackNest のライブラリ（`.stacknest`）など）は本として取り込まない。
     case isPackage
 }
 

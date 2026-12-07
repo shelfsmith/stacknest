@@ -78,8 +78,9 @@ struct BookAddAcceptanceTests {
     @Test("G72: パッケージのディレクトリ（.app）はドロップでもパネルでも受け付けない")
     func packageDirectoryIsRejected() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("g72-pkg-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir.appendingPathComponent("x.app"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("x.app"), withIntermediateDirectories: true)
         try Data("png".utf8).write(to: dir.appendingPathComponent("x.app/page01.png"))
         let cbz = try file(dir, "a.cbz")
         let appDir = dir.appendingPathComponent("x.app")
