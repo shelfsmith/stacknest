@@ -341,6 +341,22 @@ def watch_set(library: str, config: dict, *, library_token: str | None = None) -
                         library_token=tok))
 
 
+
+def watch_scan_now(library: str, *, library_token: str | None = None) -> None:
+    """Ask the app to scan the library's watched folders now (does not wait for the scan)."""
+    _with_library(library, library_token,
+        lambda tok: run(build_argv("watch", sub="scan-now", library=library, json_output=False),
+                        library_token=tok))
+
+
+def watch_import_existing(library: str, folder_id: str, *, library_token: str | None = None) -> None:
+    """Clear one watched folder's import record and import its files again.
+    folder_id is the folder's `id` from watch_get."""
+    _with_library(library, library_token,
+        lambda tok: run(build_argv("watch", sub="import-existing", library=library,
+                                   flags={"folder-id": folder_id}, json_output=False),
+                        library_token=tok))
+
 # --- Lock ---
 
 def lock_set(library: str, password: str, *, current_password: str | None = None,

@@ -252,6 +252,36 @@ def test_build_argv_group_watch_set():
     assert "--config-json" in argv
 
 
+def test_build_argv_group_watch_scan_now():
+    argv = cli.build_argv("watch", sub="scan-now", library="M", json_output=False)
+    assert argv == ["watch", "scan-now", "--library", "M"]
+
+
+def test_build_argv_group_watch_import_existing():
+    argv = cli.build_argv("watch", sub="import-existing", library="M",
+                          flags={"folder-id": "F1"}, json_output=False)
+    assert argv == ["watch", "import-existing", "--library", "M", "--folder-id", "F1"]
+
+
+def test_watch_scan_now_runs_cli(monkeypatch):
+    captured = {}
+    def fake_run(argv, **k):
+        captured["argv"] = argv; captured["token"] = k.get("library_token"); return ""
+    monkeypatch.setattr(cli, "run", fake_run)
+    cli.watch_scan_now("M", library_token="T")
+    assert captured["argv"] == ["watch", "scan-now", "--library", "M"]
+    assert captured["token"] == "T"
+
+
+def test_watch_import_existing_runs_cli(monkeypatch):
+    captured = {}
+    def fake_run(argv, **k):
+        captured["argv"] = argv; return ""
+    monkeypatch.setattr(cli, "run", fake_run)
+    cli.watch_import_existing("M", "F1")
+    assert captured["argv"] == ["watch", "import-existing", "--library", "M", "--folder-id", "F1"]
+
+
 def test_build_argv_relink():
     argv = cli.build_argv("relink", library="M", book_id=7, flags={"new-path": "/x.zip"})
     assert argv[0] == "relink"

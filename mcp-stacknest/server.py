@@ -193,6 +193,27 @@ def stacknest_watch_set(library: str, config: dict, library_token: str | None = 
     return "watch config updated"
 
 
+@mcp.tool()
+def stacknest_watch_scan_now(library: str, library_token: str | None = None) -> str:
+    """Ask the app to scan the library's watched folders now (admin). Returns without waiting for the scan.
+    The library must be open in the app; the scan imports new files the same way the folder watcher does.
+    library_token is a locked library's unlock token (the session cache is used automatically when omitted)."""
+    cli.watch_scan_now(library, library_token=library_token)
+    return "watched-folder scan requested"
+
+
+@mcp.tool()
+def stacknest_watch_import_existing(library: str, folder_id: str, library_token: str | None = None) -> str:
+    """Re-import the files already in one watched folder (admin).
+    Clears that folder's import record (the list of files that were there when the folder was added and
+    were therefore skipped), then scans, so every file in the folder is treated as new and imported.
+    Files already in the library are still skipped by duplicate detection.
+    folder_id is the folder's `id` from stacknest_watch_get.
+    library_token is a locked library's unlock token (the session cache is used automatically when omitted)."""
+    cli.watch_import_existing(library, folder_id, library_token=library_token)
+    return f"re-import requested for watched folder {folder_id}"
+
+
 # --- Lock ---
 
 @mcp.tool()

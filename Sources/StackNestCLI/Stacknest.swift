@@ -614,7 +614,7 @@ struct ShelfRemoveBooks: ParsableCommand {
 // MARK: - watch グループ
 
 struct Watch: ParsableCommand {
-    static let configuration = CommandConfiguration(commandName: "watch", abstract: L10n.text("監視フォルダ設定"), subcommands: [WatchGet.self, WatchSet.self])
+    static let configuration = CommandConfiguration(commandName: "watch", abstract: L10n.text("監視フォルダ設定"), subcommands: [WatchGet.self, WatchSet.self, WatchScanNow.self, WatchImportExisting.self])
 }
 struct WatchGet: ParsableCommand {
     static let configuration = CommandConfiguration(commandName: "get")
@@ -635,6 +635,32 @@ struct WatchSet: ParsableCommand {
         let cfg = try JSONDecoder().decode(WatchConfigDTO.self, from: Data(configJSON.utf8))
         let body = try JSONEncoder().encode(cfg)
         print(String(data: try client.watchPut(uuid: lib.id, configJSON: body), encoding: .utf8) ?? "")
+    } }
+}
+
+/// G72 B19②: 監視フォルダの今すぐスキャンを頼む（admin。終わるのは待たない）。
+struct WatchScanNow: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "scan-now", abstract: L10n.text("監視フォルダを今すぐスキャンする"))
+    @OptionGroup var common: CommonOptions
+    func run() throws { try mappingAPIErrors {
+        let ep = try resolveEndpoint(common: common); let client = APIClient(endpoint: ep)
+        let lib = try resolveLibrary(client: client, libArg: common.library)
+        try client.watchScanNow(uuid: lib.id)
+        print(L10n.text("監視フォルダのスキャンを頼みました"))
+    } }
+}
+/// G72 B19②: 監視フォルダ 1 つの取り込み済みの記録を消し、中のファイルを取り込み直させる（admin）。
+struct WatchImportExisting: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "import-existing",
+        abstract: L10n.text("監視フォルダの取り込み済みの記録を消して、中のファイルを取り込み直す"))
+    @OptionGroup var common: CommonOptions
+    @Option(name: [.customLong("folder-id")], help: ArgumentHelp(L10n.text("監視フォルダの ID（watch get の各フォルダの id）"))) var folderID: String
+    func run() throws { try mappingAPIErrors {
+        let ep = try resolveEndpoint(common: common); let client = APIClient(endpoint: ep)
+        let lib = try resolveLibrary(client: client, libArg: common.library)
+        try client.watchImportExisting(uuid: lib.id, folderID: folderID)
+        print(L10n.format("監視フォルダの取り込み直しを頼みました (folder=%@)", folderID))
     } }
 }
 

@@ -9,6 +9,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- CLI（`stacknest watch scan-now`・`watch import-existing --folder-id <id>`）と MCP（`stacknest_watch_scan_now`・`stacknest_watch_import_existing`）から、監視フォルダの今すぐスキャンと取り込み直しを頼めるようにしました。
+
 ### Changed
 
 - HTTP API: 書庫ごとの取り込みの設定の変更（`PUT /libraries/{lib}/import-config`）は、収めた値（`thickBookThreshold` は 5〜100）を応答に返すようにしました（続く取得と同じ値です）。

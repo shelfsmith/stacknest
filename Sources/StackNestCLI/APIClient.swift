@@ -80,8 +80,11 @@ struct APIClient {
 
     private func request(_ url: URL, method: String = "GET",
                          body: Data? = nil, timeout: TimeInterval? = nil) throws -> Data {
-        let req = makeRequest(url, method: method, body: body, timeout: timeout)
+        try send(makeRequest(url, method: method, body: body, timeout: timeout))
+    }
 
+    /// 組み立て済みのリクエストを送る（`request(_:...)` と、組み立てを試験する命令が使う）。
+    private func send(_ req: URLRequest) throws -> Data {
         var result: Result<Data, Error>?
         let sema = DispatchSemaphore(value: 0)
         URLSession.shared.dataTask(with: req) { data, response, error in
@@ -216,6 +219,20 @@ struct APIClient {
     func watchGet(uuid: String) throws -> Data { try request(makeURL("/libraries/\(uuid)/watch-config")) }
     func watchPut(uuid: String, configJSON: Data) throws -> Data {
         try request(makeURL("/libraries/\(uuid)/watch-config"), method: "PUT", body: configJSON)
+    }
+    /// G72 B19②: POST /libraries/{uuid}/watch/scan-now（本文なし・admin）。
+    func makeWatchScanNowRequest(uuid: String) -> URLRequest {
+        makeRequest(makeURL("/libraries/\(uuid)/watch/scan-now"), method: "POST")
+    }
+    func watchScanNow(uuid: String) throws { _ = try send(makeWatchScanNowRequest(uuid: uuid)) }
+    /// G72 B19②: POST /libraries/{uuid}/watch/import-existing（`ImportExistingRequest`・admin）。
+    /// その監視フォルダの取り込み済みの記録（baseline）を消し、中のファイルを取り込み直させる。
+    func makeWatchImportExistingRequest(uuid: String, folderID: String) throws -> URLRequest {
+        let body = try encoder.encode(ImportExistingRequest(folderID: folderID))
+        return makeRequest(makeURL("/libraries/\(uuid)/watch/import-existing"), method: "POST", body: body)
+    }
+    func watchImportExisting(uuid: String, folderID: String) throws {
+        _ = try send(makeWatchImportExistingRequest(uuid: uuid, folderID: folderID))
     }
     /// G27a Task6: `currentPassword` は既存ロックの変更時のみ必須（新規設定時は nil で良い）。
     func lockSet(uuid: String, password: String, currentPassword: String? = nil) throws {

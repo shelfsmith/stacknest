@@ -9,6 +9,10 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 ## [Unreleased]
 
+### Added
+
+- The CLI (`stacknest watch scan-now`, `watch import-existing --folder-id <id>`) and MCP (`stacknest_watch_scan_now`, `stacknest_watch_import_existing`) can now ask for a scan of the watched folders now and for a re-import of a watched folder.
+
 ### Changed
 
 - HTTP API: Changing a library's import settings (`PUT /libraries/{lib}/import-config`) now returns the stored values, with `thickBookThreshold` kept within 5–100 (the same values a following GET returns).

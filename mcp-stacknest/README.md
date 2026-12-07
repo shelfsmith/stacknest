@@ -91,6 +91,8 @@ After registering, restart Claude Code to load the MCP.
 
 - `stacknest_watch_get(library)` — get the watched-folder settings.
 - `stacknest_watch_set(library, config)` — update the watched-folder settings. `config` has the shape `{"folders":["/path"],"preset":"standard"}`.
+- `stacknest_watch_scan_now(library)` — ask the app to scan the watched folders now (admin; does not wait).
+- `stacknest_watch_import_existing(library, folder_id)` — clear one watched folder's import record and import its files again (admin). `folder_id` is the folder's `id` from `stacknest_watch_get`.
 
 ### Lock
 
