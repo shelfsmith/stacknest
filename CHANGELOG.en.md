@@ -7,7 +7,9 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 > **About versioning:** Tagged releases start at `0.8.0`. Earlier work was developed by phase (2.1–2.6) without explicit version numbers. The history before tagging is summarized under "Before 0.8.0 (phase-based, untagged)" at the end of this file.
 
-## [Unreleased]
+## [0.18.1] - 2026-12-07 — Small fixes and test reliability (Phase G70–G73)
+
+> The first version delivered by the in-app update after 0.18.0. It holds no large behavior changes, only small fixes and documentation upkeep.
 
 ### Added
 
@@ -22,11 +24,12 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 - HTTP API: Scanning watched folders now (`POST /libraries/{lib}/watch/scan-now`) and re-importing them (`…/watch/import-existing`) now return 501 on a server with nothing to run the scan (re-importing then leaves the records unchanged).
 - Scanning the watched folders now also works on the local endpoint (local control) that the CLI and MCP use.
 - The Web reader's zip.js is updated to 2.25.1.
+- The released app no longer contains the code-coverage instrumentation used for testing (0.18.0 and earlier included it).
 - The "External Viewer" help section is shorter; the details for developers of external viewers are left to the StackNestViewerKit documentation.
 
 ### Fixed
 
-- Package folders such as apps and StackNest libraries (`.stacknest`) are no longer imported as books.
+- Package folders such as apps and StackNest libraries (`.stacknest`) are no longer imported as books (symbolic links to packages included).
 - After switching to Dark mode, white stripes no longer linger in the empty part of the list.
 - In the Web reader's book details, button labels no longer wrap on narrow screens.
 
