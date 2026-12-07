@@ -16,8 +16,11 @@ public enum ListUpdate: Equatable, Sendable {
 /// G62（spec §6.4）: 表が今出している並び・AppState の並び・変わった本から、表の更新の仕方を決める純粋な関数。
 /// 前提が崩れたら（件数が違う・変わった本が多すぎる・変わっていない本どうしの順が違う）`.full` に落ちる（安全側）。
 public enum ListUpdatePlanner {
-    /// これより多くの本が変わったら、行ごとに直さず全体を作り直す。
-    public static let maxChangedRows = 64
+    /// 並びが変わらないとき、これより多くの本が変わったら行ごとに直さず全体を作り直す。
+    public static let maxReloadRows = 64
+    /// 並びが変わったとき、これより多くの本が動いたら入れ直さず全体を作り直す。
+    /// G72（spec §4.4）: 入れ直しは 1 行あたり約 4 ms（作り直しは約 97 ms）なので、作り直しより低い。
+    public static let maxReinsertRows = 16
 
     /// - Parameters:
     ///   - displayed: 表が今出している本の ID の並び。
@@ -33,8 +36,9 @@ public enum ListUpdatePlanner {
             for (row, id) in current.enumerated() where changed.contains(id) { newRows.insert(row) }
         }
         if oldRows.isEmpty && newRows.isEmpty { return displayed == current ? .unchanged : .full }
-        if oldRows.count != newRows.count || newRows.count > maxChangedRows { return .full }
-        if displayed == current { return .reloadRows(newRows) }
+        if oldRows.count != newRows.count { return .full }
+        if displayed == current { return newRows.count > maxReloadRows ? .full : .reloadRows(newRows) }
+        if newRows.count > maxReinsertRows { return .full }
         let restOld = displayed.enumerated().lazy.filter { !oldRows.contains($0.offset) }.map(\.element)
         let restNew = current.enumerated().lazy.filter { !newRows.contains($0.offset) }.map(\.element)
         guard restOld.elementsEqual(restNew) else { return .full }

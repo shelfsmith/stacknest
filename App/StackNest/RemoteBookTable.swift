@@ -25,6 +25,12 @@ final class RemoteKeyTableView: NSTableView {
         pending?()
     }
 
+    /// G72（B7・spec §4.3）: ダークへ切り替えた後に空いた部分の縞が白いまま残らないよう描き直す。
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        redrawForAppearanceChange()
+    }
+
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
         case 36, 76:   // Return / テンキー Enter

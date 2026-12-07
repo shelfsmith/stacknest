@@ -58,6 +58,24 @@ struct ListUpdatePlannerTests {
                 == .reloadRows(IndexSet(0..<64)))
     }
 
+    /// G72（B16・spec §4.4）: 入れ直しは 1 行あたりが重いので、上限は作り直し（64）より低い 16。
+    @Test func reinsertCapIsSixteen() {
+        let ids = Array(1...100)
+        // 先頭の n 冊を末尾へ動かす（変わっていない本どうしの順は保つ）
+        func moved(_ n: Int) -> [Int] { Array(ids.dropFirst(n)) + Array(ids.prefix(n)) }
+        let sixteen = ListUpdatePlanner.plan(displayed: ids, current: moved(16), changed: Set(1...16), structureChanged: false)
+        #expect(sixteen == .reinsert(remove: IndexSet(0..<16), insert: IndexSet(84..<100)))
+        #expect(applied(sixteen, displayed: ids, current: moved(16)) == moved(16))
+        #expect(ListUpdatePlanner.plan(displayed: ids, current: moved(17), changed: Set(1...17), structureChanged: false) == .full)
+    }
+
+    /// G72: 並びが変わらない作り直しは、入れ直しの上限を超えても行ごとのまま（上限は 64）。
+    @Test func reloadStaysRowLevelAboveTheReinsertCap() {
+        let ids = Array(1...100)
+        #expect(ListUpdatePlanner.plan(displayed: ids, current: ids, changed: Set(1...40), structureChanged: false)
+                == .reloadRows(IndexSet(0..<40)))
+    }
+
     @Test func nothingToDo() {
         let ids = Array(1...5)
         #expect(ListUpdatePlanner.plan(displayed: ids, current: ids, changed: [], structureChanged: false) == .unchanged)

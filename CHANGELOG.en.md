@@ -12,6 +12,7 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 ### Fixed
 
 - Package folders such as apps and StackNest libraries (`.stacknest`) are no longer imported as books.
+- After switching to Dark mode, white stripes no longer linger in the empty part of the list.
 
 ## [0.18.0] - 2026-12-06 — In-app automatic updates, handing several books to an external viewer at once, Washi 1.28.0 (Phase G67–G69)
 

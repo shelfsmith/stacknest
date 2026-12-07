@@ -3,6 +3,15 @@ import AppKit
 import SwiftUI
 import AppCore
 
+extension NSTableView {
+    /// G72（B7・spec §4.3）: 外観が変わったとき、表と、空いた部分の縞を描くクリップビュー・スクロールビューを描き直す。
+    func redrawForAppearanceChange() {
+        needsDisplay = true
+        enclosingScrollView?.contentView.needsDisplay = true
+        enclosingScrollView?.needsDisplay = true
+    }
+}
+
 /// NSTableView subclass that defers Coordinator.syncFromAppState calls until
 /// super.mouseDown returns.
 ///
@@ -14,6 +23,12 @@ import AppCore
 /// never fires. Phase 2.4a-table-fix R5 (#17).
 /// G62: テストが更新の呼び出しを数える派生（`CountingTableView`）を作るため `final` を外した。
 class GatedTableView: NSTableView {
+    /// G72（B7・spec §4.3）: ダークへ切り替えた後に空いた部分の縞が白いまま残らないよう描き直す。
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        redrawForAppearanceChange()
+    }
+
     /// True while AppKit is processing a mouse click (between mouseDown enter
     /// and super.mouseDown returning). Coordinator.syncFromAppState consults
     /// this and buffers its work via `pendingPostClickSync` instead of mutating
