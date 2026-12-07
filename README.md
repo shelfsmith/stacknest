@@ -243,7 +243,7 @@ open ~/Library/Developer/Xcode/DerivedData/StackNest-*/Build/Products/Debug/Stac
 
 **読書位置の同期（対応アプリのみ）**: **設定 ▸ 表示 ▸ 外部ビューア** の「StackNest と読書位置を同期する（対応アプリのみ）」を ON にすると、対応した外部ビューアに本ごとの参照ファイル（`.stacknestbook`）を渡し、読み進めたページを StackNest に書き戻してもらいます。参照ファイルの形式・API・中継・まとめて渡すときの組は [StackNestViewerKit の形式の文書](https://github.com/shelfsmith/StackNestViewerKit/blob/main/Documentation/BookReferenceFormat.md) にあります。ここには利用者の側から見た動きを、その文書に無いものを中心に書きます。
 
-- ON のあいだは、ローカルコントロールが OFF でも、この Mac の中だけの受け口（127.0.0.1）が本専用のトークンを受け付けます（ローカルコントロールが ON のときは、これまでどおり動きます）。
+- 同期が ON のあいだは、ローカルコントロールが OFF でも、この Mac の中だけの受け口（127.0.0.1）が本専用のトークンを受け付けます（ローカルコントロールが ON のときは、これまでどおり動きます）。
 - 複数の本を選んで開くと、同じ外部ビューアへ渡す本はまとめて 1 回で渡します。本の用意に時間がかかるとき（ネットワーク上の書庫など）は、2 秒ごとに、それまでに用意できた本を先に渡します。
 - リモートの本を外部ビューアに渡したときも、読んでいるあたりのページを裏で先読みします。**設定 ▸ 表示 ▸ リモートキャッシュ** の「開いた本を全ページ先読みする（帯域・容量を使用）」は内蔵ビューアと同じ設定で、読んでいる途中に切り替えても効きます。
 - 同期の準備ができなかったときは、通常、ローカルの本はファイルのまま、リモートの本は内蔵ビューアで開き、理由を表示します（相手が古い StackNest のときは、理由を出さずに内蔵ビューアで開きます）。解錠した後に書庫のパスワードが変わった（または施錠された）ときは何も開かず、解錠し直すよう求めます。
@@ -400,4 +400,4 @@ MIT — `LICENSE` を参照。
 ライセンスの全文は、アプリに同梱の `ThirdPartyNotices.txt`（ヘルプの「オープンソースと謝辞」から開けます）にまとめています。
 このファイルは `Scripts/release/generate-third-party-notices.py` が SwiftPM の checkouts から作ります（依存の版を変えたら作り直す）。
 
-関連: [StackNestViewerKit](https://github.com/shelfsmith/StackNestViewerKit)（MIT）— StackNest は使っていませんが、外部ビューアの作者向けの部品です。StackNest は外部ビューアに渡す参照ファイルをこの形式で書きます。
+関連: [StackNestViewerKit](https://github.com/shelfsmith/StackNestViewerKit)（MIT）— StackNest は使っていませんが、外部ビューアの作者向けの部品です。StackNest は外部ビューアに渡す参照ファイルを、この部品が読む形式で書きます。
