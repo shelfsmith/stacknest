@@ -481,8 +481,7 @@ public struct RemoteLibraryClient: Sendable {
     /// G17 T6b: 特定ページの単頁/見開き override をサーバへ POST する（RW トークン必須）。
     /// mode: 0=forcePair / 1=forceSolo / nil=クリア（自動判定に戻す）。
     public func setPageOverride(libraryUUID: String, bookID: Int, page: Int, mode: Int?, libraryToken: String?) async throws {
-        struct PageLayoutBody: Encodable { let page: Int; let mode: Int? }
-        let body = try JSONEncoder().encode(PageLayoutBody(page: page, mode: mode))
+        let body = try JSONEncoder().encode(PageLayoutRequestBody(page: page, mode: mode))
         let url = makeURL("libraries/\(libraryUUID)/books/\(bookID)/page-layout")
         _ = try await send(request(url, method: "POST", libraryToken: libraryToken, body: body, contentType: "application/json"))
     }

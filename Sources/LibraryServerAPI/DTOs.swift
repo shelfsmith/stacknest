@@ -558,6 +558,30 @@ public struct CoverUpdateRequest: Codable, Sendable {
         self.coverImageName = coverImageName; self.setCoverImageName = setCoverImageName
         self.coverCropRect = coverCropRect; self.setCoverCropRect = setCoverCropRect
     }
+    private enum CodingKeys: String, CodingKey {
+        case coverImageName, setCoverImageName, coverCropRect, setCoverCropRect
+    }
+    /// G72: 文書のとおり `setCoverImageName`・`setCoverCropRect` は省ける（省いたら false＝その項目は変えない）。
+    /// 合成の decode は非 optional の Bool を必須にし、init の既定値は効かないので自前で読む。符号化は合成のまま。
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        coverImageName = try c.decodeIfPresent(String.self, forKey: .coverImageName)
+        setCoverImageName = try c.decodeIfPresent(Bool.self, forKey: .setCoverImageName) ?? false
+        coverCropRect = try c.decodeIfPresent(String.self, forKey: .coverCropRect)
+        setCoverCropRect = try c.decodeIfPresent(Bool.self, forKey: .setCoverCropRect) ?? false
+    }
+}
+
+// MARK: - G17 T6b: ページ単位のレイアウト override（G72 で LibraryServerCore.swift から移した）
+
+/// `POST /libraries/{lib}/books/{id}/page-layout` の本文。
+/// mode: 0=forcePair / 1=forceSolo / nil(省略含む)=クリア（自動判定に戻す）。
+public struct PageLayoutRequestBody: Codable, Sendable {
+    public let page: Int
+    public let mode: Int?
+    public init(page: Int, mode: Int?) {
+        self.page = page; self.mode = mode
+    }
 }
 
 // MARK: - 4.2c-8: リモート ラベルカスタマイズ同期＋編集

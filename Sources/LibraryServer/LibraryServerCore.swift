@@ -1525,7 +1525,7 @@ public struct LibraryServerCore: Sendable {
             // 設定の変更を知らせない（`currentLockCredential()` は閉じた DB で nil＝「施錠なし」に化ける）。
             guard try lib.lockCredentialOrUnavailable() != nil else {
                 // ロックが無い: 消す物が無いので no-op 成功（旧クライアントの無ボディ DELETE と互換）。
-                self.notifySettingsChanged(lib.uuid)
+                // G72 B19③: 何も変えていないので settingsChanged は出さない。
                 return HTTPResponse.Status.noContent
             }
             let currentPassword = try await Self.decodeOptionalLockRemoveBody(request, context: context)
@@ -1559,11 +1559,14 @@ public struct LibraryServerCore: Sendable {
             let lib = try await resolver.resolveLibrary(request, context)
             let dto = try await request.decode(as: ImportConfigDTO.self, context: context)
             if let ac = dto.autoClassifyEnabled { try lib.db.setLibrarySetting(key: ImportDefaults.libAutoClassifyKey, value: ac ? "true" : "false") } else { try lib.db.deleteLibrarySetting(key: ImportDefaults.libAutoClassifyKey) }
-            if let th = dto.thickBookThreshold { try lib.db.setLibrarySetting(key: ImportDefaults.libThickThresholdKey, value: String(max(5, min(100, th)))) } else { try lib.db.deleteLibrarySetting(key: ImportDefaults.libThickThresholdKey) }
+            // G72 B19①: 収めた値を保存し、応答にも同じ値を返す（GET と一致させる・general-settings と同じ）。
+            let clampedTh = dto.thickBookThreshold.map { max(5, min(100, $0)) }
+            if let th = clampedTh { try lib.db.setLibrarySetting(key: ImportDefaults.libThickThresholdKey, value: String(th)) } else { try lib.db.deleteLibrarySetting(key: ImportDefaults.libThickThresholdKey) }
             // G54-S4 Task 7: 値を指定したら上書き、指定しなければ DB の鍵を消して既定へ戻す（autoClassifyEnabled と同じ形）。
             if let pt = dto.preferEPUBTitle { try lib.db.setLibrarySetting(key: ImportDefaults.libPreferEPUBTitleKey, value: pt ? "true" : "false") } else { try lib.db.deleteLibrarySetting(key: ImportDefaults.libPreferEPUBTitleKey) }
             self.notifySettingsChanged(lib.uuid)
-            return dto
+            return ImportConfigDTO(autoClassifyEnabled: dto.autoClassifyEnabled, thickBookThreshold: clampedTh,
+                                   preferEPUBTitle: dto.preferEPUBTitle)
         }
         // G12b-3a: 一般設定の取得（R 可）。
         api.get("libraries/:lib/general-settings") { request, context in
@@ -2328,8 +2331,9 @@ public struct LibraryServerCore: Sendable {
                     case .notFound: throw HTTPError(.notFound)
                     // timeout =「閉じろと言ったのに閉じたことを確認できなかった」。
                     // 呼び出し側の入力は正しいので 400 ではなくサーバ側の失敗として返す。
-                    case .timeout: throw HTTPError(.internalServerError)
-                    case .invalidPath, .bridgeUnavailable: throw HTTPError(.badRequest)
+                    // G72 B25⑥: アプリの起動が終わっていないのも同じくサーバ側の事情なので、open と同じ 500。
+                    case .timeout, .bridgeUnavailable: throw HTTPError(.internalServerError)
+                    case .invalidPath: throw HTTPError(.badRequest)
                     }
                 }
                 return HTTPResponse.Status.noContent
@@ -2545,13 +2549,6 @@ struct ProgressRequestBody: Decodable {
 /// 方向書き込みボディ（swiftc ASTMangler 対策でファイルスコープ）。
 struct DirectionRequestBody: Decodable {
     let direction: String?
-}
-
-/// G17 T6b: ページ単位レイアウト override 書き込みボディ（swiftc ASTMangler 対策でファイルスコープ）。
-/// mode: 0=forcePair / 1=forceSolo / nil(省略含む)=クリア（自動判定に戻す）。
-struct PageLayoutRequestBody: Decodable {
-    let page: Int
-    let mode: Int?
 }
 
 /// 4.2c-9: レート更新リクエストボディ（ファイルスコープ）。role 不問（R でも可・共有評価）。

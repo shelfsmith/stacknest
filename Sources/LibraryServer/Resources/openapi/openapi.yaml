@@ -1682,8 +1682,8 @@ paths:
       summary: 書庫の施錠の解除（admin）
       description: |
         書庫のパスワードを消す。施錠した書庫では、書庫の鍵（`X-Library-Token`）に加えて本文の今のパスワード（`currentPassword`）が要り、無い・違うなら 403（`X-Library-Locked` は付かない）。
-        施錠していない書庫では、本文を読まずに 204（消すものは無いが、`settingsChanged` イベントは出る）。解除すると、それまでに出した書庫の鍵は使えなくなる。同時に別の変更が先に入ったら 409。
-        `settingsChanged` イベントを出す。**admin の tier が必要。**
+        施錠していない書庫では、本文を読まずに 204（消すものが無いので何も変えず、`settingsChanged` イベントも出さない）。解除すると、それまでに出した書庫の鍵は使えなくなる。同時に別の変更が先に入ったら 409。
+        施錠を外したときだけ `settingsChanged` イベントを出す。**admin の tier が必要。**
       tags: [Libraries]
       operationId: clearLibraryLock
       x-stacknest-tier: admin
@@ -3256,7 +3256,7 @@ paths:
       summary: 書庫ごとの取り込みの設定の変更（admin）
       description: |
         書庫ごとの取り込みの設定を置き換える。値のある項目は書庫の設定にし、省いた（null の）項目は書庫の設定を消して全体の既定に戻す。
-        `thickBookThreshold` は 5〜100 に収めて保存するが、応答は本文をそのまま返す（収める前の値）。`settingsChanged` イベントを出す。
+        `thickBookThreshold` は 5〜100 に収めて保存し、応答も収めた値を返す（続く GET と同じ）。`settingsChanged` イベントを出す。
         **admin の tier が必要。** 施錠した書庫では書庫の鍵（`X-Library-Token`）が要る。
       tags: [Settings]
       operationId: setLibraryImportConfig
@@ -3280,7 +3280,7 @@ paths:
               $ref: '#/components/schemas/ImportConfigDTO'
       responses:
         '200':
-          description: 本文と同じ設定
+          description: 保存した設定（`thickBookThreshold` は収めた値）
           content:
             application/json:
               schema:
@@ -4783,8 +4783,7 @@ paths:
       summary: 書庫を閉じる（ローカル・admin）
       description: |
         127.0.0.1 の口で「ローカルコントロールを許可」が ON のときだけある（共有サーバ・読書位置の同期だけの口には無く 404）。
-        UUID で指した書庫の窓をアプリで閉じる。アプリで開いていなければ 404、閉じたことを確かめられなければ 500、閉じる仕組みの無い口では 501。
-        閉じる仕組みが「アプリの起動が終わっていない」と答えたときは、開くとき（500）と違って 400（今のアプリは閉じるときにこれを返さない）。
+        UUID で指した書庫の窓をアプリで閉じる。アプリで開いていなければ 404、閉じたことを確かめられない・アプリの起動が終わっていないなら 500（開くときと同じ）、閉じる仕組みの無い口では 501。
         施錠は見ない。**admin の tier が必要**（127.0.0.1 の口では CLI の鍵が admin）。本専用の鍵は通らない。
       tags: [Local]
       operationId: closeLocalLibrary
@@ -4800,7 +4799,7 @@ paths:
         '204':
           description: 閉じた
         '400':
-          description: 本文が読めない・アプリの起動が終わっていない
+          description: 本文が読めない
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -4808,7 +4807,7 @@ paths:
         '404':
           description: その書庫をアプリで開いていない
         '500':
-          description: 閉じたことを確かめられなかった
+          description: 閉じたことを確かめられなかった・アプリの起動が終わっていない
         '501':
           description: この口には書庫を閉じる仕組みが無い
 

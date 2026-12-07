@@ -211,6 +211,34 @@ struct LibraryOpenCloseTests {
         }
     }
 
+    /// G72 B25⑥: アプリの起動が終わっていない（`bridgeUnavailable`）ときは、open も close も 500
+    /// （呼び出し側の入力は正しいので 400 にしない。open は今どおりの確かめ）。
+    @Test func bridgeUnavailableIsInternalServerErrorForOpenAndClose() async throws {
+        let core = makeCore(
+            enableLocalLibraryControl: true,
+            openLibrary: { _ in throw LocalLibraryControlError.bridgeUnavailable },
+            closeLibrary: { _ in throw LocalLibraryControlError.bridgeUnavailable }
+        )
+        try await core.buildApplication().test(.router) { client in
+            let openBody = try JSONEncoder().encode(OpenLibraryRequest(path: "/tmp/MyLib.stacknestlib"))
+            try await client.execute(
+                uri: "/local/libraries/open", method: .post,
+                headers: [.authorization: "Bearer W", .contentType: "application/json"],
+                body: .init(bytes: Array(openBody))
+            ) { resp in
+                #expect(resp.status == .internalServerError)
+            }
+            let closeBody = try JSONEncoder().encode(CloseLibraryRequest(uuid: "some-uuid"))
+            try await client.execute(
+                uri: "/local/libraries/close", method: .post,
+                headers: [.authorization: "Bearer W", .contentType: "application/json"],
+                body: .init(bytes: Array(closeBody))
+            ) { resp in
+                #expect(resp.status == .internalServerError)
+            }
+        }
+    }
+
     // MARK: - 5) G47: rename-files のセキュリティ境界・入力検証
 
     /// 共有サーバ相当（フラグ false）では rename-files ルートも存在しない。

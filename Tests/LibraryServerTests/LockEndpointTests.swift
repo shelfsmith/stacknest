@@ -171,6 +171,63 @@ struct LockEndpointTests {
         }
     }
 
+    /// G72 B19③: 施錠していない書庫の DELETE /lock は 204 だが、消したものが無いので設定の変更を知らせない。
+    @Test func deleteLockOnUnlockedLibraryDoesNotNotify() async throws {
+        let fixture = try TestLibraryFixture(name: "LockDelNoopNotify", bookCount: 0)
+        defer { fixture.cleanup() }
+        let lib = fixture.servedLibrary()
+        let changes = SettingsChangeCounter()
+        let app = LibraryServerCore(
+            config: .init(port: 0, token: "R", editToken: "W",
+                          onLibrarySettingsChanged: { _ in changes.increment() }, adminTier: true),
+            dataSource: StaticLibraryDataSource(libraries: [lib])
+        ).buildApplication()
+        try await app.test(.router) { client in
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/lock", method: .delete,
+                headers: [.authorization: "Bearer W"]
+            ) { response in
+                #expect(response.status == .noContent)
+            }
+        }
+        #expect(changes.count == 0)
+    }
+
+    /// G72 B19③: 施錠した書庫を正しいパスワードで解除したときは、今どおり 1 回知らせる
+    /// （施錠の POST も 1 回知らせるので、DELETE の前後の差を見る）。
+    @Test func deleteLockOnLockedLibraryNotifiesOnce() async throws {
+        let fixture = try TestLibraryFixture(name: "LockDelNotify", bookCount: 0)
+        defer { fixture.cleanup() }
+        let lib = fixture.servedLibrary()
+        let changes = SettingsChangeCounter()
+        let app = LibraryServerCore(
+            config: .init(port: 0, token: "R", editToken: "W",
+                          onLibrarySettingsChanged: { _ in changes.increment() }, adminTier: true),
+            dataSource: StaticLibraryDataSource(libraries: [lib])
+        ).buildApplication()
+        let lockBody = try JSONEncoder().encode(LockRequest(password: "secret123"))
+        let removeBody = try JSONEncoder().encode(LockRemoveRequest(currentPassword: "secret123"))
+        try await app.test(.router) { client in
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/lock", method: .post,
+                headers: [.authorization: "Bearer W", .contentType: "application/json"],
+                body: .init(bytes: Array(lockBody))
+            ) { response in
+                #expect(response.status == .noContent)
+            }
+            let token = try await unlock(client, lib.uuid, password: "secret123")
+            let before = changes.count
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/lock", method: .delete,
+                headers: [.authorization: "Bearer W", .contentType: "application/json", .init("X-Library-Token")!: token],
+                body: .init(bytes: Array(removeBody))
+            ) { response in
+                #expect(response.status == .noContent)
+            }
+            #expect(changes.count - before == 1)
+        }
+    }
+
     /// G27a Task6 (brief item 4): DELETE with the *wrong* current password is rejected AND
     /// leaves the stored hash/salt untouched (not merely "rejected" — actually unchanged).
     @Test func deleteLockWithWrongCurrentPasswordIsForbiddenAndLeavesHashUnchanged() async throws {
@@ -557,4 +614,11 @@ struct LockEndpointTests {
         let bWorks = LibraryLock.verify(password: "password-B", saltHex: saltAfter, against: hashAfter)
         #expect(aWorks != bWorks, "ちょうど片方の新パスワードだけが有効であるべき")
     }
+}
+
+/// G72 B19③: `onLibrarySettingsChanged` が呼ばれた回数を数える箱（`LabelChangeBox` は最後の値しか持たない）。
+final class SettingsChangeCounter: @unchecked Sendable {
+    private let lock = NSLock(); private var _n = 0
+    func increment() { lock.lock(); _n += 1; lock.unlock() }
+    var count: Int { lock.lock(); defer { lock.unlock() }; return _n }
 }

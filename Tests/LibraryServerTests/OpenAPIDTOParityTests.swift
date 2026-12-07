@@ -413,18 +413,11 @@ struct OpenAPIDTOParityTests {
         return names
     }
 
-    /// 文書と Swift の型の食い違いのうち、知っていて残しているもの → 理由（spec §4.8: 本体も文書も直さず、ここに記録して作者に戻す。
-    /// 直すのは G72 か 0.18.2）。行の形は `<スキーマ>.<鍵>: <向き>`。向きは下の `requestBodyMismatches` の 4 つ。
+    /// 文書と Swift の型の食い違いのうち、知っていて残しているもの → 理由（spec §4.8: 本体も文書も直さず、ここに記録して作者に戻す）。
+    /// 行の形は `<スキーマ>.<鍵>: <向き>`。向きは下の `requestBodyMismatches` の 4 つ。
     /// 実際の食い違いと完全に一致させる（新しい食い違いも、直って消えた行も落ちる）。
-    static let knownRequestBodyMismatches: [String: String] = [
-        // G71 で見つけた（2026-12-07）。文書は `default: false` で required に無いが、Swift の型は非 optional の Bool で
-        // 合成の init(from:) を使う（init の既定値はデコードに効かない）ので、鍵の無い本文は 400 になる。
-        // 本体のクライアントは型を符号化して送るので常に 2 つとも付き、困るのは文書を読んで省く他の利用者。
-        "CoverUpdateRequest.setCoverImageName: コードは必須・文書は任意":
-            "Swift は非 optional の Bool を合成のデコードで読む（文書の default: false は効かず、省くと 400）。直すのは G72 か 0.18.2",
-        "CoverUpdateRequest.setCoverCropRect: コードは必須・文書は任意":
-            "Swift は非 optional の Bool を合成のデコードで読む（文書の default: false は効かず、省くと 400）。直すのは G72 か 0.18.2",
-    ]
+    /// G71 で載せた `CoverUpdateRequest` の 2 行は G72 で直した（自前の `init(from:)` で省けるようにした）ので、今は空。
+    static let knownRequestBodyMismatches: [String: String] = [:]
 
     /// 文書のスキーマ 1 つと、その本文をデコードする Swift の型の食い違い（`knownRequestBodyMismatches` の行の形）。
     /// - 鍵: 全項目を埋めた値を符号化した JSON の鍵（合成の Codable では CodingKeys と同じ）と、文書の properties。
@@ -475,7 +468,7 @@ struct OpenAPIDTOParityTests {
         #expect(stale.isEmpty, "knownRequestBodyMismatches にあるが、もう食い違っていない（表から外す）: \(stale.sorted())")
     }
 
-    /// 要求の本文のスキーマ 17 個（PageLayoutRequestBody は除外表）。値は optional も全部埋める。
+    /// 要求の本文のスキーマ 18 個（G72 で PageLayoutRequestBody を LibraryServerAPI へ移して足した）。値は optional も全部埋める。
     @Test func requestBodySchemasMatchTheDecodingTypes() throws {
         let spec = try specText()
         let conditions = SmartShelfConditions(version: 1, match: .all,
@@ -504,6 +497,7 @@ struct OpenAPIDTOParityTests {
         try expectRequestBody(FinderTagSyncFieldRequest(field: "genre"), in: "FinderTagSyncFieldRequest", spec: spec)
         try expectRequestBody(RenameFilesRequest(ids: [1], presetID: "p", format: "@title", apply: true),
                               in: "RenameFilesRequest", spec: spec)
+        try expectRequestBody(PageLayoutRequestBody(page: 0, mode: 1), in: "PageLayoutRequestBody", spec: spec)
     }
 
     /// 既知の表の行が、この試験で確かめているスキーマのものだけで、理由が空でないこと（確かめていないスキーマの行は消えずに残る）。
@@ -519,12 +513,9 @@ struct OpenAPIDTOParityTests {
     // MARK: - G65: 文書のスキーマが、どれもこの試験で確かめているか、理由付きで除いてあること
 
     /// 確かめないスキーマ → 理由。新しいスキーマを文書に足して試験を書かなければ、下の試験が落ちる。
-    /// G71 ④ で要求の本文の 17 個は上の `requestBodySchemasMatchTheDecodingTypes` で確かめるようになり、残りは 1 つ。
-    static let excludedSchemas: [String: String] = [
-        "PageLayoutRequestBody": "要求の本文だけに使う（応答には出ない）。Swift の型は LibraryServerCore.swift のファイルスコープの "
-            + "Decodable で、LibraryServerAPI に無く符号化もできない（全項目を埋めた値を符号化する ④ の確かめに乗らない。"
-            + "型の置き場を動かすのは G72）",
-    ]
+    /// G71 ④ で要求の本文の 17 個は上の `requestBodySchemasMatchTheDecodingTypes` で確かめるようになり、
+    /// G72 で最後の PageLayoutRequestBody もそこへ移したので、残りは無い（新しく除くときは理由を付けて足す）。
+    static let excludedSchemas: [String: String] = [:]
 
     /// `components.schemas` の直下（字下げ 4）の名前。
     static func schemaNames(in yaml: String) -> Set<String> {

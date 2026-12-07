@@ -22,6 +22,37 @@ struct ImportConfigEndpointTests {
 
     // MARK: - per-library
 
+    /// G72 B19①: 範囲外の thickBookThreshold（200・1）は 5...100 に収めて保存し、PUT の応答も続く GET も
+    /// 収めた値で一致する（手本 GeneralSettingsEndpointTests.putClampsGenerationsInResponseAndGet）。
+    @Test(arguments: [(200, 100), (1, 5)])
+    func perLibraryPutClampsThresholdInResponseAndGet(sent: Int, clamped: Int) async throws {
+        let fixture = try TestLibraryFixture(name: "ICLibClamp", bookCount: 0)
+        defer { fixture.cleanup() }
+        let lib = fixture.servedLibrary()
+        let app = makeApp(fixture: fixture, adminTier: true)
+        let body = try JSONEncoder().encode(ImportConfigDTO(autoClassifyEnabled: true, thickBookThreshold: sent))
+        try await app.test(.router) { client in
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/import-config",
+                method: .put,
+                headers: [.authorization: "Bearer W", .contentType: "application/json"],
+                body: .init(bytes: Array(body))
+            ) { resp in
+                #expect(resp.status == .ok)
+                let dto = try JSONDecoder().decode(ImportConfigDTO.self, from: Data(buffer: resp.body))
+                #expect(dto.thickBookThreshold == clamped)
+                #expect(dto.autoClassifyEnabled == true)
+            }
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/import-config",
+                method: .get, headers: [.authorization: "Bearer R"]
+            ) { resp in
+                let dto = try JSONDecoder().decode(ImportConfigDTO.self, from: Data(buffer: resp.body))
+                #expect(dto.thickBookThreshold == clamped)
+            }
+        }
+    }
+
     /// 未設定なら autoClassifyEnabled=nil / thickBookThreshold=nil。
     @Test func perLibraryGetDefaultIsNil() async throws {
         let fixture = try TestLibraryFixture(name: "ICLibDefault", bookCount: 0)

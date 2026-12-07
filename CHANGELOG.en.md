@@ -9,6 +9,13 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 ## [Unreleased]
 
+### Changed
+
+- HTTP API: Changing a library's import settings (`PUT /libraries/{lib}/import-config`) now returns the stored values, with `thickBookThreshold` kept within 5–100 (the same values a following GET returns).
+- HTTP API: Removing the lock of a library that is not locked (`DELETE /libraries/{lib}/lock`) no longer sends a settings-changed event (`settingsChanged`), since nothing changes.
+- HTTP API: `POST /local/libraries/close` now returns 500 instead of 400 when the app has not finished starting up (the same as opening).
+- HTTP API: The cover update body may now omit `setCoverImageName` and `setCoverCropRect` (omitted means false, as documented).
+
 ### Fixed
 
 - Package folders such as apps and StackNest libraries (`.stacknest`) are no longer imported as books.

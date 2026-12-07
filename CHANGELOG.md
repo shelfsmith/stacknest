@@ -9,6 +9,13 @@
 
 ## [Unreleased]
 
+### Changed
+
+- HTTP API: 書庫ごとの取り込みの設定の変更（`PUT /libraries/{lib}/import-config`）は、収めた値（`thickBookThreshold` は 5〜100）を応答に返すようにしました（続く取得と同じ値です）。
+- HTTP API: 施錠していない書庫の施錠の解除（`DELETE /libraries/{lib}/lock`）では、何も変えないので、設定の変更のイベント（`settingsChanged`）を出さないようにしました。
+- HTTP API: `POST /local/libraries/close` は、アプリの起動が終わっていないときに 400 ではなく 500 を返すようにしました（開くときと同じです）。
+- HTTP API: 表紙の更新の本文で、`setCoverImageName`・`setCoverCropRect` を省けるようにしました（省くと false です。文書のとおりです）。
+
 ### Fixed
 
 - アプリや StackNest のライブラリ（`.stacknest`）などのパッケージのフォルダを、本として取り込まないようにしました。
