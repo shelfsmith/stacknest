@@ -22,4 +22,23 @@ struct PackageDirectoryTests {
         #expect(!PackageDirectory.isPackage(root.appendingPathComponent("a.cbz")))
         #expect(!PackageDirectory.isPackage(root.appendingPathComponent("missing.app")))
     }
+
+    /// 0.18.1 の Antigravity レビュー: パッケージを指すシンボリックリンクもパッケージとして弾く
+    /// （`isPackage` はリンクをたどらないので、リンクを渡すと 1 冊のフォルダ本として取り込めていた）。
+    @Test("パッケージを指すシンボリックリンクはパッケージ、普通のフォルダを指すリンクは違う")
+    func followsSymlinks() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("v0181-pkg-link-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: root.appendingPathComponent("x.app"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: root.appendingPathComponent("plain"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: root.appendingPathComponent("link-to-app"),
+                                  withDestinationURL: root.appendingPathComponent("x.app"))
+        try fm.createSymbolicLink(at: root.appendingPathComponent("link-to-plain"),
+                                  withDestinationURL: root.appendingPathComponent("plain"))
+
+        #expect(PackageDirectory.isPackage(root.appendingPathComponent("link-to-app")))
+        #expect(!PackageDirectory.isPackage(root.appendingPathComponent("link-to-plain")))
+    }
 }

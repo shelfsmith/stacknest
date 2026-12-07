@@ -6,7 +6,9 @@ import Foundation
 /// これを使い、パッケージを 1 冊のフォルダ本として取り込まない。
 public enum PackageDirectory {
     /// `url` がパッケージのディレクトリなら true（`URLResourceValues.isPackage`）。読めないとき・存在しないときは false。
+    /// シンボリックリンクはたどってから判定する（`isPackage` はリンクそのものを見るので、パッケージを指すリンクを
+    /// 素通しにしていた。取り込みの入口はリンクをたどってフォルダとして読むため・0.18.1 のレビュー）。
     public static func isPackage(_ url: URL) -> Bool {
-        (try? url.resourceValues(forKeys: [.isPackageKey]).isPackage) ?? false
+        (try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isPackageKey]).isPackage) ?? false
     }
 }
