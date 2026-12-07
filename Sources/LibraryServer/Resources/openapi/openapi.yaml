@@ -164,6 +164,7 @@ components:
       properties:
         id:
           type: integer
+          format: int64
         title:
           type: string
         author:
@@ -267,6 +268,7 @@ components:
       properties:
         id:
           type: integer
+          format: int64
         title:
           type: string
         author:
@@ -370,6 +372,7 @@ components:
       properties:
         id:
           type: integer
+          format: int64
         title:
           type: string
         author:
@@ -521,6 +524,7 @@ components:
           type: array
           items:
             type: integer
+            format: int64
           description: 対象書籍 ID リスト
 
     StampApplyReply:
@@ -665,6 +669,7 @@ components:
           type: array
           items:
             type: integer
+            format: int64
           description: 新規追加された書籍 ID 一覧
         alreadyPresent:
           type: array
@@ -855,6 +860,7 @@ components:
           type: array
           items:
             type: integer
+            format: int64
           description: 本の ID。足すときは既に所属している本を飛ばし、末尾に足す
 
     LockRequest:
@@ -999,6 +1005,7 @@ components:
       properties:
         bookID:
           type: integer
+          format: int64
         title:
           type: string
         filename:
@@ -1228,6 +1235,7 @@ components:
           type: array
           items:
             type: integer
+            format: int64
           description: 戻した本の ID（ID が他の本に使われていて戻せなかった本は含まない）。やり直し（再削除）はこの ID だけを対象にする
 
     OpenLibraryRequest:
@@ -1326,6 +1334,7 @@ components:
           type: array
           items:
             type: integer
+            format: int64
           description: 本の ID
         presetID:
           type: [string, 'null']
@@ -1344,6 +1353,7 @@ components:
       properties:
         id:
           type: integer
+          format: int64
         oldName:
           type: string
         newName:
@@ -1376,6 +1386,7 @@ components:
           type: array
           items:
             type: integer
+            format: int64
           description: 書庫に無い本の ID（rows には入れない）
         renamed:
           type: integer
@@ -2370,6 +2381,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
       responses:
         '200':
           description: 書籍詳細
@@ -2412,6 +2424,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
       requestBody:
         required: true
         content:
@@ -2459,6 +2472,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
         - name: trash
           in: query
           schema:
@@ -2555,6 +2569,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
       requestBody:
         required: true
         content:
@@ -2719,6 +2734,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
       responses:
         '200':
           description: 表紙候補一覧
@@ -2760,6 +2776,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
         - name: name
           in: query
           required: true
@@ -2815,6 +2832,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
         - name: maxw
           in: query
           schema:
@@ -2864,6 +2882,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
       requestBody:
         required: true
         content:
@@ -2912,6 +2931,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
       responses:
         '200':
           description: 作り直した後の書籍詳細
@@ -2956,6 +2976,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
         - name: crop
           in: query
           schema:
@@ -3525,6 +3546,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
         - name: dir
           in: query
           required: true
@@ -3575,6 +3597,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
         - name: pageNames
           in: query
           schema:
@@ -3624,6 +3647,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
         - name: 'n'
           in: path
           required: true
@@ -3689,6 +3713,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
       requestBody:
         required: true
         content:
@@ -3757,6 +3782,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
       responses:
         '200':
           description: 発行した
@@ -4021,6 +4047,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
       requestBody:
         required: true
         content:
@@ -4080,6 +4107,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
       requestBody:
         required: true
         content:
@@ -4131,6 +4159,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
       requestBody:
         required: true
         content:
@@ -4176,6 +4205,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
       requestBody:
         required: true
         content:
@@ -4227,6 +4257,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
       requestBody:
         required: true
         content:
@@ -4274,6 +4305,7 @@ paths:
           required: true
           schema:
             type: integer
+            format: int64
       responses:
         '200':
           description: 原本ファイルバイナリ
