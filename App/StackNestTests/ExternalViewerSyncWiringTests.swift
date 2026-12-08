@@ -1330,6 +1330,67 @@ struct ExternalViewerSyncWiringTests {
         #expect(env.tokens.allRecords().isEmpty)
     }
 
+    /// G74 Task 6: 鍵を出してもらった直後に取り消されていたら、参照ファイルを書かず、ビューアも起動しない
+    /// （呼び出し側は失敗＋取り消しを見て、内蔵へ倒さず帯も出さずに戻る）。
+    @Test func remoteCancelledRightAfterIssuanceDoesNotLaunch() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let original = HelperLauncher.launch
+        defer { HelperLauncher.launch = original }
+        HelperLauncher.launch = recording(launches)
+        let prefetches = Prefetches()
+        let h = handoff(env, prefetches: prefetches)
+        let viewer = try #require(HelperLauncher.referenceViewer(category: .archive, settings: env.settings))
+        let reply = ViewerTokenReply(token: "VIEWER-TOKEN", expiresAt: Date(timeIntervalSince1970: 2_000_000_000), tokenID: "TID-1")
+        let book = remoteBook(id: 66, filename: "a.zip", lastPage: 0)
+        let manifest = archiveManifest()
+        let settings = env.settings
+
+        let failure = await Task { @MainActor in
+            await h.openRemote(
+                book: book, manifest: manifest, viewer: viewer,
+                serverID: UUID(), serverBase: URL(string: "http://127.0.0.1:1/")!, libraryUUID: "LIB-X", startPage: 0,
+                settings: settings,
+                issue: {
+                    // 鍵は出せたが、その往復のあいだに利用者が開くのを取り消した。
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return reply
+                },
+                fetchStatus: { _ in throw CancellationError() })
+        }.value
+
+        #expect(failure != nil, "渡せていない（呼び出し側が取り消しとして静かに戻れるように）")
+        #expect(launches.entries.isEmpty, "取り消した後にビューアを起動しない")
+        #expect(prefetches.items.isEmpty)
+        #expect(env.relays.count == 0, "中継の記録を作らない")
+        #expect(env.tokens.allRecords().isEmpty, "中継の鍵を出さない")
+    }
+
+    /// 対: 取り消されていなければ、鍵を出してもらった後にビューアを起動する。
+    @Test func remoteNotCancelledAfterIssuanceLaunches() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let original = HelperLauncher.launch
+        defer { HelperLauncher.launch = original }
+        HelperLauncher.launch = recording(launches)
+        let h = handoff(env)
+        let viewer = try #require(HelperLauncher.referenceViewer(category: .archive, settings: env.settings))
+        let reply = ViewerTokenReply(token: "VIEWER-TOKEN", expiresAt: Date(timeIntervalSince1970: 2_000_000_000), tokenID: "TID-1")
+        let book = remoteBook(id: 67, filename: "a.zip", lastPage: 0)
+        let manifest = archiveManifest()
+        let settings = env.settings
+
+        let failure = await Task { @MainActor in
+            await h.openRemote(
+                book: book, manifest: manifest, viewer: viewer,
+                serverID: UUID(), serverBase: URL(string: "http://127.0.0.1:1/")!, libraryUUID: "LIB-X", startPage: 0,
+                settings: settings, issue: { reply }, fetchStatus: { _ in throw CancellationError() })
+        }.value
+
+        #expect(failure == nil)
+        #expect(launches.entries.count == 1)
+    }
+
     /// レビュー I-4: リモートの鍵が先に切れる（今から 1 時間）なら、参照ファイルと中継の記録はその時刻で切れる
     /// （中継の鍵は 30 日あっても、リモートの鍵が切れたら中継しても 401 になるため）。
     @Test func remoteRelayExpiresWithTheRemoteTokenWhenItIsSooner() async throws {

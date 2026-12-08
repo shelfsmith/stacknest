@@ -241,6 +241,10 @@ struct ExternalViewerHandoff {
         } catch {
             return .tokenUnavailable
         }
+        // G74 Task 6: 鍵を出してもらう往復の後に取り消されていたら、中継の記録も参照ファイルも作らず、ビューアも起動しない。
+        // 「鍵を出せなかった」として返し、呼び出し側（`openByReference`）は失敗＋取り消しを見て、内蔵へ倒さず帯も出さずに戻る。
+        // 出してもらったリモートの鍵は使われずに切れる。
+        if Task.isCancelled { return .tokenUnavailable }
         // G60 §5.9（最終レビュー m4）: 鍵を出してもらう往復のあいだに口が止まっていたら（同期とローカルコントロールを
         // OFF にした）、中継の記録も参照ファイルも作らず、先読みも始めない。出してもらったリモートの鍵は使われずに切れる。
         if relaysRemoteBooks, !isLocalEndpointRunning() { return .localEndpointNotRunning }
