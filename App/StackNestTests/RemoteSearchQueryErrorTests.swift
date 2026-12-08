@@ -16,6 +16,9 @@ final class G76RemoteSearchStub: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) private static var storedGate: DispatchSemaphore?
     nonisolated(unsafe) private static var storedGatedQuery: String?
     nonisolated(unsafe) private static var storedServerErrors: Set<String> = []
+    nonisolated(unsafe) private static var storedTotalBooks = 1
+    nonisolated(unsafe) private static var storedFailFromPage: [String: Int] = [:]
+    nonisolated(unsafe) private static var storedFacetQueries: [String] = []
 
     static var failing: Set<String> {
         get { lock.withLock { storedFailing } }
@@ -44,6 +47,22 @@ final class G76RemoteSearchStub: URLProtocol, @unchecked Sendable {
         set { lock.withLock { storedServerErrors = newValue } }
     }
 
+    /// 成功したときの本の総数（ページ・per で切り出して返す）。
+    static var totalBooks: Int {
+        get { lock.withLock { storedTotalBooks } }
+        set { lock.withLock { storedTotalBooks = newValue } }
+    }
+    /// この q は、このページ以降で検索の 400（時間切れなど、後のページだけ失敗する形）。
+    static var failFromPage: [String: Int] {
+        get { lock.withLock { storedFailFromPage } }
+        set { lock.withLock { storedFailFromPage = newValue } }
+    }
+    /// `/facets/…` に来た q（q が無ければ ""）。
+    static var facetQueries: [String] {
+        get { lock.withLock { storedFacetQueries } }
+        set { lock.withLock { storedFacetQueries = newValue } }
+    }
+
     static func message(for q: String) -> String { "壊れたパターン: \(q)" }
 
     /// 題名から「どの q・scope で取ったか」を読む形。
@@ -58,7 +77,12 @@ final class G76RemoteSearchStub: URLProtocol, @unchecked Sendable {
         var status = 200
         var body = Data("{}".utf8)
         var heldBy: DispatchSemaphore?
-        if url.path.hasSuffix("/books") {
+        if url.path.contains("/facets/") {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let q = items.first { $0.name == "q" }?.value ?? ""
+            Self.lock.withLock { Self.storedFacetQueries.append(q) }
+            body = Data("[]".utf8)
+        } else if url.path.hasSuffix("/books") {
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             let value: (String) -> String = { name in items.first { $0.name == name }?.value ?? "" }
             let q = value("q")
@@ -66,19 +90,26 @@ final class G76RemoteSearchStub: URLProtocol, @unchecked Sendable {
             if let gate = Self.gate, Self.gatedQuery == nil || Self.gatedQuery == q { heldBy = gate }
             if Self.serverErrors.contains(q) {
                 status = 500
-            } else if Self.failing.contains(q) {
+            } else if Self.failing.contains(q)
+                        || (Self.failFromPage[q].map { (Int(value("page")) ?? 1) >= $0 } ?? false) {
                 status = 400
                 body = try! JSONEncoder().encode(
                     SearchQueryErrorBody(message: Self.message(for: q), code: "invalid_pattern"))
             } else {
-                let book = BookListItemDTO(
-                    id: 1, title: Self.title(q: q, scope: value("scope"), scopeId: value("scopeId")),
-                    author: nil, series: nil, volume: nil, rating: 0, unseen: true, bookType: 0, pages: 20,
-                    lastPage: 0, lastReadAt: nil, dateAdded: Date(timeIntervalSince1970: 0), hasCover: false,
-                    coverVersion: nil, filename: "a.zip")
+                let pageNo = Int(value("page")) ?? 1
+                let per = Int(value("per")) ?? 100
+                let total = Self.totalBooks
+                let ids = Array(stride(from: (pageNo - 1) * per + 1, through: min(total, pageNo * per), by: 1))
+                let books = ids.map { id in
+                    BookListItemDTO(
+                        id: id, title: Self.title(q: q, scope: value("scope"), scopeId: value("scopeId")),
+                        author: nil, series: nil, volume: nil, rating: 0, unseen: true, bookType: 0, pages: 20,
+                        lastPage: 0, lastReadAt: nil, dateAdded: Date(timeIntervalSince1970: 0), hasCover: false,
+                        coverVersion: nil, filename: "a.zip")
+                }
                 let enc = JSONEncoder()
                 enc.dateEncodingStrategy = .iso8601
-                body = try! enc.encode(BookPageDTO(items: [book], total: 1, page: 1, perPage: 100))
+                body = try! enc.encode(BookPageDTO(items: books, total: total, page: pageNo, perPage: per))
             }
         }
         let resp = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
@@ -109,6 +140,9 @@ struct RemoteSearchQueryErrorTests {
         G76RemoteSearchStub.gate = nil
         G76RemoteSearchStub.gatedQuery = nil
         G76RemoteSearchStub.serverErrors = []
+        G76RemoteSearchStub.totalBooks = 1
+        G76RemoteSearchStub.failFromPage = [:]
+        G76RemoteSearchStub.facetQueries = []
         let cfg = URLSessionConfiguration.ephemeral
         cfg.protocolClasses = [G76RemoteSearchStub.self]
         let client = RemoteLibraryClient(baseURL: URL(string: "http://127.0.0.1:1/")!, deviceToken: "device",
@@ -350,5 +384,124 @@ struct RemoteSearchQueryErrorTests {
         s.presentRemoteError(.searchQuery(code: "invalid_pattern", message: "文"))
         #expect(s.errorText == nil)
         #expect(s.searchError == "文")
+    }
+
+    // MARK: - 2 ページ目以降の失敗（fix round 1）
+
+    /// 無限スクロールで 250 冊のうち 1 チャンク目（100 冊）を `/ab/` で取った状態。
+    private func infiniteStateWithFirstChunk(failing: Set<String> = []) async -> RemoteLibraryState {
+        let s = makeState(failing: failing)
+        G76RemoteSearchStub.totalBooks = 250
+        s.scrollMode = .infinite
+        s.query = "/ab/"
+        await s.reload()
+        return s
+    }
+
+    @Test("loadMore の 2 ページ目で検索の 400 → 絞っていない本を継ぎ足さず、1 ページ目から 1 つの語で取り直す")
+    func loadMoreFailureRestartsFromTheFirstPage() async {
+        let s = await infiniteStateWithFirstChunk()
+        #expect(s.books.count == 100)
+        G76RemoteSearchStub.failFromPage = ["/ab/": 2]
+        let v = s.listScrollResetVersion
+        await s.loadMore()
+        #expect(Set(s.books.map(\.title)) == [title("")])
+        #expect(s.books.count == 100)
+        #expect(s.page == 1)
+        #expect(s.searchError == G76RemoteSearchStub.message(for: "/ab/"))
+        #expect(s.errorText == nil)
+        #expect(s.acceptedSearchQuery == "")
+        #expect(s.listScrollResetVersion == v + 1)
+    }
+
+    @Test("エラーの表示中の loadMore は、最後に通った語で続きを取る（混ざらない）")
+    func loadMoreWhileErrorUsesTheAcceptedQuery() async {
+        let s = await infiniteStateWithFirstChunk(failing: ["/(/"])
+        s.query = "/(/"
+        await s.reload()
+        await s.loadMore()
+        #expect(s.books.count == 200)
+        #expect(Set(s.books.map(\.title)) == [title("/ab/")])
+        #expect(s.searchError == G76RemoteSearchStub.message(for: "/(/"))
+    }
+
+    @Test("無限スクロールの liveReload で後のページが検索の 400 → 1 つの語の 1 ページ目に揃える")
+    func infiniteLiveReloadFailureOnALaterPageDoesNotMix() async {
+        let s = await infiniteStateWithFirstChunk()
+        await s.loadMore()
+        await s.loadMore()
+        #expect(s.books.count == 250)
+        G76RemoteSearchStub.failFromPage = ["/ab/": 2]
+        await s.liveReload()
+        #expect(Set(s.books.map(\.title)) == [title("")])
+        #expect(s.books.count == 100)
+        #expect(s.page == 1)
+        #expect(s.errorText == nil)
+        #expect(s.searchError != nil)
+    }
+
+    @Test("無限スクロールの liveReload は 1 ページ目で語を決めてから残りを同じ語で取る")
+    func infiniteLiveReloadSettlesTheFirstPageFirst() async {
+        let s = await infiniteStateWithFirstChunk(failing: ["/(/"])
+        await s.loadMore()
+        #expect(s.books.count == 200)
+        s.query = "/(/"
+        await s.liveReload()
+        #expect(s.books.count == 200)
+        #expect(Set(s.books.map(\.title)) == [title("/ab/")])
+        #expect(s.errorText == nil)
+        #expect(s.searchError == G76RemoteSearchStub.message(for: "/(/"))
+    }
+
+    @Test("ページ表示の load（2 ページ目）で検索の 400 → 絞っていない 2 ページ目ではなく 1 ページ目から")
+    func pagedLoadFailureRestartsFromTheFirstPage() async {
+        let s = makeState()
+        G76RemoteSearchStub.totalBooks = 250
+        s.scrollMode = .paged
+        s.per = 100
+        s.query = "/ab/"
+        await s.reload()
+        G76RemoteSearchStub.failFromPage = ["/ab/": 2]
+        s.page = 2
+        await s.load()
+        #expect(s.page == 1)
+        #expect(Set(s.books.map(\.title)) == [title("")])
+        #expect(s.books.first?.id == 1)
+        #expect(s.errorText == nil)
+        #expect(s.searchError != nil)
+    }
+
+    // MARK: - ブラウザ区画・ジャンプ（fix round 1）
+
+    @Test("ブラウザ区画も最後に通った検索語で読む（鍵も打ちかけ・失敗で変わらない）")
+    func facetsUseTheAcceptedQuery() async {
+        let s = makeState(failing: ["/(/"])
+        s.query = "/ab/"
+        await s.reload()
+        let key = s.facetRefreshKey
+        s.query = "/(/"
+        #expect(s.facetRefreshKey == key)
+        await s.reload()
+        #expect(s.facetRefreshKey == key)
+        _ = await s.facetValues("author", [])
+        #expect(G76RemoteSearchStub.facetQueries == ["/ab/"])
+        s.query = "/cd/"
+        await s.reload()
+        #expect(s.facetRefreshKey != key)
+        _ = await s.facetValues("author", [])
+        #expect(G76RemoteSearchStub.facetQueries.last == "/cd/")
+    }
+
+    @Test("詳細ペインのジャンプ: / や http:// で始まる題名・メモは、その値に当たる正規表現にして検索する")
+    func jumpEscapesRegexLookingValues() async {
+        let s = makeState()
+        await s.jumpToFilter(field: .memo, value: "http://a.example/x")
+        #expect(s.query == AppState.searchText(forJumpTo: .memo, value: "http://a.example/x"))
+        #expect(s.query.hasPrefix("memo:/"))
+        #expect(s.searchError == nil)
+        await s.jumpToFilter(field: .title, value: "/最初")
+        #expect(s.query.hasPrefix("title:/^"))
+        await s.jumpToFilter(field: .memo, value: "ふつうのメモ")
+        #expect(s.query == "ふつうのメモ")
     }
 }

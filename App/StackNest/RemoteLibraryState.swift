@@ -278,34 +278,69 @@ final class RemoteLibraryState {
     /// 指定ページ・サイズで 1 チャンク取得する（load/reload/liveReload/loadMore 共通）。
     /// scope（sidebar）/ filter / browse（facet pane）を自動付与する。
     ///
-    /// G76: 検索の 400（`.searchQuery`）は**ここ 1 か所**で扱い、呼び手には投げない（赤い帯を出さない）。
+    /// G76: 検索の 400（`.searchQuery`）は**ここ 1 か所**で扱い、`.searchQuery` を呼び手には投げない（赤い帯を出さない）。
     /// 文を `searchError` に入れ、最後に通った検索語で取り直す（それも失敗したら空の検索）。
     /// 検索欄が失敗した語のままの間は、その語を送らず最後に通った語で取る。
     /// 応答が返ったときに検索欄が既に変わっていれば（古い取得）、検索の状態には触らない
     /// （古い成功が今のエラーを消したり、通った語を古い語へ戻したりしないように）。
+    ///
+    /// 2 ページ目以降で失敗したときは、そのページだけ別の語で取って継ぎ足すと絞った一覧と絞っていない一覧が
+    /// 混ざる。そこで状態だけ直して `SearchFallbackRestart` を投げ、呼び手が 1 ページ目から 1 つの語で取り直す
+    /// （`restartFromFirstPage`）。
     private func fetchChunk(page: Int, size: Int) async throws -> BookPageDTO {
         let typed = query
-        let q = failedSearch?.query == typed ? acceptedSearchQuery : typed
+        var q = failedSearch?.query == typed ? acceptedSearchQuery : typed
+        var attempts = 0
+        while true {
+            do {
+                let result = try await fetchBooksPage(page: page, size: size, query: q)
+                if query == typed {
+                    acceptedSearchQuery = q
+                    if q == typed { searchError = nil }
+                }
+                return result
+            } catch RemoteClientError.searchQuery(let code, let message) {
+                attempts += 1
+                // "" は正規表現ではないので失敗しないはず。万一に備え、回数で止める（presentRemoteError が受ける）。
+                guard attempts < 3, !q.isEmpty else {
+                    throw RemoteClientError.searchQuery(code: code, message: message)
+                }
+                if query == typed {
+                    if q == typed {
+                        failedSearch = (typed, message)
+                        searchError = message
+                    }
+                    // 最後に通った語そのものが失敗した（時間切れなど）→ 次は空の検索。
+                    if q == acceptedSearchQuery { acceptedSearchQuery = "" }
+                    q = failedSearch?.query == typed ? acceptedSearchQuery : typed
+                } else {
+                    // 古い取得: 状態に触らず、その場で次の語を決める。
+                    q = acceptedSearchQuery != q ? acceptedSearchQuery : ""
+                }
+                guard page == 1 else { throw SearchFallbackRestart() }
+            }
+        }
+    }
+
+    /// G76: 2 ページ目以降で検索の 400 を受け、取る語が変わった合図（`fetchChunk` が投げ、呼び手が受ける）。
+    private struct SearchFallbackRestart: Error {}
+
+    /// G76: 取る語が変わったので、1 ページ目から 1 つの語で取り直す（一覧の窓は 1 チャンクに縮むので先頭へ戻す）。
+    private func restartFromFirstPage(gen: Int) async {
         do {
-            let result = try await fetchBooksPage(page: page, size: size, query: q)
-            if query == typed {
-                acceptedSearchQuery = q
-                if q == typed { searchError = nil }
-            }
-            return result
-        } catch RemoteClientError.searchQuery(_, let message) {
-            if query == typed && q == typed {
-                failedSearch = (typed, message)
-                searchError = message
-            }
-            let fallback = acceptedSearchQuery
-            if fallback != q {
-                do { return try await fetchBooksPage(page: page, size: size, query: fallback) }
-                catch RemoteClientError.searchQuery {}
-            }
-            let result = try await fetchBooksPage(page: page, size: size, query: "")
-            if query == typed { acceptedSearchQuery = "" }
-            return result
+            let result = try await fetchChunk(page: 1, size: fetchSize)
+            guard gen == loadGeneration else { return }
+            page = 1
+            books = result.items
+            total = result.total
+            errorText = nil
+            listScrollResetVersion += 1
+        } catch let e as RemoteClientError {
+            if case .cancelled = e { return }
+            presentRemoteError(e)
+        } catch {
+            if Task.isCancelled { return }
+            errorText = String(localized: "読み込みに失敗しました")
         }
     }
 
@@ -347,11 +382,14 @@ final class RemoteLibraryState {
     /// paged のページ送り。現在の page を per サイズで取得し books を置換する。
     func load() async {
         loadGeneration += 1
+        let gen = loadGeneration
         do {
             let result = try await fetchChunk(page: page, size: per)
             books = result.items
             total = result.total
             errorText = nil
+        } catch is SearchFallbackRestart {
+            await restartFromFirstPage(gen: gen)
         } catch let e as RemoteClientError {
             presentRemoteError(e)
         } catch {
@@ -450,15 +488,20 @@ final class RemoteLibraryState {
                 let pagesLoaded = max(1, Int(ceil(Double(books.count) / Double(infiniteChunkSize))))
                 let chunkSize = infiniteChunkSize
                 var resultsByPage: [Int: BookPageDTO] = [:]
-                try await withThrowingTaskGroup(of: (Int, BookPageDTO).self) { group in
-                    for p in 1...pagesLoaded {
-                        group.addTask {
-                            let result = try await self.fetchChunk(page: p, size: chunkSize)
-                            return (p, result)
+                // G76: 1 ページ目を先に取って検索語を決めてから（壊れた語なら最後に通った語へ）、残りをその語で並列に取る。
+                // 並列のまま各ページが別々に取り直すと、絞った一覧と絞っていない一覧が混ざる。
+                resultsByPage[1] = try await fetchChunk(page: 1, size: chunkSize)
+                if pagesLoaded > 1 {
+                    try await withThrowingTaskGroup(of: (Int, BookPageDTO).self) { group in
+                        for p in 2...pagesLoaded {
+                            group.addTask {
+                                let result = try await self.fetchChunk(page: p, size: chunkSize)
+                                return (p, result)
+                            }
                         }
-                    }
-                    for try await (p, result) in group {
-                        resultsByPage[p] = result
+                        for try await (p, result) in group {
+                            resultsByPage[p] = result
+                        }
                     }
                 }
                 guard gen == loadGeneration else { return }   // より新しい liveReload/loadMore が走った → このフェッチは破棄
@@ -490,6 +533,9 @@ final class RemoteLibraryState {
                 page = finalPage
             }
             errorText = nil
+        } catch is SearchFallbackRestart {
+            guard gen == loadGeneration else { return }
+            await restartFromFirstPage(gen: gen)
         } catch let e as RemoteClientError {
             // G21 #4: この liveReload は SSE 由来のデバウンス flush から呼ばれ、後続イベントで
             // liveFlushTask?.cancel() されると in-flight fetch が URLError.cancelled になる。
@@ -536,6 +582,9 @@ final class RemoteLibraryState {
             books.append(contentsOf: result.items)
             total = result.total
             errorText = nil
+        } catch is SearchFallbackRestart {
+            guard gen == loadGeneration else { return }
+            await restartFromFirstPage(gen: gen)
         } catch let e as RemoteClientError {
             presentRemoteError(e)
         } catch {
@@ -816,7 +865,8 @@ final class RemoteLibraryState {
         if let bf = BrowserPaneState.BrowseField(from: field) {
             filterState.replaceSelection(for: bf.rawValue, with: [value])
         } else {
-            query = value
+            // G76（spec §4.7）: `/`・`http://` で始まる題名・メモは、その値に当たる正規表現に直してから入れる（手元と同じ）。
+            query = AppState.searchText(forJumpTo: field, value: value)
         }
         await reload()
     }
@@ -1822,14 +1872,15 @@ final class RemoteLibraryState {
         return (try? await client.facetValues(
             libraryUUID: libraryUUID, field: columnSQL, scope: scope, scopeId: scopeId, recentDays: recentDays,
             filter: filterState, browse: upper.map { BrowseConstraint(column: $0.0, value: $0.1) },
-            q: query.isEmpty ? nil : query, libraryToken: libraryToken)) ?? []
+            // G76（spec §4.7）: ブラウザ区画も一覧と同じく最後に通った検索語で読む（打ちかけ・壊れた語で空にしない）。
+            q: acceptedSearchQuery.isEmpty ? nil : acceptedSearchQuery, libraryToken: libraryToken)) ?? []
     }
 
     /// 共有ファセット pane の refreshKey。
     var facetRefreshKey: String {
         let s = browserPaneState
         let f = FacetRefreshKey.filterPart(filterState)
-        return "\(s.fields.map { $0?.sqlColumn ?? "" }.joined(separator: ","))|\(s.selections.map { $0 ?? "" }.joined(separator: ","))|\(query)|\(f)|\(String(describing: sidebarSelection))"
+        return "\(s.fields.map { $0?.sqlColumn ?? "" }.joined(separator: ","))|\(s.selections.map { $0 ?? "" }.joined(separator: ","))|\(acceptedSearchQuery)|\(f)|\(String(describing: sidebarSelection))"
     }
 
     /// 共有 DetailPaneView の books（選択本の詳細 → BookRow 単一要素 or 空）。
