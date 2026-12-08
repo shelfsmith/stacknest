@@ -31,9 +31,10 @@ enum FacetRefreshKey {
     }
 
     /// ローカルの書庫の鍵（区画の列・選択・検索・フィルタ・サイドバー・本の一覧の版）。
+    /// 検索は一覧が受け付けた語（`acceptedSearchQuery`）を見る（G76: 打ちかけ・壊れた正規表現では引き直さない）。
     @MainActor
     static func local(_ appState: AppState, settings: LibrarySettings) -> String {
         let s = settings.browserPaneState
-        return "\(s.fields.map { $0?.sqlColumn ?? "" }.joined(separator: ","))|\(s.selections.map { $0 ?? "" }.joined(separator: ","))|\(appState.searchQuery)|\(filterPart(settings.filterState))|\(String(describing: appState.selectedSidebarItem))|\(appState.booksDataVersion)"
+        return "\(s.fields.map { $0?.sqlColumn ?? "" }.joined(separator: ","))|\(s.selections.map { $0 ?? "" }.joined(separator: ","))|\(appState.acceptedSearchQuery)|\(filterPart(settings.filterState))|\(String(describing: appState.selectedSidebarItem))|\(appState.booksDataVersion)"
     }
 }

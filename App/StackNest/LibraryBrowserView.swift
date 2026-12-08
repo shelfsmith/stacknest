@@ -38,6 +38,11 @@ struct LibraryBrowserView: View {
             }
             .overlay(alignment: .top) {
                 VStack(spacing: 6) {
+                    // G76（spec §4.7）: 検索の書き間違い・時間切れ。一覧は空にせず、直したら消える（閉じるボタンは無い）。
+                    if let message = appState.searchError {
+                        SearchErrorRow(message: message)
+                            .transition(.opacity)
+                    }
                     // G41: 2 つのお知らせは同じ型・同じ表示・同じ寿命の規則で出る。
                     // **どちらも × で閉じられる**（監視フォルダ側には無かった）。
                     if let notice = appState.watchNotice.notice {
@@ -55,6 +60,7 @@ struct LibraryBrowserView: View {
             }
             .animation(.easeInOut, value: appState.watchNotice.notice)
             .animation(.easeInOut, value: appState.finderTagNotice.notice)
+            .animation(.easeInOut, value: appState.searchError)
     }
 
     /// body の modifier chain を A/B に分割して Swift type-checker のタイムアウトを回避する。
@@ -1008,5 +1014,28 @@ struct LibraryBrowserView: View {
             alert.informativeText = error.localizedDescription
             alert.runModal()
         }
+    }
+}
+
+/// G76: 検索欄の書き間違いの文の行（一覧の上に小さく出す。モーダルにしない）。
+/// 文は `SearchQueryError.localizedMessage` で訳済みなので、そのまま出す。
+private struct SearchErrorRow: View {
+    let message: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(Color.orange)
+                .accessibilityHidden(true)
+            Text(verbatim: message)
+                .font(.callout)
+                .lineLimit(2)
+                .frame(maxWidth: 520, alignment: .leading)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(.thinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(.secondary.opacity(0.3)))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(verbatim: message))
     }
 }

@@ -42,7 +42,8 @@ final class AppState {
     /// テストは差し替えて、どのスレッドで走ったかを記録する。
     @ObservationIgnored var facetQuery: @Sendable (Database, LocalFacetQueryInput) throws -> [String] = { db, input in
         try db.distinctValues(forColumn: input.columnSQL, query: input.query, sidebarScope: input.scope,
-                              filter: input.filter, browserConstraints: input.upperConstraints)
+                              filter: input.filter, browserConstraints: input.upperConstraints,
+                              allowsPathSearch: true)
     }
     /// G10: 詳細ペインの表紙表示トグル（per-browser・このウィンドウ専用・既定 true）。
     /// ツールバーボタンで切り替え、DetailPaneView(showCover:) に注入する。
@@ -142,12 +143,34 @@ final class AppState {
             settings.viewMode = viewMode
         }
     }
+    /// G76（spec §4.7）: 正規表現の書き方（`/…/`・`列名:/…/`）のときだけ打ち終わりを 0.3 秒待ってから一覧を引く。
+    /// 普通の検索はすぐ引く。待ちの間は一覧も Browser pane も `acceptedSearchQuery` のまま。
     var searchQuery: String = "" {
         didSet {
             selectedBookIDs = []
-            do { try refreshDisplayedBooks() } catch { self.error = .unexpected(error) }
+            searchDebounceTask?.cancel()
+            searchDebounceTask = nil
+            if searchQuery != oldValue { failedSearch = nil }
+            let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            if RegexSearchQuery.looksLikeRegex(trimmed) {
+                scheduleRegexSearch()
+            } else {
+                do { try refreshDisplayedBooks() } catch { self.error = .unexpected(error) }
+            }
         }
     }
+    /// G76: 正規表現の検索の打ち終わり待ちの長さ。
+    static let regexSearchDebounce: Duration = .milliseconds(300)
+    /// G76: 検索の書き間違い・時間切れの文（表示用。nil なら出さない）。アラートにはしない。
+    private(set) var searchError: String?
+    /// G76: 打ち終わり待ちを経て一覧が受け付けた最後の検索語（初めは ""）。エラーの間の一覧と Browser pane はこれで引く。
+    private(set) var acceptedSearchQuery: String = ""
+    /// G76: 失敗した検索語とその文。`searchQuery` が変わるまでこの語を試し直さない（時間切れで毎回 2 秒固まらない）。
+    @ObservationIgnored private var failedSearch: (query: String, message: String)?
+    /// G76: 打ち終わり待ちの Task（待ちが無ければ nil）。
+    @ObservationIgnored private(set) var searchDebounceTask: Task<Void, Never>?
+    /// G76: 打ち終わり待ちの眠り（試験は差し替えて、呼ばれた長さを記録し、明けるときを決める）。
+    @ObservationIgnored var searchDebounceSleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     var selectedBookIDs: Set<Int> = [] {
         didSet { refreshDisplayedSelectedBooks() }
     }
@@ -551,6 +574,8 @@ final class AppState {
         // その待ち時間を「取り込みが本の境界へ辿り着く猶予」に充てられる（G36 ② で中断協調済み）。
         folderWatcher?.stop()
         folderWatcher = nil
+        searchDebounceTask?.cancel()
+        searchDebounceTask = nil
         // G36 ③: 保留中の設定書き込みを確定させてから DB を閉じる。
         // 閉じた後では `setLibrarySetting` が no-op になり、設定が失われる。
         // **backupOnCloseIfNeeded() より前に置くこと** ―― 後だとバックアップに古い設定が入る。
@@ -584,7 +609,43 @@ final class AppState {
     }
 
     /// Re-fetches displayedBooks based on current selectedSidebarItem, routing through searchBooks.
+    /// G76: 正規表現の検索のエラー（`SearchQueryError`）は外へ投げず `searchError` に文を入れ、
+    /// `acceptedSearchQuery` で引き直す。ほかのエラーは今のまま投げる。
     func refreshDisplayedBooks() throws {
+        try refreshDisplayedBooks(settling: false)
+    }
+
+    /// G76: 正規表現の打ち終わり待ちを始める。明けたときに検索欄が同じ語なら、その語で一覧を引く。
+    private func scheduleRegexSearch() {
+        let pending = searchQuery
+        let sleep = searchDebounceSleep
+        searchDebounceTask = Task { [weak self] in
+            await sleep(Self.regexSearchDebounce)
+            guard !Task.isCancelled, let self, self.searchQuery == pending else { return }
+            self.searchDebounceTask = nil
+            do { try self.refreshDisplayedBooks(settling: true) } catch { self.error = .unexpected(error) }
+        }
+    }
+
+    /// G76: 失敗した語と文を覚え、文を出す。
+    private func recordSearchFailure(query: String, _ failure: SearchQueryError) {
+        let message = failure.localizedMessage
+        failedSearch = (query, message)
+        searchError = message
+    }
+
+    /// G76: 受け付けた語で引く。それも正規表現のエラーなら（データの変化で時間切れなど）"" で引き、受け付けた語を "" に戻す。
+    /// 受け付けた語が失敗した語そのものなら試し直さない（MainActor が固まるのは 1 回の引き直しにつき最長 2 回分）。
+    private func booksForAcceptedQuery(_ run: (String) throws -> [BookRow], failedQuery: String?) throws -> [BookRow] {
+        let accepted = acceptedSearchQuery
+        if !accepted.isEmpty, accepted != failedQuery {
+            do { return try run(accepted) } catch is SearchQueryError {}
+        }
+        acceptedSearchQuery = ""
+        return try run("")
+    }
+
+    private func refreshDisplayedBooks(settling: Bool) throws {
         guard let db = database else { displayedBooks = []; return }
         guard let item = selectedSidebarItem else { displayedBooks = []; return }
 
@@ -611,12 +672,32 @@ final class AppState {
                 return (f.sqlColumn, s)
             }
             : []
-        displayedBooks = try db.searchBooks(
-            query: searchQuery,
-            sidebarScope: scope,
-            filter: filter,
-            browserConstraints: browserConstraints
-        )
+        func run(_ query: String) throws -> [BookRow] {
+            try db.searchBooks(query: query, sidebarScope: scope, filter: filter,
+                               browserConstraints: browserConstraints, allowsPathSearch: true)
+        }
+        // G76: 正規表現のエラーはここで受ける（呼び手は約 47 か所。外へは投げない）。
+        // 打ち終わり待ちの間と、失敗した語が検索欄に残っている間は、受け付けた語で引く。
+        let query = searchQuery
+        let books: [BookRow]
+        if searchDebounceTask != nil || failedSearch?.query == query {
+            books = try booksForAcceptedQuery(run, failedQuery: failedSearch?.query)
+        } else {
+            do {
+                books = try run(query)
+                acceptedSearchQuery = query
+                searchError = nil
+            } catch let failure as SearchQueryError {
+                recordSearchFailure(query: query, failure)
+                if settling {
+                    // 打ち終わりの 1 回: 一覧は受け付けた語のまま（待ちの間の引き直しもそれで引いた）。
+                    // 鍵（`booksDataVersion`）を上げず、Browser pane も引き直さない。
+                    return
+                }
+                books = try booksForAcceptedQuery(run, failedQuery: query)
+            }
+        }
+        displayedBooks = books
         booksDataVersion += 1
         reloadSidebarCounts()
         refreshSortedDisplayedBooks()
@@ -2725,8 +2806,42 @@ extension AppState {
             try? refreshDisplayedBooks()
         } else {
             // 検索欄 fallback (searchQuery の didSet が refreshDisplayedBooks を呼ぶ)
-            searchQuery = value
+            searchQuery = Self.searchText(forJumpTo: field, value: value)
         }
+    }
+
+    /// G76（spec §4.7）: 詳細ペインの値を検索欄へ入れるときの文字列。値が `/` か `<英字>:/` で始まる（正規表現の
+    /// 書き方に読まれる）なら、その値に当たるようエスケープした `title:/^…$/`・`memo:/…/` に直す。
+    /// エスケープ後のパターンが 1 項の上限（`RegexSearchQuery.maxPatternLength`）を超えるときは、収まる長さまで
+    /// 値の先頭を切って `^` 付きの前方一致にする。それ以外の値は今のまま。
+    static func searchText(forJumpTo field: DetailField, value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard RegexSearchQuery.looksLikeRegex(trimmed) else { return value }
+        let column: String
+        switch field {
+        case .title: column = "title"
+        case .memo: column = "memo"
+        default: return value
+        }
+        let chars = Array(value.precomposedStringWithCanonicalMapping)
+        // `escapedPattern(for:)` は `/` も `\/` にするので、そのまま `/…/` の中に置ける。
+        func term(_ count: Int, whole: Bool) -> String {
+            let escaped = NSRegularExpression.escapedPattern(for: String(chars.prefix(count)))
+            if whole { return column == "title" ? "\(column):/^\(escaped)$/" : "\(column):/\(escaped)/" }
+            return "\(column):/^\(escaped)/"
+        }
+        func fits(_ text: String) -> Bool {
+            do { _ = try RegexSearchQuery.parse(text); return true } catch { return false }
+        }
+        let whole = term(chars.count, whole: true)
+        if fits(whole) { return whole }
+        // The longest prefix whose escaped pattern still fits (fitting shrinks monotonically with the prefix).
+        var low = 0, high = chars.count
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if fits(term(mid, whole: false)) { low = mid } else { high = mid - 1 }
+        }
+        return low > 0 ? term(low, whole: false) : value
     }
 }
 
@@ -2760,7 +2875,7 @@ extension AppState {
         case .shelf(let id, _, _): scope = .shelf(playlistID: id)
         case .smartShelf(let id, _): scope = .smartShelf(playlistID: id)
         }
-        let input = LocalFacetQueryInput(columnSQL: columnSQL, query: searchQuery, scope: scope,
+        let input = LocalFacetQueryInput(columnSQL: columnSQL, query: acceptedSearchQuery, scope: scope,
                                     filter: settings.filterState, upperConstraints: upperConstraints)
         let run = facetQuery
         if Task.isCancelled { return [] }
@@ -2772,6 +2887,8 @@ extension AppState {
         case .success(let values):
             return values
         case .failure(let failure):
+            // G76（spec §4.9）: 正規表現のエラーは Browser pane を空にするだけ（文は一覧の側が出す。二重に出さない）。
+            if failure is SearchQueryError { return [] }
             self.error = .unexpected(failure)
             return []
         }
