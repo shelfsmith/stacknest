@@ -397,6 +397,52 @@ struct ExternalViewerSyncWiringTests {
         #expect(state.watchNotice.notice?.text.contains("ファイルをそのまま") == true)
     }
 
+    /// 取り消しの形の失敗（`URLError(.cancelled)`）は、呼んだ側の Task が取り消されていなくても、ファイルで開かず理由も出さない。
+    @Test func localHandoffCancellationShapedErrorStaysQuiet() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let original = HelperLauncher.launch
+        defer { HelperLauncher.launch = original }
+        HelperLauncher.launch = recording(launches)
+        var h = handoff(env)
+        h.localPageCount = { _, _ in throw URLError(.cancelled) }
+        let (state, row, _) = try makeLocalState(env, handoff: h)
+        await state.openInExternalViewerSyncing([row])
+
+        #expect(launches.entries.isEmpty, "取り消しの形の失敗でファイルのまま開いた")
+        #expect(state.watchNotice.notice == nil)
+        #expect(state.error == nil)
+    }
+
+    /// 2 冊目の用意の途中で取り消したら、用意済みでまだ渡していない 1 冊目も渡さない（既読にもしない）。
+    @Test func cancelledHandoffDropsBooksNotYetDelivered() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let many = ManyLaunches()
+        let original = HelperLauncher.launch
+        let originalMany = HelperLauncher.launchMany
+        defer { HelperLauncher.launch = original; HelperLauncher.launchMany = originalMany }
+        HelperLauncher.launch = recording(launches)
+        HelperLauncher.launchMany = { files, viewer in many.entries.append((files, viewer)) }
+        var h = handoff(env)
+        let held = G74FakeContent(step: .holdThenThrowCancellation)
+        h.localPageCount = { book, _ in
+            if book.id == 1 { return 2 }
+            return try await held.pageCount
+        }
+        let (state, rows, _) = try makeMultiBookState(env, handoff: h, count: 2)
+        state.handoffBatchBudget = .seconds(600)   // the timer must not deliver book 1 before the cancel
+        let task = Task { @MainActor in await state.openInExternalViewerSyncing([rows[0], rows[1]]) }
+        try await waitUntil(timeout: Self.waitTimeout) { held.entered.value }
+        task.cancel()
+        await task.value
+
+        #expect(launches.entries.isEmpty, "取り消したのに用意済みの本を渡した")
+        #expect(many.entries.isEmpty, "取り消したのに用意済みの本をまとめて渡した")
+        #expect(try state.database?.fetchBook(id: 1)?.unseen == true, "渡していない本を既読にした")
+        #expect(state.watchNotice.notice == nil)
+    }
+
     // MARK: - 複数の本を選んで開く（1 回の open にまとめる）
 
     final class ManyLaunches { var entries: [(files: [URL], viewer: URL)] = [] }
