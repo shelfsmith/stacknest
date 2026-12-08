@@ -223,6 +223,9 @@ final class RemoteLibraryState {
     /// G60 テスト用: 内蔵ビューアで開く本体の代わりに呼ぶ（nil なら本物）。
     /// 「内蔵へ倒した」ことを待つ陽性の合図に使い、本物の窓・`LastReadTracker.shared` に触れない。
     @ObservationIgnored var builtInOpenOverride: ((BookListItemDTO, ManifestDTO?) -> Void)?
+    /// G74 Task 2: リモートのテキスト EPUB の本体を置くキャッシュ（試験は一時フォルダのものに差し替える。
+    /// 既定のままだと実利用のキャッシュに書き、上限を超えた古いものを消してしまう）。
+    @ObservationIgnored var remoteEPUBCache = RemoteEPUBCache()
 
     /// - Parameter coverCache: 既定は実利用のディスクキャッシュ（`RemotePageCache.shared`）を使う。
     ///   **テストは必ず注入すること** — 既定のままだと
@@ -2032,280 +2035,278 @@ final class RemoteLibraryState {
         }
         // オフライン判定と offline BookContent の合成はネットワーク非依存なので同期のまま決めておく
         // （既存構造を維持。version 取得（非同期）だけを Task 側に委ねる — 後述）。
-        let readingOffline: Bool
-        let offlineRow: BookRow?
-        let offlineContent: BookContent?
-        if let dl = downloaded {
+        let offline: (row: BookRow, content: BookContent)? = downloaded.flatMap { dl in
             let row = offlineBookRow(dl, fileURL: offlineStore.fileURL(for: dl))
-            if let made = try? BookContentFactory.make(for: row) {
-                readingOffline = true
-                offlineRow = row
-                offlineContent = made
-            } else {
-                readingOffline = false
-                offlineRow = nil
-                offlineContent = nil
-            }
-        } else {
-            readingOffline = false
-            offlineRow = nil
-            offlineContent = nil
+            return (try? BookContentFactory.make(for: row)).map { (row, $0) }
         }
         Task { @MainActor in
-            // G3a: 可視保護用に、リモート閲覧時の RemoteBookContent を静的型のまま保持する
-            // （content は BookContent 抽象のため。オフライン読み出し時は nil）。
-            let content: BookContent
-            let row: BookRow
-            let sourceLabel: String
-            var remoteContent: RemoteBookContent?
-            // リモートでは per-book の永続見開き状態（spread/coverOffset）を持たないため、グローバル既定で開く。
-            // G17 T6b: ページ単位の単頁/見開き override はサーバの book_page_layout が正なので、
-            // manifest から取得して反映する（オフライン読み出し時はネットワーク回避のため取得しない
-            // — offline detail に direction を使う既存の分岐と同じ方針。取得失敗時も best-effort で [:]）。
-            // G4d 層2: この manifest 取得で version（etag）も同時に得て RemoteBookContent へ注入する
-            // （content は必ずここで一度だけ構築＝以前のように後から差し替える必要がない）。
-            // manifest 取得に失敗した場合は版なしのまま（既存のページキャッシュ後方互換フォールバック）。
-            var remoteOverrides: [Int: PageLayoutOverride] = [:]
-            // G26: 破損（打ち切り読み）注意文。ここで content と一緒に確定させ、ビューアには値として
-            // 渡す（ビューア側で遅延取得すると永続化ゲートに間に合わない — `TruncatedReadPolicy` 参照）。
-            var damageNote: String?
-            // G48-3 最終レビュー C2: DL 済みの `.epub` は BookContentFactory が同期で成功するため
-            // オフライン近道に入るが、テキスト EPUB はページ経路では開けない（pageCount が throw）。
-            // 画像本かどうかをここで判定し、テキストなら DL 済みファイルをそのまま Washi で開く
-            // （位置の初期値だけ manifest から取る。取れなければ先頭）。
-            // G54-S3e（spec §2.2）: 画像本と判定した handle は捨てずに content に使う（遅延の content にもう一度開かせない）。
-            var imageBook: (any EPUBImageBookReading)?
-            if readingOffline, let dl = downloaded,
-               (book.filename ?? "").lowercased().hasSuffix(".epub"),
-               let reader = EPUBAdapter.reader {
-                let localURL = self.offlineStore.fileURL(for: dl)
-                guard let handle = try? await reader.openImageBook(url: localURL) else {
-                    let m = await self.manifestForOpening(bookID: book.id, handed: handedManifest)
-                    // G54-S3e: manifest が取れなければ先頭から開くが、利用者が動くまでサーバへ保存しない。
-                    await self.openRemoteEPUBReader(book: book, identity: identity, initial: m?.epubLocator, version: m?.etag,
-                                                    localFile: localURL, resumeDirect: resumeDirect,
-                                                    holdPersistUntilMoved: m == nil)
-                    return
-                }
-                imageBook = handle
+            await self.runBuiltInOpen(book: book, identity: identity, resumeDirect: resumeDirect,
+                                      handedManifest: handedManifest, downloaded: downloaded, offline: offline)
+        }
+    }
+
+    /// `openInBuiltInViewer` の Task の中身（G74 Task 2 で切り出した。試験が自前の Task で包んで取り消すため）。
+    /// 呼ぶ前に `ViewerWindowRegistry.shared.beginOpen(identity)` が済んでいること。`offline` は DL 済みのコピーから
+    /// 組んだ行と content（組めなければ nil ＝リモートから読む）。
+    func runBuiltInOpen(book: BookListItemDTO, identity: ViewerIdentity, resumeDirect: Bool,
+                        handedManifest: ManifestDTO?, downloaded: DownloadedBook?,
+                        offline: (row: BookRow, content: BookContent)?) async {
+        let readingOffline = offline != nil
+        let offlineRow = offline?.row
+        let offlineContent = offline?.content
+        // G3a: 可視保護用に、リモート閲覧時の RemoteBookContent を静的型のまま保持する
+        // （content は BookContent 抽象のため。オフライン読み出し時は nil）。
+        let content: BookContent
+        let row: BookRow
+        let sourceLabel: String
+        var remoteContent: RemoteBookContent?
+        // リモートでは per-book の永続見開き状態（spread/coverOffset）を持たないため、グローバル既定で開く。
+        // G17 T6b: ページ単位の単頁/見開き override はサーバの book_page_layout が正なので、
+        // manifest から取得して反映する（オフライン読み出し時はネットワーク回避のため取得しない
+        // — offline detail に direction を使う既存の分岐と同じ方針。取得失敗時も best-effort で [:]）。
+        // G4d 層2: この manifest 取得で version（etag）も同時に得て RemoteBookContent へ注入する
+        // （content は必ずここで一度だけ構築＝以前のように後から差し替える必要がない）。
+        // manifest 取得に失敗した場合は版なしのまま（既存のページキャッシュ後方互換フォールバック）。
+        var remoteOverrides: [Int: PageLayoutOverride] = [:]
+        // G26: 破損（打ち切り読み）注意文。ここで content と一緒に確定させ、ビューアには値として
+        // 渡す（ビューア側で遅延取得すると永続化ゲートに間に合わない — `TruncatedReadPolicy` 参照）。
+        var damageNote: String?
+        // G48-3 最終レビュー C2: DL 済みの `.epub` は BookContentFactory が同期で成功するため
+        // オフライン近道に入るが、テキスト EPUB はページ経路では開けない（pageCount が throw）。
+        // 画像本かどうかをここで判定し、テキストなら DL 済みファイルをそのまま Washi で開く
+        // （位置の初期値だけ manifest から取る。取れなければ先頭）。
+        // G54-S3e（spec §2.2）: 画像本と判定した handle は捨てずに content に使う（遅延の content にもう一度開かせない）。
+        var imageBook: (any EPUBImageBookReading)?
+        if readingOffline, let dl = downloaded,
+           (book.filename ?? "").lowercased().hasSuffix(".epub"),
+           let reader = EPUBAdapter.reader {
+            let localURL = self.offlineStore.fileURL(for: dl)
+            guard let handle = try? await reader.openImageBook(url: localURL) else {
+                let m = await self.manifestForOpening(bookID: book.id, handed: handedManifest)
+                // G54-S3e: manifest が取れなければ先頭から開くが、利用者が動くまでサーバへ保存しない。
+                await self.openRemoteEPUBReader(book: book, identity: identity, initial: m?.epubLocator, version: m?.etag,
+                                                localFile: localURL, resumeDirect: resumeDirect,
+                                                holdPersistUntilMoved: m == nil)
+                return
             }
-            if readingOffline, let offlineContent, let offlineRow {
-                content = SiblingVolumeKind.content(reusing: imageBook, orMake: { offlineContent })
-                row = offlineRow
-                sourceLabel = String(localized: "オフライン")
-                damageNote = await offlineContent.damageNote
-            } else {
-                // G26 Codex Important #3: manifest は **1 回**取り、pageCount / damageNote /
-                // override / etag をその 1 レスポンスから束で受け取る（`RemoteBookSnapshot`）。
-                // 以前は damageNote 用と pageCount 用で別リクエストになっており、damageNote 側だけ
-                // 落ちると「破損していない本」として開いて位置を書き戻していた。
-                // 取れなかったときは**開かない** — 「破損していないことにして開く」は
-                // まさに守ろうとしている読書位置を壊す側の失敗なので、fail safe に倒す。
-                // G54-S3e: 巻送りの判定で取ったばかりの manifest があればそれを使う（2 回目だけ落ちて窓を失わない）。
-                guard let m = await self.manifestForOpening(bookID: book.id, handed: handedManifest) else {
-                    self.errorText = String(localized: "本を開けませんでした")
-                    ViewerWindowRegistry.shared.cancelOpen(identity)
-                    return
-                }
-                // G48-3: テキスト EPUB は /file → Washi の窓。画像本 EPUB は従来のページ経路。
-                if RemoteEPUBRouting.route(filename: book.filename, manifestFormat: m.format) == .textEPUB {
-                    await self.openRemoteEPUBReader(book: book, identity: identity, initial: m.epubLocator, version: m.etag,
-                                                    localFile: downloaded.map { self.offlineStore.fileURL(for: $0) }, resumeDirect: resumeDirect)
-                    return
-                }
-                remoteOverrides = Self.decodePageOverrides(m.pageOverrides)
-                damageNote = m.damageNote
-                let made = RemoteBookContent(
-                    client: self.client, serverID: self.serverID, libraryUUID: self.libraryUUID, bookID: book.id,
-                    libraryToken: self.libraryToken, maxWidth: RemoteViewerPage.maxWidth,
-                    snapshot: RemoteBookSnapshot(manifest: m))
-                content = made
-                remoteContent = made
-                row = Self.makeBookRow(from: book)
-                sourceLabel = String(localized: "リモート")
-            }
-            let pageCount: Int
-            do {
-                pageCount = try await content.pageCount
-            } catch {
+            imageBook = handle
+        }
+        if readingOffline, let offlineContent, let offlineRow {
+            content = SiblingVolumeKind.content(reusing: imageBook, orMake: { offlineContent })
+            row = offlineRow
+            sourceLabel = String(localized: "オフライン")
+            damageNote = await offlineContent.damageNote
+        } else {
+            // G26 Codex Important #3: manifest は **1 回**取り、pageCount / damageNote /
+            // override / etag をその 1 レスポンスから束で受け取る（`RemoteBookSnapshot`）。
+            // 以前は damageNote 用と pageCount 用で別リクエストになっており、damageNote 側だけ
+            // 落ちると「破損していない本」として開いて位置を書き戻していた。
+            // 取れなかったときは**開かない** — 「破損していないことにして開く」は
+            // まさに守ろうとしている読書位置を壊す側の失敗なので、fail safe に倒す。
+            // G54-S3e: 巻送りの判定で取ったばかりの manifest があればそれを使う（2 回目だけ落ちて窓を失わない）。
+            guard let m = await self.manifestForOpening(bookID: book.id, handed: handedManifest) else {
                 self.errorText = String(localized: "本を開けませんでした")
                 ViewerWindowRegistry.shared.cancelOpen(identity)
                 return
             }
-            guard pageCount > 0 else {
-                self.errorText = String(localized: "本を開けませんでした（0ページ）")
-                ViewerWindowRegistry.shared.cancelOpen(identity)
+            // G48-3: テキスト EPUB は /file → Washi の窓。画像本 EPUB は従来のページ経路。
+            if RemoteEPUBRouting.route(filename: book.filename, manifestFormat: m.format) == .textEPUB {
+                await self.openRemoteEPUBReader(book: book, identity: identity, initial: m.epubLocator, version: m.etag,
+                                                localFile: downloaded.map { self.offlineStore.fileURL(for: $0) }, resumeDirect: resumeDirect)
                 return
             }
-            // 一覧 DTO には pageDirection が無く、lastPage は古いことがあるので、サーバの本詳細を先に引く（下の向きにも使う）。
-            // オフライン読み出し時は引かない（offline detail の row.pageDirection と一覧の位置を使う）。
-            let serverDetail: BookDetailDTO? = readingOffline ? nil : try? await self.client.bookDetail(
-                libraryUUID: self.libraryUUID, bookID: book.id, libraryToken: self.libraryToken)
-            // 4.2c-5: DL済みは offline の lastPage も考慮し max で続きを解決（前進読み前提）。
-            // G60（Codex P1）: サーバの位置は引き直した本詳細の値（外部ビューアの書き戻しは一覧に届かない）。
-            let resolvedLastPage = resolveResumePage(
-                server: Self.currentServerLastPage(detail: serverDetail, listed: book.lastPage),
-                offline: downloaded?.lastPage)
-            // G3b: 起動時保護は controller の初回 recomputePrefetch()→reportActiveWindow が担う
-            // （旧 setProtected 呼び出しは Task 2 で owner 必須になったため削除）。
-            // 開いた時点で既読をサーバ確定（/progress は R でも許可）。offline 先行時にサーバを
-            // 巻き戻さないよう、解決後ページで POST する。
-            // Codex P2（3 回目・外部ビューアの道と同じ）: 書き終えてから窓を開く（開いた後のページ送りの書き込みを、
-            // 遅れて届いたこの書き込みが巻き戻さないように）。ただしダウンロード済みのコピーで開くときは待たない
-            // （Codex P2・4 回目: サーバに届かないと、書き込みの時間切れまで手元の本の窓が開かない）。
-            if readingOffline {
-                Task { try? await self.client.postProgress(libraryUUID: self.libraryUUID, bookID: book.id, page: resolvedLastPage, libraryToken: self.libraryToken) }
-            } else {
-                _ = try? await self.client.postProgress(libraryUUID: self.libraryUUID, bookID: book.id, page: resolvedLastPage, libraryToken: self.libraryToken)
-            }
-            let initialState = ResolvedViewerState(
-                spreadEnabled: ViewerSettings.shared.spreadByDefault,
-                coverOffset: true,
-                lastPage: resolvedLastPage,
-                overrides: remoteOverrides
-            )
-            // 一覧 DTO には pageDirection が無いため、サーバの本詳細から実際の読む方向を取得する。
-            // これが無いと、方向を変更してもビューアを開き直すたびにグローバル既定へ戻る（smoke G3）。
-            // オフライン読み出し時は offline detail（row.pageDirection）を使い、無駄なネットワーク取得を避ける。
-            let serverDir: PageDirection?
-            if readingOffline {
-                serverDir = row.pageDirection
-            } else {
-                serverDir = serverDetail.flatMap { d in
-                    d.pageDirection == "rtl" ? .rightToLeft
-                        : (d.pageDirection == "ltr" ? .leftToRight : nil)
-                }
-            }
-            let options = ViewerOptions(
-                pageDirection: serverDir ?? row.pageDirection ?? ViewerSettings.shared.pageDirection,
-                endOfBookBehavior: ViewerSettings.shared.endOfBookBehavior
-            )
-            let controller = ViewerWindowController(
-                content: content,
-                book: row,
-                pageCount: pageCount,
-                options: options,
-                initialState: initialState,
-                loadNextVolume: { [weak self] cur in
-                    await self?.resolveRemoteVolume(after: cur.id, direction: "next")
-                },
-                loadPrevVolume: { [weak self] cur in
-                    await self?.resolveRemoteVolume(after: cur.id, direction: "prev")
-                },
-                // 進捗をリモートサーバへ POST する（ローカル DB 書き込みの代替）。
-                // G26 Codex Important #1: 第 5 引数（resume シートで「最初から」を選んだか）は
-                // **必ず** サーバへ転送する。サーバ側 `/progress` は保存済み位置を自分で読んで
-                // 打ち切りゲートを掛けるので、これを伝えないと破損本の「最初から」が握り潰される
-                // （ローカルでは controller が storedLastPage=0 にして通していた意思表示）。
-                persistState: { [weak self] (b, lastPage, _, _, restart) in
-                    guard let self else { return }
-                    // Phase 4.2c-2: 巻スワップ後も「最後に開いた本」を現在の巻に更新する（リモート）。
-                    LastReadTracker.shared.record(.remote(
-                        serverID: self.serverID, serverURL: self.client.baseURL.absoluteString,
-                        libraryUUID: self.libraryUUID, libraryName: self.libraryName,
-                        bookID: b.id, title: b.title, locked: self.locked))
-                    Task {
-                        try? await self.client.postProgress(
-                            libraryUUID: self.libraryUUID, bookID: b.id,
-                            page: lastPage, restart: restart, libraryToken: self.libraryToken)
-                    }
-                    // 4.2c-5: DL済み(オフライン読み出し)はオフラインストアの lastPage も更新し、
-                    // オフラインビューアと続きを一致させる。未DLはエントリが無く no-op。
-                    if readingOffline {
-                        self.offlineStore.updateLastPage(
-                            serverID: self.serverID, libraryUUID: self.libraryUUID,
-                            bookID: b.id, page: lastPage)
-                    }
-                    // v4 修正: メモリ上の一覧 DTO の lastPage も更新する。これをしないと
-                    // 一覧を再取得するまで stale な lastPage で開いてしまい、リモートで
-                    // 開き直すと毎回元のページに戻る（サーバには POST 済でも一覧側が古い）。
-                    // Phase 4.2c-2 (Bug 2): スワップした巻の unseen マーカーも消す。
-                    if let i = self.books.firstIndex(where: { $0.id == b.id }) {
-                        self.books[i] = self.books[i].withLastPage(lastPage).withUnseen(false).withLastReadAt(Date())
-                    }
-                },
-                // G17 T6b: ページレイアウト override をサーバへ POST する（fire-and-forget・
-                // postProgress と同じパターン。オフライン読み出し中でも book id はサーバ側と共通なので
-                // 常に送る — 次回オンラインで開いたときに manifest 経由で反映される）。
-                persistPageOverride: { [weak self] (b, page, mode) in
-                    guard let self else { return }
-                    Task {
-                        try? await self.client.setPageOverride(
-                            libraryUUID: self.libraryUUID, bookID: b.id, page: page, mode: mode,
-                            libraryToken: self.libraryToken)
-                    }
-                },
-                suppressResumeDialog: resumeDirect,
-                sourceLabel: sourceLabel,
-                damageNote: damageNote
-            )
-            // G16 C1 fix: onClose は controller 生成後に [weak controller] で設定する
-            // （init 引数の時点では自身の identity をまだ束縛できないため controller を渡せない）。
-            // unregister(controller:) は現在のキー（reidentify 後でも常に最新）を逆引きして
-            // 除去するので、巻スワップ後に閉じても registry entry が residual リークしない。
-            controller.onClose = { [weak controller] in
-                guard let controller else { return }
-                ViewerWindowRegistry.shared.unregister(controller: controller)
-            }
-            // G3b: リモート閲覧では RemotePrefetchContext を注入し、可視ページの保護を
-            // ページ移動に追従させる（各 controller が別 owner=union 保護）。
-            if remoteContent != nil {
-                let owner = ObjectIdentifier(controller)
-                let sID = serverID, luid = libraryUUID
-                // 保護更新を発行順に直列化（fire-and-forget の到達順不定を排除・I2）。
-                // 更新は MainActor（recompute/close）からのみ発行されるため @unchecked Sendable で安全。
-                let chain = ProtectionChain()
-                controller.remotePrefetch = RemotePrefetchContext(
-                    reportActiveWindow: { pages, bid, version in
-                        // bid はビューアが現在 content から渡す（巻スワップ追従・C1）。オフライン巻なら nil→no-op。
-                        // G4d 層2: version も同じく現在の content(RemoteBookContent) から渡され、実際の
-                        // ページキャッシュキー（RemoteBookContent.imageData(at:) が組む Key）と一致させる。
-                        // ここで版を省くと、page キーが manifest.etag で版付けされている以上 setProtected の
-                        // キーが決して一致せず、可視保護が常に空振りしてしまう。
-                        guard let bid else { return }
-                        let keys = Set(pages.map {
-                            RemotePageCache.Key(serverID: sID, libraryUUID: luid, bookID: bid, kind: .page, page: $0, maxw: RemoteViewerPage.maxWidth, version: version)
-                        })
-                        let prev = chain.task
-                        chain.task = Task { await prev?.value; await RemotePageCache.shared.setProtected(keys, owner: owner) }
-                    },
-                    clearProtection: {
-                        let prev = chain.task
-                        chain.task = Task { await prev?.value; await RemotePageCache.shared.clearProtected(owner: owner) }
-                    },
-                    tier3Enabled: { RemoteCacheSettings.wholeBookPrefetch() },
-                    cachedPages: { bid, version in
-                        // レビュー Important1 fix: version を透過して RemotePageCache.cachedPages に渡す
-                        // （版を無視すると relink 直後の旧版行を「キャッシュ済み」と数えて HUD が過大申告する）。
-                        await RemotePageCache.shared.cachedPages(serverID: sID, libraryUUID: luid, bookID: bid, maxw: RemoteViewerPage.maxWidth, version: version)
-                    }
-                )
-            }
-            // G16 C1: 巻送りで bookID が変わったら registry の identity を追従させる
-            // （serverID/libraryUUID はライブラリ内で不変・DL 済みへ切り替わっても identity は
-            // `.remote` のまま＝C3 で統一済み）。
-            // G26 fix round 2: pageCount 引数はローカル DB を持たないリモート経路では使わない
-            // （pages 収束はローカル database を持つ AppState 側のみ・onBookSwapped 参照）。
-            controller.onBookSwapped = { [weak self, weak controller] newBook, _, _ in
-                guard let self, let controller else { return }
-                let newIdentity = ViewerIdentity.remote(
-                    serverID: self.serverID.uuidString, libraryUUID: self.libraryUUID, bookID: newBook.id)
-                ViewerWindowRegistry.shared.reidentify(to: newIdentity, controller: controller)
-                // G35b: 巻送りで開いた瞬間に一覧を既読化する（ローカルは G34b で同じ）。
-                // これが無いと、その巻を読んでいる間ずっと一覧では未読のまま見える
-                // （`persistState` は「その巻を離れるとき」にしか走らないため）。
-                // サーバへの通知は増やさない ―― `postProgress` は `persistState` が担当し、
-                // ここで足すと巻送りのたびに往復が増える。
-                self.books = self.books.markingRead(bookID: newBook.id, at: Date())
-            }
-            // G54-S3c: 次の巻がテキスト EPUB なら、通常の経路で EPUB の窓を開く（読みかけなら訊く）。
-            controller.onOpenInEPUBReader = { [weak self] row in self?.reopenSiblingThroughTheOwner(row) }
-            ViewerWindowRegistry.shared.finishOpen(identity, controller: controller)
-            controller.onSetBookPageDirection = { [weak self] id, dir in
-                Task { await self?.setRemoteDirection(bookID: id, direction: dir) }
-            }
-            controller.present()
+            remoteOverrides = Self.decodePageOverrides(m.pageOverrides)
+            damageNote = m.damageNote
+            let made = RemoteBookContent(
+                client: self.client, serverID: self.serverID, libraryUUID: self.libraryUUID, bookID: book.id,
+                libraryToken: self.libraryToken, maxWidth: RemoteViewerPage.maxWidth,
+                snapshot: RemoteBookSnapshot(manifest: m))
+            content = made
+            remoteContent = made
+            row = Self.makeBookRow(from: book)
+            sourceLabel = String(localized: "リモート")
         }
+        let pageCount: Int
+        do {
+            pageCount = try await content.pageCount
+        } catch {
+            self.errorText = String(localized: "本を開けませんでした")
+            ViewerWindowRegistry.shared.cancelOpen(identity)
+            return
+        }
+        guard pageCount > 0 else {
+            self.errorText = String(localized: "本を開けませんでした（0ページ）")
+            ViewerWindowRegistry.shared.cancelOpen(identity)
+            return
+        }
+        // 一覧 DTO には pageDirection が無く、lastPage は古いことがあるので、サーバの本詳細を先に引く（下の向きにも使う）。
+        // オフライン読み出し時は引かない（offline detail の row.pageDirection と一覧の位置を使う）。
+        let serverDetail: BookDetailDTO? = readingOffline ? nil : try? await self.client.bookDetail(
+            libraryUUID: self.libraryUUID, bookID: book.id, libraryToken: self.libraryToken)
+        // 4.2c-5: DL済みは offline の lastPage も考慮し max で続きを解決（前進読み前提）。
+        // G60（Codex P1）: サーバの位置は引き直した本詳細の値（外部ビューアの書き戻しは一覧に届かない）。
+        let resolvedLastPage = resolveResumePage(
+            server: Self.currentServerLastPage(detail: serverDetail, listed: book.lastPage),
+            offline: downloaded?.lastPage)
+        // G3b: 起動時保護は controller の初回 recomputePrefetch()→reportActiveWindow が担う
+        // （旧 setProtected 呼び出しは Task 2 で owner 必須になったため削除）。
+        // 開いた時点で既読をサーバ確定（/progress は R でも許可）。offline 先行時にサーバを
+        // 巻き戻さないよう、解決後ページで POST する。
+        // Codex P2（3 回目・外部ビューアの道と同じ）: 書き終えてから窓を開く（開いた後のページ送りの書き込みを、
+        // 遅れて届いたこの書き込みが巻き戻さないように）。ただしダウンロード済みのコピーで開くときは待たない
+        // （Codex P2・4 回目: サーバに届かないと、書き込みの時間切れまで手元の本の窓が開かない）。
+        if readingOffline {
+            Task { try? await self.client.postProgress(libraryUUID: self.libraryUUID, bookID: book.id, page: resolvedLastPage, libraryToken: self.libraryToken) }
+        } else {
+            _ = try? await self.client.postProgress(libraryUUID: self.libraryUUID, bookID: book.id, page: resolvedLastPage, libraryToken: self.libraryToken)
+        }
+        let initialState = ResolvedViewerState(
+            spreadEnabled: ViewerSettings.shared.spreadByDefault,
+            coverOffset: true,
+            lastPage: resolvedLastPage,
+            overrides: remoteOverrides
+        )
+        // 一覧 DTO には pageDirection が無いため、サーバの本詳細から実際の読む方向を取得する。
+        // これが無いと、方向を変更してもビューアを開き直すたびにグローバル既定へ戻る（smoke G3）。
+        // オフライン読み出し時は offline detail（row.pageDirection）を使い、無駄なネットワーク取得を避ける。
+        let serverDir: PageDirection?
+        if readingOffline {
+            serverDir = row.pageDirection
+        } else {
+            serverDir = serverDetail.flatMap { d in
+                d.pageDirection == "rtl" ? .rightToLeft
+                    : (d.pageDirection == "ltr" ? .leftToRight : nil)
+            }
+        }
+        let options = ViewerOptions(
+            pageDirection: serverDir ?? row.pageDirection ?? ViewerSettings.shared.pageDirection,
+            endOfBookBehavior: ViewerSettings.shared.endOfBookBehavior
+        )
+        let controller = ViewerWindowController(
+            content: content,
+            book: row,
+            pageCount: pageCount,
+            options: options,
+            initialState: initialState,
+            loadNextVolume: { [weak self] cur in
+                await self?.resolveRemoteVolume(after: cur.id, direction: "next")
+            },
+            loadPrevVolume: { [weak self] cur in
+                await self?.resolveRemoteVolume(after: cur.id, direction: "prev")
+            },
+            // 進捗をリモートサーバへ POST する（ローカル DB 書き込みの代替）。
+            // G26 Codex Important #1: 第 5 引数（resume シートで「最初から」を選んだか）は
+            // **必ず** サーバへ転送する。サーバ側 `/progress` は保存済み位置を自分で読んで
+            // 打ち切りゲートを掛けるので、これを伝えないと破損本の「最初から」が握り潰される
+            // （ローカルでは controller が storedLastPage=0 にして通していた意思表示）。
+            persistState: { [weak self] (b, lastPage, _, _, restart) in
+                guard let self else { return }
+                // Phase 4.2c-2: 巻スワップ後も「最後に開いた本」を現在の巻に更新する（リモート）。
+                LastReadTracker.shared.record(.remote(
+                    serverID: self.serverID, serverURL: self.client.baseURL.absoluteString,
+                    libraryUUID: self.libraryUUID, libraryName: self.libraryName,
+                    bookID: b.id, title: b.title, locked: self.locked))
+                Task {
+                    try? await self.client.postProgress(
+                        libraryUUID: self.libraryUUID, bookID: b.id,
+                        page: lastPage, restart: restart, libraryToken: self.libraryToken)
+                }
+                // 4.2c-5: DL済み(オフライン読み出し)はオフラインストアの lastPage も更新し、
+                // オフラインビューアと続きを一致させる。未DLはエントリが無く no-op。
+                if readingOffline {
+                    self.offlineStore.updateLastPage(
+                        serverID: self.serverID, libraryUUID: self.libraryUUID,
+                        bookID: b.id, page: lastPage)
+                }
+                // v4 修正: メモリ上の一覧 DTO の lastPage も更新する。これをしないと
+                // 一覧を再取得するまで stale な lastPage で開いてしまい、リモートで
+                // 開き直すと毎回元のページに戻る（サーバには POST 済でも一覧側が古い）。
+                // Phase 4.2c-2 (Bug 2): スワップした巻の unseen マーカーも消す。
+                if let i = self.books.firstIndex(where: { $0.id == b.id }) {
+                    self.books[i] = self.books[i].withLastPage(lastPage).withUnseen(false).withLastReadAt(Date())
+                }
+            },
+            // G17 T6b: ページレイアウト override をサーバへ POST する（fire-and-forget・
+            // postProgress と同じパターン。オフライン読み出し中でも book id はサーバ側と共通なので
+            // 常に送る — 次回オンラインで開いたときに manifest 経由で反映される）。
+            persistPageOverride: { [weak self] (b, page, mode) in
+                guard let self else { return }
+                Task {
+                    try? await self.client.setPageOverride(
+                        libraryUUID: self.libraryUUID, bookID: b.id, page: page, mode: mode,
+                        libraryToken: self.libraryToken)
+                }
+            },
+            suppressResumeDialog: resumeDirect,
+            sourceLabel: sourceLabel,
+            damageNote: damageNote
+        )
+        // G16 C1 fix: onClose は controller 生成後に [weak controller] で設定する
+        // （init 引数の時点では自身の identity をまだ束縛できないため controller を渡せない）。
+        // unregister(controller:) は現在のキー（reidentify 後でも常に最新）を逆引きして
+        // 除去するので、巻スワップ後に閉じても registry entry が residual リークしない。
+        controller.onClose = { [weak controller] in
+            guard let controller else { return }
+            ViewerWindowRegistry.shared.unregister(controller: controller)
+        }
+        // G3b: リモート閲覧では RemotePrefetchContext を注入し、可視ページの保護を
+        // ページ移動に追従させる（各 controller が別 owner=union 保護）。
+        if remoteContent != nil {
+            let owner = ObjectIdentifier(controller)
+            let sID = serverID, luid = libraryUUID
+            // 保護更新を発行順に直列化（fire-and-forget の到達順不定を排除・I2）。
+            // 更新は MainActor（recompute/close）からのみ発行されるため @unchecked Sendable で安全。
+            let chain = ProtectionChain()
+            controller.remotePrefetch = RemotePrefetchContext(
+                reportActiveWindow: { pages, bid, version in
+                    // bid はビューアが現在 content から渡す（巻スワップ追従・C1）。オフライン巻なら nil→no-op。
+                    // G4d 層2: version も同じく現在の content(RemoteBookContent) から渡され、実際の
+                    // ページキャッシュキー（RemoteBookContent.imageData(at:) が組む Key）と一致させる。
+                    // ここで版を省くと、page キーが manifest.etag で版付けされている以上 setProtected の
+                    // キーが決して一致せず、可視保護が常に空振りしてしまう。
+                    guard let bid else { return }
+                    let keys = Set(pages.map {
+                        RemotePageCache.Key(serverID: sID, libraryUUID: luid, bookID: bid, kind: .page, page: $0, maxw: RemoteViewerPage.maxWidth, version: version)
+                    })
+                    let prev = chain.task
+                    chain.task = Task { await prev?.value; await RemotePageCache.shared.setProtected(keys, owner: owner) }
+                },
+                clearProtection: {
+                    let prev = chain.task
+                    chain.task = Task { await prev?.value; await RemotePageCache.shared.clearProtected(owner: owner) }
+                },
+                tier3Enabled: { RemoteCacheSettings.wholeBookPrefetch() },
+                cachedPages: { bid, version in
+                    // レビュー Important1 fix: version を透過して RemotePageCache.cachedPages に渡す
+                    // （版を無視すると relink 直後の旧版行を「キャッシュ済み」と数えて HUD が過大申告する）。
+                    await RemotePageCache.shared.cachedPages(serverID: sID, libraryUUID: luid, bookID: bid, maxw: RemoteViewerPage.maxWidth, version: version)
+                }
+            )
+        }
+        // G16 C1: 巻送りで bookID が変わったら registry の identity を追従させる
+        // （serverID/libraryUUID はライブラリ内で不変・DL 済みへ切り替わっても identity は
+        // `.remote` のまま＝C3 で統一済み）。
+        // G26 fix round 2: pageCount 引数はローカル DB を持たないリモート経路では使わない
+        // （pages 収束はローカル database を持つ AppState 側のみ・onBookSwapped 参照）。
+        controller.onBookSwapped = { [weak self, weak controller] newBook, _, _ in
+            guard let self, let controller else { return }
+            let newIdentity = ViewerIdentity.remote(
+                serverID: self.serverID.uuidString, libraryUUID: self.libraryUUID, bookID: newBook.id)
+            ViewerWindowRegistry.shared.reidentify(to: newIdentity, controller: controller)
+            // G35b: 巻送りで開いた瞬間に一覧を既読化する（ローカルは G34b で同じ）。
+            // これが無いと、その巻を読んでいる間ずっと一覧では未読のまま見える
+            // （`persistState` は「その巻を離れるとき」にしか走らないため）。
+            // サーバへの通知は増やさない ―― `postProgress` は `persistState` が担当し、
+            // ここで足すと巻送りのたびに往復が増える。
+            self.books = self.books.markingRead(bookID: newBook.id, at: Date())
+        }
+        // G54-S3c: 次の巻がテキスト EPUB なら、通常の経路で EPUB の窓を開く（読みかけなら訊く）。
+        controller.onOpenInEPUBReader = { [weak self] row in self?.reopenSiblingThroughTheOwner(row) }
+        ViewerWindowRegistry.shared.finishOpen(identity, controller: controller)
+        controller.onSetBookPageDirection = { [weak self] id, dir in
+            Task { await self?.setRemoteDirection(bookID: id, direction: dir) }
+        }
+        controller.present()
     }
 
     /// G60（Codex P2・5 回目）: ダウンロード済みのコピーがある本で、外部ビューアへ渡す前の manifest を待つ上限。
@@ -2516,7 +2517,7 @@ final class RemoteLibraryState {
         } catch is CancellationError {
             // G72 N9 (3): 取り消しは「開けない本」ではない。エラーを出さずにやめる。
             ViewerWindowRegistry.shared.cancelOpen(identity)
-            Self.epubLog.info("openRemoteEPUBReader: cancelled bookID=\(book.id, privacy: .public)")
+            Self.epubLog.debug("openRemoteEPUBReader: cancelled bookID=\(book.id, privacy: .public)")
         } catch RemoteEPUBPrepareError.noRenderer {
             errorText = String(localized: "電子書籍リーダーが使えません")
             ViewerWindowRegistry.shared.cancelOpen(identity)
@@ -2537,11 +2538,12 @@ final class RemoteLibraryState {
     /// 巻送りでは、ダウンロードの間も呼び出し元の窓は今の本を表示している。
     /// G54-S3e: `holdPersistUntilMoved` は manifest が取れずに手元のファイルで開くとき true
     /// （サーバの読書位置を開いた直後の先頭で上書きしない・spec §2.1-8）。
-    private func prepareRemoteEPUBReader(book: BookListItemDTO, initial: EPUBLocatorDTO?,
-                                         version: String?, localFile: URL?, holdPersistUntilMoved: Bool = false)
+    /// G74 Task 2: 試験から呼ぶため internal。
+    func prepareRemoteEPUBReader(book: BookListItemDTO, initial: EPUBLocatorDTO?,
+                                 version: String?, localFile: URL?, holdPersistUntilMoved: Bool = false)
         async throws -> EPUBReaderWindowController.PreparedBook {
         guard let renderer = EPUBAdapter.renderer else { throw RemoteEPUBPrepareError.noRenderer }
-        let cache = RemoteEPUBCache()
+        let cache = remoteEPUBCache
         var fileURL = cache.fileURL(serverID: serverID, libraryUUID: libraryUUID, bookID: book.id, version: version)
         if let localFile, FileManager.default.fileExists(atPath: localFile.path) {
             fileURL = localFile
@@ -2550,6 +2552,9 @@ final class RemoteLibraryState {
                 let tmp = try await client.bookFile(libraryUUID: libraryUUID, bookID: book.id, libraryToken: libraryToken, onProgress: nil)
                 fileURL = try cache.store(temporaryFile: tmp, serverID: serverID, libraryUUID: libraryUUID, bookID: book.id, version: version)
             } catch {
+                // G74 Task 2: 取り消しは取り消しのまま上げる（受け手は `catch is CancellationError` で黙ってやめる）。
+                // `bookFile` は取り消しを `RemoteClientError.cancelled` で投げうるので、型を `CancellationError` に揃える。
+                if Cancellation.isCancellation(error) || Task.isCancelled { throw CancellationError() }
                 Self.epubLog.warning("prepareRemoteEPUBReader: download failed bookID=\(book.id, privacy: .public)")
                 throw RemoteEPUBPrepareError.downloadFailed
             }
@@ -2557,10 +2562,21 @@ final class RemoteLibraryState {
         let saved = initial.map { EPUBLocatorValue(spine: $0.spine, progress: $0.progress, cfi: $0.cfi, engine: $0.engine) }
         let reader = try await renderer.makeReaderView(url: fileURL, at: saved)
         let row: BookRow
-        if let d = try? await client.bookDetail(libraryUUID: libraryUUID, bookID: book.id, libraryToken: libraryToken) {
-            row = Self.mapDetail(d)
-        } else {
+        do {
+            row = Self.mapDetail(try await client.bookDetail(libraryUUID: libraryUUID, bookID: book.id, libraryToken: libraryToken))
+        } catch {
+            // G74 Task 2: 取り消しなら作った reader を片付けて取り消しを上げる（窓を開かない）。
+            // 取り消しでない失敗は今までどおり一覧の値で続ける。
+            if Cancellation.isCancellation(error) || Task.isCancelled {
+                reader.tearDown()
+                throw CancellationError()
+            }
             row = Self.makeBookRow(from: book)
+        }
+        // 詳細が取り消しと同時に届いた場合も、窓を開かない。
+        if Task.isCancelled {
+            reader.tearDown()
+            throw CancellationError()
         }
         // actor 境界を越える persist クロージャが MainActor 隔離の self を捕捉しないよう、
         // 必要な値（Sendable）をローカルにコピーしてから渡す（coverImage(_:) と同じ方針）。
