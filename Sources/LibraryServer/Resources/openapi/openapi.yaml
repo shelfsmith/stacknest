@@ -90,6 +90,30 @@ components:
         `X-Library-Locked` は付かない（書庫の鍵を捨てて解錠し直す必要はない）。
 
   schemas:
+    SearchQueryErrorBody:
+      type: object
+      description: |
+        G76: books・facets の `q` の正規表現が読めない・使えないときの 400 の本文。
+        `{"error":{"message"}}`（ほかの 400 の形）に `code` を足した形。
+      required: [error]
+      properties:
+        error:
+          $ref: '#/components/schemas/SearchQueryErrorDetail'
+    SearchQueryErrorDetail:
+      type: object
+      description: 正規表現の検索のエラーの中身。
+      required: [message, code]
+      properties:
+        message:
+          type: string
+          description: 人の読む文（`Accept-Language` の言語）。
+        code:
+          type: string
+          enum: [invalid_pattern, unknown_field, empty_pattern, pattern_too_long, search_timed_out, path_not_allowed]
+          description: |
+            機械向けの種類。invalid_pattern（壊れたパターン）・unknown_field（知らない列名）・
+            empty_pattern（`//`）・pattern_too_long（1 項 256 文字・全体 1,024 文字を超えた）・
+            search_timed_out（2 秒を超えた）・path_not_allowed（この接続では `path:` を使えない）。
     ServerCapabilities:
       type: object
       description: サーバの機能情報（/server/info レスポンス）
@@ -1792,7 +1816,16 @@ paths:
           in: query
           schema:
             type: string
-          description: 全文検索クエリ
+          description: |
+            検索クエリ。`#123` は書籍 ID の完全一致。
+            `/` か `<列名>:/` で始まると正規表現の検索（ICU・大文字小文字を区別しない・部分一致）になる。
+            項は `/パターン/` または `列名:/パターン/` を空白で区切って並べ、すべてを満たす本を返す（AND）。
+            パターンの中の `/` は `\/` と書く。列名は title / author / genre / series / keywordA / keywordB /
+            keywordC / neta / memo / filename / path（大文字小文字を区別しない）。列名なしは path を除く 10 列のどれか。
+            `path:` は admin の tier だけ（それ以外は 400 `path_not_allowed`）。`http://…` のような
+            `<英字>:/` で始まる語も正規表現の扱いになり 400 `unknown_field` になる。
+            上限は 1 項 256 文字・全体 1,024 文字・1 回の検索 2 秒。
+            クエリ文字列では `+`・`&`・`#`・`=`・`/` も百分率符号化して送ること（`+` は空白として読まれうる）。
         - name: sort
           in: query
           schema:
@@ -1863,7 +1896,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/BookPageDTO'
         '400':
-          description: 不正なクエリパラメータ（不正ソートキー・不正 browse 列名など）
+          description: |
+            不正なクエリパラメータ（不正ソートキー・不正 browse 列名など）。
+            `q` の正規表現が読めない・使えないときは本文が `SearchQueryErrorBody`（`error.code` で種類を見分ける）。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchQueryErrorBody'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -2313,7 +2352,9 @@ paths:
           in: query
           schema:
             type: string
-          description: 検索クエリ（ファセット対象を絞り込む）
+          description: |
+            検索クエリ（ファセット対象を絞り込む）。books の `q` と同じ解釈で、正規表現の書き方と
+            `path:` の制限（admin の tier だけ）も同じ。エラーも同じ 400 `SearchQueryErrorBody`。
         - name: scope
           in: query
           schema:
@@ -2348,7 +2389,13 @@ paths:
                 items:
                   type: string
         '400':
-          description: 不正フィールド名（許可リスト外）
+          description: |
+            不正フィールド名（許可リスト外）。`q` の正規表現が読めない・使えないときは本文が
+            `SearchQueryErrorBody`（`error.code` で種類を見分ける）。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchQueryErrorBody'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':

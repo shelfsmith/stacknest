@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import Foundation
 
 extension L10nTable {
     /// AppCore・LibraryStore・アダプタ・サーバの文言（G55 U6）。
@@ -164,5 +165,40 @@ extension L10nTable {
         "本の実ファイルが見つかりません": L10nEntry("The book's file could not be found."),
         "この形式（.%@）は表紙を自動生成できません": L10nEntry("This format (.%@) doesn't support automatic cover generation."),
         "この本には表紙画像がありません": L10nEntry("This book has no cover image."),
+
+        // MARK: - StackNestL10n/Tables/L10n+Core.swift (G76 regex search errors; `L10n.searchQueryErrorMessage`)
+        "正規表現が正しくありません: %@": L10nEntry("The regular expression is invalid: %@"),
+        "正規表現が正しくありません": L10nEntry("The regular expression is invalid."),
+        "検索できない列名です: %@": L10nEntry("Unknown field name: %@"),
+        "検索できない列名です": L10nEntry("Unknown field name."),
+        "パターンが空です": L10nEntry("The pattern is empty."),
+        "パターンが長すぎます（1 項 256 文字・全体 1,024 文字まで）":
+            L10nEntry("The pattern is too long (up to 256 characters per term and 1,024 in total)."),
+        "検索に時間がかかりすぎました": L10nEntry("The search took too long."),
+        "この接続では path で検索できません": L10nEntry("Searching by path isn't allowed on this connection."),
+        "検索の書き方が正しくありません（%@）": L10nEntry("The search couldn't be read (%@)."),
     ]
+}
+
+extension L10n {
+    /// G76: 正規表現の検索のエラーの文（サーバ・手元のアプリ・リモートのアプリが共有する唯一の出どころ）。
+    /// `code` は `SearchQueryError.code`、`detail` は利用者が書いたパターン・列名（空なら文に付けない）。
+    /// StackNestL10n は LibraryStore を知らないので、エラーの型ではなく code と中身で受ける。
+    public static func searchQueryErrorMessage(code: String, detail: String = "", lang: L10nLang = .current) -> String {
+        switch code {
+        case "invalid_pattern":
+            return detail.isEmpty
+                ? text("正規表現が正しくありません", lang)
+                : format("正規表現が正しくありません: %@", detail, lang: lang)
+        case "unknown_field":
+            return detail.isEmpty
+                ? text("検索できない列名です", lang)
+                : format("検索できない列名です: %@", detail, lang: lang)
+        case "empty_pattern": return text("パターンが空です", lang)
+        case "pattern_too_long": return text("パターンが長すぎます（1 項 256 文字・全体 1,024 文字まで）", lang)
+        case "search_timed_out": return text("検索に時間がかかりすぎました", lang)
+        case "path_not_allowed": return text("この接続では path で検索できません", lang)
+        default: return format("検索の書き方が正しくありません（%@）", code, lang: lang)
+        }
+    }
 }

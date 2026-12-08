@@ -376,6 +376,15 @@ struct OpenAPIDTOParityTests {
         expectNestedKeys(reply, "rows", in: "RenamePlanRowDTO", spec: spec)
     }
 
+    /// G76: books・facets の正規表現のエラー（400）の本文。入れ子の error の message・code も見る。
+    @Test func searchQueryErrorBodyKeysAreInTheSpec() throws {
+        let spec = try specText()
+        let body = try object(SearchQueryErrorBody(message: "m", code: "invalid_pattern"))
+        expectKeys(body.keys, in: "SearchQueryErrorBody", spec: spec)
+        let detail = expectNestedKeys(body, "error", in: "SearchQueryErrorDetail", spec: spec)
+        #expect(Set(detail.keys) == ["message", "code"])
+    }
+
     // MARK: - G71 ④: 要求の本文のスキーマと、それをデコードする Swift の型
 
     /// `components.schemas.<schema>.required`（字下げ 6 の行。`required: [a, b]` か、字下げ 8 の `- a` の並び）。

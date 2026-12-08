@@ -66,6 +66,8 @@ App の文字列カタログは **1 つの日本語キーに 1 つの英訳**し
 | 既読状態 | Read Status | |
 | 消去 | Clear | |
 | 検索／並び替え | Search／Sort By（App のメニュー）・Sort（Web） | §4 |
+| 正規表現 | regular expression | G76 の検索（`/…/`）。文の中では小文字。「正規表現が正しくありません」は The regular expression is invalid. |
+| パターン | pattern | 正規表現の `/` と `/` の間。「パターンが空です」は The pattern is empty. |
 | グリッド／リスト／カラム | Grid／List／Column | |
 | 表示 | View | 設定のタブ名・ツールバーの表示切替 Picker（ヘルプの Settings ▸ View と一致） |
 | 表示モード | View Mode | App・Web 共通 |

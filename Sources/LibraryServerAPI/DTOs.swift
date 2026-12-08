@@ -1284,3 +1284,31 @@ public struct RenameFilesReply: Codable, Sendable, Equatable {
         self.failure = failure
     }
 }
+
+// MARK: - G76: 正規表現の検索のエラー（books・facets の 400）
+
+/// books・facets の `q` が正規表現として読めない・使えないときの 400 の本文
+/// `{"error":{"message":"…","code":"…"}}`（Hummingbird の `{"error":{"message"}}` に `code` を足した形）。
+/// message は `Accept-Language` の言語の文、code は機械向けの名前（`codes` のどれか）。
+public struct SearchQueryErrorBody: Codable, Sendable, Equatable {
+    public struct Detail: Codable, Sendable, Equatable {
+        public let message: String
+        public let code: String
+        public init(message: String, code: String) {
+            self.message = message
+            self.code = code
+        }
+    }
+
+    public let error: Detail
+
+    public init(message: String, code: String) {
+        self.error = Detail(message: message, code: code)
+    }
+
+    /// サーバが返す code の全部（LibraryStore の `SearchQueryError.code` と同じ。サーバ側の試験で照合する）。
+    public static let codes: Set<String> = [
+        "invalid_pattern", "unknown_field", "empty_pattern",
+        "pattern_too_long", "search_timed_out", "path_not_allowed",
+    ]
+}

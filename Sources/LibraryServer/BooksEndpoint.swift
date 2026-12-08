@@ -93,6 +93,8 @@ struct BooksQuery {
     let browse: [(String, String)]
     /// 応答に含める追加フィールド名（&fields= で要求された列のみ充填する）。
     let extraFields: Set<String>
+    /// G76: `path:` の正規表現を許すか（admin の tier だけ真）。
+    let allowsPathSearch: Bool
 
     init(
         q: String?,
@@ -103,12 +105,14 @@ struct BooksQuery {
         scope: SidebarScope = .library,
         filter: FilterState = FilterState(),
         browse: [(String, String)] = [],
-        extraFields: Set<String> = []
+        extraFields: Set<String> = [],
+        allowsPathSearch: Bool = false
     ) {
         self.q = q; self.sort = sort; self.order = order
         self.page = page; self.per = per
         self.scope = scope; self.filter = filter; self.browse = browse
         self.extraFields = extraFields
+        self.allowsPathSearch = allowsPathSearch
     }
 
     /// 表紙を持つ本の id 集合。
@@ -133,7 +137,8 @@ struct BooksQuery {
             query: q ?? "",
             sidebarScope: scope,
             filter: filter,
-            browserConstraints: browse.map { (column: $0.0, value: $0.1) }
+            browserConstraints: browse.map { (column: $0.0, value: $0.1) },
+            allowsPathSearch: allowsPathSearch
         )
         let progress = try lib.db.fetchAllViewerStates()
         // hasCover は Thumbnails/ 1 回 listing の安価な近似（全件可）。

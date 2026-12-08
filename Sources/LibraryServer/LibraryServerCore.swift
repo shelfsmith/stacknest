@@ -684,9 +684,11 @@ public struct LibraryServerCore: Sendable {
                 scope: decodeSidebarScope(scope: qp.get("scope"), scopeId: qp.get("scopeId", as: Int64.self), recentDays: qp.get("recentDays", as: Int.self)),
                 filter: filter,
                 browse: browse,
-                extraFields: extraFields
+                extraFields: extraFields,
+                // G76（spec §4.4）: path: の正規表現は admin の tier だけ（read・edit は 400 path_not_allowed）。
+                allowsPathSearch: context.tier == .admin
             )
-            return try query.run(on: lib)
+            return try mappingSearchQueryErrors { try query.run(on: lib) }
         }
         // 棚一覧（ユーザー棚・スマート棚）。ロック庫は X-Library-Token 必須。
         api.get("libraries/:lib/shelves") { request, context in
@@ -808,14 +810,18 @@ public struct LibraryServerCore: Sendable {
             let qp = request.uri.queryParameters
             let filter = try decodeFilterState(from: qp.get("filter"))
             let browse = try decodeBrowseConstraintsValidated(from: qp.get("browse"))
-            let values = try lib.db.distinctValues(
-                forColumn: field,
-                query: qp.get("q") ?? "",
-                sidebarScope: decodeSidebarScope(scope: qp.get("scope"), scopeId: qp.get("scopeId", as: Int64.self), recentDays: qp.get("recentDays", as: Int.self)),
-                filter: filter,
-                browserConstraints: browse.map { (column: $0.0, value: $0.1) }
-            )
-            return values
+            let scope = decodeSidebarScope(scope: qp.get("scope"), scopeId: qp.get("scopeId", as: Int64.self), recentDays: qp.get("recentDays", as: Int.self))
+            // G76（spec §4.9）: ファセットも一覧と同じ解釈・同じ path: の制限（read で path を探らせない）。
+            return try mappingSearchQueryErrors {
+                try lib.db.distinctValues(
+                    forColumn: field,
+                    query: qp.get("q") ?? "",
+                    sidebarScope: scope,
+                    filter: filter,
+                    browserConstraints: browse.map { (column: $0.0, value: $0.1) },
+                    allowsPathSearch: context.tier == .admin
+                )
+            }
         }
         // BookRow → BookDetailDTO 変換ヘルパ（/detail と PATCH エンドポイントで共用）。
         // G16 A2: previous は PATCH エンドポイント限定（それ以外の呼び出しは省略=nil のまま）。
