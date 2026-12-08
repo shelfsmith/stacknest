@@ -69,6 +69,7 @@ After registering, restart Claude Code to load the MCP.
 
 - `stacknest_libraries()` — list of libraries (id/name/bookCount/locked).
 - `stacknest_list(library, query?, limit?)` — a page of books (items: id and metadata; total: overall count; limit maxes out at 500).
+  `query` also takes regular expressions: `/pattern/` or `field:/pattern/` terms, separated by spaces and AND-ed (all must match). Write `\/` for a literal slash; matching is case-insensitive. Fields: `title`, `author`, `genre`, `series`, `keywordA`, `keywordB`, `keywordC`, `neta`, `memo`, `filename`, `path`. A bare `/pattern/` searches every field except `path`; `path:` needs the admin tier. Limits: 256 characters per term, 1,024 in total, 2 seconds per search. A word that starts with `<letters>:/` (such as `http://…`) is read as a regular expression and gives `unknown_field`. Regex search needs a 0.18.2 or later server. Errors end with a code such as `[invalid_pattern]`.
 - `stacknest_detail(library, id)` — all metadata for one book.
 - `stacknest_facets(library, field)` — distinct values for a field (e.g. author/genre).
 - `stacknest_me()` — the connection token's permissions (role/tier/scope).

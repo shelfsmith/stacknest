@@ -626,3 +626,53 @@ def test_stamp_definitions_set_wraps_into_dto_and_unwraps_reply(monkeypatch):
 def test_stamp_definitions_get_unwraps(monkeypatch):
     monkeypatch.setattr(cli, "run", lambda argv, **k: '{"definitions": {"genre": ["A", "B"]}}')
     assert cli.stamp_definitions_get("L") == {"genre": ["A", "B"]}
+
+
+# --- G76: regex search errors are rewritten to English from the trailing ` [<code>]` ---
+
+def _fake_failing_run(monkeypatch, stderr, returncode=2):
+    class FakeProc:
+        pass
+    FakeProc.returncode = returncode
+    FakeProc.stdout = ""
+    FakeProc.stderr = stderr
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: FakeProc())
+
+
+@pytest.mark.parametrize("stderr, expected", [
+    ("エラー: 正規表現が正しくありません: (abc [invalid_pattern]\n",
+     "The regular expression is invalid: (abc [invalid_pattern]"),
+    ("エラー: 検索できない列名です: http [unknown_field]\n",
+     "Unknown field name: http [unknown_field]"),
+    ("エラー: パターンが空です [empty_pattern]\n", "The pattern is empty. [empty_pattern]"),
+    ("エラー: パターンが長すぎます（1 項 256 文字・全体 1,024 文字まで） [pattern_too_long]\n",
+     "The pattern is too long (up to 256 characters per term and 1,024 in total). [pattern_too_long]"),
+    ("エラー: 検索に時間がかかりすぎました [search_timed_out]\n",
+     "The search took too long (limit: 2 seconds per search). [search_timed_out]"),
+    ("エラー: この接続では path で検索できません [path_not_allowed]\n",
+     "Searching by path isn't allowed on this connection (path: needs the admin tier). [path_not_allowed]"),
+    ("Error: The regular expression is invalid: a:b(c [invalid_pattern]\n",
+     "The regular expression is invalid: a:b(c [invalid_pattern]"),
+])
+def test_regex_search_error_is_english(monkeypatch, stderr, expected):
+    _fake_failing_run(monkeypatch, stderr)
+    with pytest.raises(cli.StacknestError) as e:
+        cli.list_books("M", query="/x/")
+    assert e.value.exit_code == 2
+    assert e.value.stderr == expected
+    assert expected in str(e.value)
+
+
+def test_regex_search_error_from_exec_call_site(monkeypatch):
+    # add() raises through its own _exec call site; the mapping applies there too
+    _fake_failing_run(monkeypatch, "エラー: パターンが空です [empty_pattern]\n")
+    with pytest.raises(cli.StacknestError) as e:
+        cli.add("M", ["/a.cbz"])
+    assert e.value.stderr == "The pattern is empty. [empty_pattern]"
+
+
+def test_error_without_known_code_is_unchanged(monkeypatch):
+    _fake_failing_run(monkeypatch, "エラー: サーバが HTTP 500 を返しました。 [not_a_code]\n")
+    with pytest.raises(cli.StacknestError) as e:
+        cli.run(["libraries", "--json"])
+    assert e.value.stderr == "エラー: サーバが HTTP 500 を返しました。 [not_a_code]\n"

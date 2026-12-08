@@ -31,6 +31,11 @@ def stacknest_list(library: str, query: str | None = None, limit: int | None = N
                    library_token: str | None = None) -> Any:
     """Return a page of books in the library (items: each book's id and metadata; total: overall count).
     library is a library name or UUID (see stacknest_libraries). query searches; limit caps the count (max 500).
+    Regular expressions: query terms /pattern/ or field:/pattern/, separated by spaces and AND-ed (write \\/ for a
+    literal slash; case-insensitive). Fields: title, author, genre, series, keywordA, keywordB, keywordC, neta, memo,
+    filename, path. A bare /pattern/ searches all of them except path; path: needs the admin tier.
+    Limits: 256 characters per term, 1,024 in total, 2 seconds per search. Needs a 0.18.2+ server.
+    Example: author:/^Yama/ filename:/\\.cbz$/
     sort/order/scope/filter_json/browse_json/fields filter and sort the results.
     library_token is a locked library's unlock token (from stacknest_unlock; the session cache is used automatically when omitted)."""
     return cli.list_books(library, query=query, limit=limit, sort=sort, order=order,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from typing import Any
 
@@ -12,9 +13,38 @@ _SET_FIELDS = ("title", "author", "series", "volume", "genre",
                "keyword_a", "keyword_b", "memo", "neta", "rating")
 
 
+# G76: regex search errors. The CLI prints `エラー: <server message> [<code>]` (or `Error: …`) in the
+# CLI's own language; MCP is English only, so the message is rebuilt here from the code.
+_SEARCH_QUERY_ERRORS = {
+    "invalid_pattern": "The regular expression is invalid",
+    "unknown_field": "Unknown field name",
+    "empty_pattern": "The pattern is empty.",
+    "pattern_too_long": "The pattern is too long (up to 256 characters per term and 1,024 in total).",
+    "search_timed_out": "The search took too long (limit: 2 seconds per search).",
+    "path_not_allowed": "Searching by path isn't allowed on this connection (path: needs the admin tier).",
+}
+# the CLI prefixes the line with its own language's word for "Error"
+_SEARCH_ERROR_LINE = re.compile(r"^(?:エラー|Error): (?P<msg>.*) \[(?P<code>[a-z_]+)\]$")  # l10n:ignore CLI output prefix
+
+
+def _english_search_error(stderr: str) -> str:
+    """Rewrite a regex search error line to English using its trailing code; anything else is returned unchanged."""
+    m = _SEARCH_ERROR_LINE.match(stderr.strip())
+    if not m or m.group("code") not in _SEARCH_QUERY_ERRORS:
+        return stderr
+    code = m.group("code")
+    text = _SEARCH_QUERY_ERRORS[code]
+    if code in ("invalid_pattern", "unknown_field"):
+        # the server message is "<sentence>: <what the user wrote>" in either language
+        _, sep, detail = m.group("msg").partition(": ")
+        text = f"{text}: {detail}" if sep and detail else f"{text}."
+    return f"{text} [{code}]"
+
+
 class StacknestError(Exception):
     """The CLI exited non-zero / the binary is missing / it timed out."""
     def __init__(self, exit_code: int, stderr: str):
+        stderr = _english_search_error(stderr)
         self.exit_code = exit_code
         self.stderr = stderr
         super().__init__(f"stacknest CLI error (exit {exit_code}): {stderr.strip()}")
