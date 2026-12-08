@@ -61,6 +61,8 @@ struct RegexSearchTimeLimitTests {
         _ = expectTimedOut {
             _ = try db.searchBooks(query: Self.heavyQuery, sidebarScope: .library)
         }
+        // Follow-up searches get the normal limit so parallel test load cannot time them out.
+        db.regexSearchTimeLimit = 2.0
         let regex = try db.searchBooks(query: "/^x/", sidebarScope: .library)
         #expect(regex.map(\.id) == [2])
         let plain = try db.searchBooks(query: "ab", sidebarScope: .library)
@@ -73,6 +75,7 @@ struct RegexSearchTimeLimitTests {
             _ = try db.distinctValues(forColumn: "genre", query: Self.heavyQuery, sidebarScope: .library)
         }
         #expect(elapsed < Self.maxElapsed, "elapsed \(elapsed)")
+        db.regexSearchTimeLimit = 2.0
         let after = try db.distinctValues(forColumn: "genre", query: "/b$/", sidebarScope: .library)
         #expect(after == ["G"])
     }
@@ -104,8 +107,59 @@ struct RegexSearchTimeLimitTests {
         #expect(r.map(\.id) == [1])
     }
 
-    @Test func regexCacheHoldsManyTermsOfOneQuery() {
-        // One query can carry roughly 1,024 / 4 distinct terms; the cache must not clear inside one query.
-        #expect(RegexCache.capacity >= 512)
+    @Test func regexCacheKeepsFirstPatternAcrossManyTerms() throws {
+        // A fresh cache (the shared one is used by parallel tests): after more distinct patterns than one
+        // query can carry (~256), the first is still the same cached object (no clear in between).
+        let cache = RegexCache()
+        let first = try cache.regex(for: "^p0$")
+        for i in 1...300 { _ = try cache.regex(for: "^p\(i)$") }
+        #expect(try cache.regex(for: "^p0$") === first)
+    }
+
+    // MARK: - Strengthened from the Task 2b review
+
+    /// Each row alone finishes well under the limit (`a`×23＋`b` takes tens of ms); only the deadline shared by
+    /// all rows of one search can stop it. Without sharing, 30 rows would run for about a second and not time out.
+    @Test func limitIsCumulativeAcrossRows() throws {
+        let db = try Database.openInMemory()
+        try db.migrate()
+        db.regexSearchTimeLimit = 0.1
+        let title = String(repeating: "a", count: 23) + "b"
+        for id in 1...30 { try db.insertBook(book(id: id, title: title)) }
+        let elapsed = expectTimedOut {
+            _ = try db.searchBooks(query: Self.heavyQuery, sidebarScope: .library)
+        }
+        #expect(elapsed < Self.maxElapsed, "elapsed \(elapsed)")
+    }
+
+    @Test func matchesThrowsAtOnceWhenTheFlagIsSet() throws {
+        let context = RegexSearchContext()
+        context.begin()
+        defer { context.end() }
+        context.markTimedOut()
+        // A trivial pattern that would match: the flag alone must stop it before matching.
+        #expect(throws: SearchQueryError.timedOut) {
+            _ = try RegexSQLFunctions.matches(pattern: "a", in: "a", context: context)
+        }
+    }
+
+    @Test func runRethrowsOtherErrorsUnchanged() {
+        struct Dummy: Error, Equatable {}
+        let context = RegexSearchContext()
+        #expect(throws: Dummy()) {
+            _ = try context.run { () throws -> Int in throw Dummy() }
+        }
+        #expect(context.timedOut == false)
+    }
+
+    @Test func runMapsToTimedOutWhenTheFlagIsSet() {
+        struct Dummy: Error {}
+        let context = RegexSearchContext()
+        #expect(throws: SearchQueryError.timedOut) {
+            _ = try context.run { () throws -> Int in
+                context.markTimedOut()
+                throw Dummy()
+            }
+        }
     }
 }

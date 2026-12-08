@@ -282,7 +282,8 @@ final class RegexSearchContext: @unchecked Sendable {
 /// パターンの文字列をキーに `NSRegularExpression` を使い回す小さなキャッシュ（ロックで守る）。
 final class RegexCache: @unchecked Sendable {
     static let shared = RegexCache()
-    /// 1 回の検索の項の数（全体 1,024 文字で高々およそ 256）より十分大きくし、1 回の検索の中で消えないようにする。
+    /// プロセス全体で 1 つ。満杯になったら全部消す（clear-on-full）。1 回の検索の項の数（全体 1,024 文字で高々およそ 256）
+    /// より十分大きくしてあるが、別の検索と共有するので 1 回の検索の途中で 1 度消えることはある（そのときは項ごとに高々 1 回コンパイルし直す）。
     static let capacity = 512
 
     private let lock = NSLock()
