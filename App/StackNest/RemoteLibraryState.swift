@@ -25,6 +25,8 @@ final class RemoteLibraryState {
     private static let reloadLog = Logger(subsystem: "app.shelfsmith.stacknest", category: "RemoteReload")
     /// G48-3: リモート・テキスト EPUB のダウンロード/オープン失敗用ログ（bookID のみ・タイトル/パスは出さない）。
     private static let epubLog = Logger(subsystem: "app.shelfsmith.stacknest", category: "RemoteEPUB")
+    /// G74 Task 3b: リモートの本を開く途中の取り消し（debug の 1 行だけ）。
+    private static let openLog = Logger(subsystem: "app.shelfsmith.stacknest", category: "RemoteOpen")
     /// G54-S3e（spec §2.5）: リモートの表紙候補・項目画像の失敗を記録する（以前は try? で握り潰していた）。
     private static let coverLog = Logger(subsystem: "app.shelfsmith.stacknest", category: "RemoteCover")
 
@@ -1949,9 +1951,13 @@ final class RemoteLibraryState {
         }
         // G25d: `try?` で潰すと施錠ゲートの 403（＝トークン失効）を拾えず、利用者は
         // 「本を開けませんでした」だけ見て再認証できない。エラー種別を見て失効を処理する。
+        // G74 Task 3b: 取り消し（巻送りの開き直しも通る）は何も出さない（「操作が中断されました」の帯にしない）。
         let d: BookDetailDTO
         do {
             d = try await client.bookDetail(libraryUUID: libraryUUID, bookID: id, libraryToken: libraryToken)
+        } catch let error where Cancellation.isCancellation(error) || Task.isCancelled {
+            Self.openLog.debug("openBookByID: cancelled bookID=\(id, privacy: .public)")
+            return
         } catch let e as RemoteClientError {
             presentRemoteError(e)
             return
@@ -1959,6 +1965,8 @@ final class RemoteLibraryState {
             errorText = String(localized: "本を開けませんでした")
             return
         }
+        // 詳細が取り消しと同時に届いても開かない（後から窓・外部ビューアを開かない）。
+        if Task.isCancelled { return }
         // G16 C2: filename を渡さないと openViewer 冒頭の V3 未対応形式チェックが素通りする
         // （filename == nil は「旧サーバ・未取得」として扱われ判定がスキップされるため）。
         // ⌘⇧O 経由で未ロードの本を resume するときも、ロード済み一覧から開く経路と同じ
@@ -2082,7 +2090,10 @@ final class RemoteLibraryState {
            let reader = EPUBAdapter.reader {
             let localURL = self.offlineStore.fileURL(for: dl)
             guard let handle = try? await reader.openImageBook(url: localURL) else {
+                if self.cancelledOpen(identity, book.id) { return }
                 let m = await self.manifestForOpening(bookID: book.id, handed: handedManifest)
+                // G74 Task 3b: manifest は `try?` で取るので、取り消しは戻った後に見る。
+                if self.cancelledOpen(identity, book.id) { return }
                 // G54-S3e: manifest が取れなければ先頭から開くが、利用者が動くまでサーバへ保存しない。
                 await self.openRemoteEPUBReader(book: book, identity: identity, initial: m?.epubLocator, version: m?.etag,
                                                 localFile: localURL, resumeDirect: resumeDirect,
@@ -2104,7 +2115,10 @@ final class RemoteLibraryState {
             // 取れなかったときは**開かない** — 「破損していないことにして開く」は
             // まさに守ろうとしている読書位置を壊す側の失敗なので、fail safe に倒す。
             // G54-S3e: 巻送りの判定で取ったばかりの manifest があればそれを使う（2 回目だけ落ちて窓を失わない）。
-            guard let m = await self.manifestForOpening(bookID: book.id, handed: handedManifest) else {
+            let fetchedManifest = await self.manifestForOpening(bookID: book.id, handed: handedManifest)
+            // G74 Task 3b: 取り消しは「本を開けませんでした」にしない（`try?` が nil にするので戻った後に見る）。
+            if self.cancelledOpen(identity, book.id) { return }
+            guard let m = fetchedManifest else {
                 self.errorText = String(localized: "本を開けませんでした")
                 ViewerWindowRegistry.shared.cancelOpen(identity)
                 return
@@ -2130,6 +2144,7 @@ final class RemoteLibraryState {
         do {
             pageCount = try await content.pageCount
         } catch {
+            if self.cancelledOpen(identity, book.id, force: Cancellation.isCancellation(error)) { return }
             self.errorText = String(localized: "本を開けませんでした")
             ViewerWindowRegistry.shared.cancelOpen(identity)
             return
@@ -2160,6 +2175,9 @@ final class RemoteLibraryState {
         } else {
             _ = try? await self.client.postProgress(libraryUUID: self.libraryUUID, bookID: book.id, page: resolvedLastPage, libraryToken: self.libraryToken)
         }
+        // G74 Task 3b: 本詳細・位置の書き込み（どちらも `try?`）の間に取り消されたら、窓を作らない。
+        // ここから `present()` までに await は無いので、この 1 か所で後から窓が開くことはない。
+        if self.cancelledOpen(identity, book.id) { return }
         let initialState = ResolvedViewerState(
             spreadEnabled: ViewerSettings.shared.spreadByDefault,
             coverOffset: true,
@@ -2309,8 +2327,19 @@ final class RemoteLibraryState {
         controller.present()
     }
 
+    /// G74 Task 3b: 内蔵ビューアで開く途中で取り消されていたら（`force` なら取り消しと分かっている）、「開き中」を外して
+    /// true を返す（呼び手は何も出さずに return する）。外さないと、その本はアプリを起動し直すまで開けない。
+    private func cancelledOpen(_ identity: ViewerIdentity, _ bookID: Int, force: Bool = false) -> Bool {
+        guard force || Task.isCancelled else { return false }
+        ViewerWindowRegistry.shared.cancelOpen(identity)
+        Self.openLog.debug("runBuiltInOpen: cancelled bookID=\(bookID, privacy: .public)")
+        return true
+    }
+
     /// G60（Codex P2・5 回目）: ダウンロード済みのコピーがある本で、外部ビューアへ渡す前の manifest を待つ上限。
     static let downloadedManifestWait: Duration = .seconds(2)
+    /// G74 Task 3b: 上の待ちの上限（試験は短くして時間切れを、長くして取り消しを確かめる。本番は既定の 2 秒のまま）。
+    @ObservationIgnored var downloadedManifestWaitLimit: Duration = RemoteLibraryState.downloadedManifestWait
 
     /// 期限までに返らなければ nil（作業は取り消す）。
     nonisolated static func value<T: Sendable>(within limit: Duration,
@@ -2341,7 +2370,7 @@ final class RemoteLibraryState {
     /// 参照ファイルの経路は `ViewerWindowRegistry` を通さない（外部ビューアの窓は StackNest が持たない）。
     /// 素早く 2 回開くとトークンを 2 枚出してビューアを 2 回起動するが、古い方は期限まで有効なだけで
     /// 害は無いので許容する（計画レビュー M-4）。
-    private func openByReference(book: BookListItemDTO, resumeDirect: Bool, handedManifest: ManifestDTO?) async {
+    func openByReference(book: BookListItemDTO, resumeDirect: Bool, handedManifest: ManifestDTO?) async {
         // 続きのページは内蔵と同じ解決（ダウンロード済みの本をオフラインで先へ読んでいても、サーバを巻き戻さない）。
         // ダウンロード済みのコピーがあるかもここで見る（下の manifest の待ちに使う）。
         let offlineLastPage: Int?
@@ -2361,12 +2390,19 @@ final class RemoteLibraryState {
         // ネットワークを待たない）。
         let fetched: ManifestDTO?
         if hasDownloadedCopy, handedManifest == nil {
-            fetched = await Self.value(within: Self.downloadedManifestWait) {
+            fetched = await Self.value(within: downloadedManifestWaitLimit) {
                 [client = self.client, libraryUUID = self.libraryUUID, libraryToken = self.libraryToken, bookID = book.id] in
                 try? await client.manifest(libraryUUID: libraryUUID, bookID: bookID, libraryToken: libraryToken)
             }
         } else {
             fetched = await manifestForOpening(bookID: book.id, handed: handedManifest)
+        }
+        // G74 Task 3b: 利用者の取り消しは、内蔵ビューアへ倒さず何もしない。見るのは**外側の** `Task.isCancelled` だけ
+        // （上の 2 秒の見切りは内側を取り消して nil を返すが、それは時間切れ＝今までどおり内蔵で手元のコピーを開く）。
+        // この道は `beginOpen` を通らないので `cancelOpen` は呼ばない（同じ本を内蔵で開いている途中の登録を外さない）。
+        if Task.isCancelled {
+            Self.openLog.debug("openByReference: cancelled while fetching the manifest bookID=\(book.id, privacy: .public)")
+            return
         }
         guard let manifest = fetched else {
             // manifest が取れない。ダウンロード済みの本はローカルのコピーで開けるので、内蔵の経路に任せる
@@ -2393,6 +2429,11 @@ final class RemoteLibraryState {
         // 古い位置で渡すと開く位置が戻り、渡した後の `postProgress` がサーバの新しい位置を巻き戻す。渡す前にサーバの
         // 今の位置を引き直す（取れなければ一覧の値）。
         let detail = try? await client.bookDetail(libraryUUID: libraryUUID, bookID: book.id, libraryToken: libraryToken)
+        // G74 Task 3b: 取り消されたら、位置を書かず外部ビューアへ渡さない。
+        if Task.isCancelled {
+            Self.openLog.debug("openByReference: cancelled before the handoff bookID=\(book.id, privacy: .public)")
+            return
+        }
         let resumePage = StackNestBookReference.clampedStartPage(
             resolveResumePage(server: Self.currentServerLastPage(detail: detail, listed: book.lastPage),
                               offline: offlineLastPage),
@@ -2401,6 +2442,10 @@ final class RemoteLibraryState {
         // ページで書く）。Codex P2（3 回目）: 書き終えてから渡す。渡した後に書くと、ビューアが先に書いた新しい位置を、
         // 遅れて届いたこの書き込みが巻き戻しうる。渡せなかったとき（内蔵へ倒す・施錠）に書いていても、同じ位置か断られるだけ。
         _ = try? await client.postProgress(libraryUUID: libraryUUID, bookID: book.id, page: resumePage, libraryToken: libraryToken)
+        if Task.isCancelled {
+            Self.openLog.debug("openByReference: cancelled before the handoff bookID=\(book.id, privacy: .public)")
+            return
+        }
         // この 1 冊の受け渡しの印（「読み込んでいません」のお知らせと、その確かめ直しを結ぶ）。
         let handoff = UUID()
         let failure = await viewerHandoff.openRemote(
@@ -2420,6 +2465,11 @@ final class RemoteLibraryState {
             onCheckStarted: { [weak self] task, cancelsOnClose in
                 self?.trackViewerUseCheck(task, cancelsOnClose: cancelsOnClose, handoff: handoff)
             })
+        // G74 Task 3b: 鍵を出してもらう途中の取り消しは「鍵を出せなかった」として返る。内蔵へ倒さず、理由の帯も出さない。
+        if failure != nil, Task.isCancelled {
+            Self.openLog.debug("openByReference: cancelled during the handoff bookID=\(book.id, privacy: .public)")
+            return
+        }
         if failure == .libraryLocked {
             // 施錠ゲートの 403。他のリモート呼び出しと同じく失効として拾い（解錠フォームへ戻す）、
             // 何も開かない（内蔵へ倒しても同じ拒否に当たるだけ）。
