@@ -287,6 +287,54 @@ struct ExternalViewerSyncWiringTests {
         #expect(state.watchNotice.notice?.text.contains("127.0.0.1") == true)
     }
 
+    // MARK: - G74: 内蔵ビューアで開く途中の取り消しは外部ビューアを起動しない
+
+    /// G74 Task 4: ページ数を読む途中で取り消したら、外部ビューアを起動しない（`HelperLauncher.launch` を数える）。
+    @Test func localCancelWhileOpeningBuiltInDoesNotLaunchTheExternalViewer() async throws {
+        let env = try makeEnv(sync: false); defer { env.cleanup() }
+        let launches = Launches()
+        let original = HelperLauncher.launch
+        defer { HelperLauncher.launch = original }
+        HelperLauncher.launch = recording(launches)
+        let (state, row, _) = try makeLocalState(env, handoff: handoff(env))
+        let identity = ViewerIdentity.local(bundlePath: state.bundleURL.path, bookID: row.id)
+        defer { ViewerWindowRegistry.shared.cancelOpen(identity) }
+        #expect(ViewerWindowRegistry.shared.beginOpen(identity))
+        let content = G74FakeContent(step: .holdThenThrowCancellation)
+        let options = ViewerOptions(pageDirection: env.settings.pageDirection,
+                                    endOfBookBehavior: env.settings.endOfBookBehavior)
+        let task = Task { @MainActor in
+            await state.runBuiltInViewerOpen(row, content: content, identity: identity, options: options, resumeDirect: false)
+        }
+        try await waitUntil(timeout: Self.waitTimeout) { content.entered.value }
+        task.cancel()
+        await task.value
+
+        #expect(launches.entries.isEmpty, "取り消しで外部ビューアを起動しない")
+        #expect(state.error == nil)
+        #expect(ViewerWindowRegistry.shared.beginOpen(identity), "取り消した後に同じ本をもう一度開ける")
+    }
+
+    /// G74 Task 4 の対: ページ数を読めない（取り消しではない）なら、今までどおり外部ビューアでファイルを開く。
+    @Test func localBuiltInFailureStillLaunchesTheExternalViewer() async throws {
+        let env = try makeEnv(sync: false); defer { env.cleanup() }
+        let launches = Launches()
+        let original = HelperLauncher.launch
+        defer { HelperLauncher.launch = original }
+        HelperLauncher.launch = recording(launches)
+        let (state, row, dir) = try makeLocalState(env, handoff: handoff(env))
+        let identity = ViewerIdentity.local(bundlePath: state.bundleURL.path, bookID: row.id)
+        defer { ViewerWindowRegistry.shared.cancelOpen(identity) }
+        #expect(ViewerWindowRegistry.shared.beginOpen(identity))
+        let content = G74FakeContent(step: .fail(BookContentError.invalidPath("broken")))
+        let options = ViewerOptions(pageDirection: env.settings.pageDirection,
+                                    endOfBookBehavior: env.settings.endOfBookBehavior)
+        await state.runBuiltInViewerOpen(row, content: content, identity: identity, options: options, resumeDirect: false)
+
+        #expect(launches.entries.count == 1)
+        #expect(launches.entries.first?.file.path == dir.path)
+    }
+
     // MARK: - 複数の本を選んで開く（1 回の open にまとめる）
 
     final class ManyLaunches { var entries: [(files: [URL], viewer: URL)] = [] }

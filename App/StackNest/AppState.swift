@@ -8,6 +8,7 @@ import AppCore
 import ArchiveAdapter
 import LibraryServer
 import EPUBAdapter
+import RemoteClient
 import OSLog
 
 @Observable
@@ -1074,27 +1075,7 @@ final class AppState {
             let identity = ViewerIdentity.local(bundlePath: bundleURL.path, bookID: book.id)
             guard ViewerWindowRegistry.shared.beginOpen(identity) else { return }
             Task { @MainActor in
-                do {
-                    if let handle = try await reader.openImageBook(url: URL(fileURLWithPath: path)) {
-                        // Codex P2（G48-2b）: 取り込み時の反映より前に登録された本は綴じ方向が未保存のことがある。
-                        // その場合だけ EPUB の規定を一度ライブラリへ書き戻す（ビューアは従来どおり
-                        // 「本の設定 → グローバル既定」を見る。presentBuiltInViewer が行を再取得するので反映される）。
-                        // 保存済みならユーザーの明示設定を尊重して触らない。
-                        if book.pageDirection == nil,
-                           let direction = EPUBPageDirectionMapping.pageDirection(from: handle.readingDirection) {
-                            try? self.database?.updatePageDirection(bookID: book.id, direction: direction)
-                        }
-                        self.presentBuiltInViewer(book, content: EPUBImageBookContent(handle: handle), identity: identity, resumeDirect: resumeDirect)
-                    } else {
-                        ViewerWindowRegistry.shared.cancelOpen(identity)
-                        self.openEPUBReader(book, resumeDirect: resumeDirect)
-                    }
-                } catch {
-                    // 最終レビュー Important #3: この分岐だけ他と違いログ無しで黙って Washi に落ちていた。
-                    Self.logger.warning("openInBuiltInViewer: openImageBook failed for bookID=\(book.id, privacy: .public) path=\(path, privacy: .public): \(String(describing: error), privacy: .public) → falling back to the EPUB reader")
-                    ViewerWindowRegistry.shared.cancelOpen(identity)
-                    self.openEPUBReader(book, resumeDirect: resumeDirect)   // 判定に失敗したら従来どおり Washi（そこでも失敗すれば外部へ）
-                }
+                await self.runLocalImageEPUBOpen(book, reader: reader, path: path, identity: identity, resumeDirect: resumeDirect)
             }
             return
         }
@@ -1116,6 +1097,37 @@ final class AppState {
         presentBuiltInViewer(book, content: content, identity: identity, resumeDirect: resumeDirect)
     }
 
+    /// G48-2b: 画像本 EPUB かを判定して、画像本なら画像ビューア、それ以外は EPUB の窓で開く
+    /// （`openInBuiltInViewer` の保持されない Task の中身。G74 で試験のため切り出した）。
+    /// `identity` は呼び出し元が `beginOpen` 済みであること。
+    /// G74: 取り消しは「開けない本」ではない。EPUB の窓へも外部ビューアへも逃がさず、開き中の登録を外してやめる。
+    func runLocalImageEPUBOpen(_ book: BookRow, reader: any EPUBReading, path: String,
+                               identity: ViewerIdentity, resumeDirect: Bool) async {
+        switch await BuiltInOpenSteps.probeImageBook(reader: reader, url: URL(fileURLWithPath: path)) {
+        case .imageBook(let handle):
+            // Codex P2（G48-2b）: 取り込み時の反映より前に登録された本は綴じ方向が未保存のことがある。
+            // その場合だけ EPUB の規定を一度ライブラリへ書き戻す（ビューアは従来どおり
+            // 「本の設定 → グローバル既定」を見る。presentBuiltInViewer が行を再取得するので反映される）。
+            // 保存済みならユーザーの明示設定を尊重して触らない。
+            if book.pageDirection == nil,
+               let direction = EPUBPageDirectionMapping.pageDirection(from: handle.readingDirection) {
+                try? database?.updatePageDirection(bookID: book.id, direction: direction)
+            }
+            presentBuiltInViewer(book, content: EPUBImageBookContent(handle: handle), identity: identity, resumeDirect: resumeDirect)
+        case .notImageBook:
+            ViewerWindowRegistry.shared.cancelOpen(identity)
+            openEPUBReader(book, resumeDirect: resumeDirect)
+        case .failed(let error):
+            // 最終レビュー Important #3: この分岐だけ他と違いログ無しで黙って Washi に落ちていた。
+            Self.logger.warning("openInBuiltInViewer: openImageBook failed for bookID=\(book.id, privacy: .public) path=\(path, privacy: .public): \(String(describing: error), privacy: .public) → falling back to the EPUB reader")
+            ViewerWindowRegistry.shared.cancelOpen(identity)
+            openEPUBReader(book, resumeDirect: resumeDirect)   // 判定に失敗したら従来どおり Washi（そこでも失敗すれば外部へ）
+        case .cancelled:
+            ViewerWindowRegistry.shared.cancelOpen(identity)
+            Self.logger.debug("openInBuiltInViewer: cancelled while probing the EPUB bookID=\(book.id, privacy: .public)")
+        }
+    }
+
     /// G48-2b: content 決定後の内蔵ビューア表示処理（zip/PDF/画像 EPUB 共通）。
     /// `identity` は呼び出し元が `beginOpen` 済みであること（本関数は `finishOpen`/`cancelOpen` の
     /// 「開き終える」側だけを担う）。挙動は Step 1 切り出し前の `openInBuiltInViewer` と同一。
@@ -1132,146 +1144,159 @@ final class AppState {
         }
         let options = ViewerOptions(pageDirection: resolvedDir, endOfBookBehavior: viewerSettings.endOfBookBehavior)
         Task { @MainActor in
-            let pageCount: Int
-            do {
-                pageCount = try await content.pageCount
-            } catch {
-                // Phase 2.6b-2 T-A: pageCount throw 時にログを残して外部にフォールバックする。
-                let bookPath = book.path ?? "(nil)"
-                Self.logger.warning("openInBuiltInViewer: pageCount threw for bookID=\(book.id, privacy: .public) path=\(bookPath, privacy: .public): \(String(describing: error), privacy: .public) → falling back to external viewer")
-                ViewerWindowRegistry.shared.cancelOpen(identity)
-                openInExternalViewer([book])
-                return
-            }
-            guard pageCount > 0 else {
-                // Phase 2.6b-2 T-A: pageCount==0 時にログを残して外部にフォールバックする。
-                let bookPath = book.path ?? "(nil)"
-                Self.logger.warning("openInBuiltInViewer: pageCount==0 for bookID=\(book.id, privacy: .public) path=\(bookPath, privacy: .public) → falling back to external viewer")
-                ViewerWindowRegistry.shared.cancelOpen(identity)
-                openInExternalViewer([book])
-                return
-            }
-            // G26: 破損アーカイブは「壊れた位置まで」開くので、そのことを content から一度だけ受け取り、
-            // ビューア（通知表示）と下の pages 収束の双方で使う。非 nil ⇔ 打ち切り読み。
-            let damageNote = await content.damageNote
+            await self.runBuiltInViewerOpen(book, content: content, identity: identity, options: options, resumeDirect: resumeDirect)
+        }
+    }
 
-            // G26: DB の pages が実際と食い違っていたら、開いたついでに直す。
-            // （`refreshCoverAndPageCount` は再リンク経路からしか呼ばれず、同じパスへの
-            //   ファイル差し替えでは走らない。）
-            //
-            // 最終レビュー Important #2: ページ数は**上で既に await 済みの `pageCount` を使う**。
-            // 独立した Task から `content.pageCount` をもう一度取ると、actor は await をまたいで
-            // 再入するため 2 本目が `entryNames` の充填前に入り、キャッシュが効かない。結果として
-            // 1 冊開くたびに libarchive の全走査／ディレクトリ走査が 2 回走っていた（破損本に限らず
-            // 全アーカイブ・全フォルダ本。NAS 上のフォルダ本で最も高くつく）。
-            //
-            // 最終レビュー Important #1: 打ち切り読み（damageNote 非 nil）から出たページ数は
-            // **記録しない**。書くと pages が縮んで「30/30＝読了」に化け、しかも読書位置の
-            // クランプ書き戻しと合わさって元の位置が復元不能になる。触らずにおけば、修復後の
-            // 次回オープンで正しい値へ収束する。
+    /// `presentBuiltInViewer` の保持されない Task の中身（G74 で試験のため切り出した）。
+    /// `identity` は呼び出し元が `beginOpen` 済みであること。
+    /// G74: 取り消しは「開けない本」ではない。外部ビューアへ逃がさず、窓も出さず、開き中の登録を外してやめる。
+    func runBuiltInViewerOpen(_ book: BookRow, content: BookContent, identity: ViewerIdentity,
+                              options: ViewerOptions, resumeDirect: Bool) async {
+        let pageCount: Int
+        // G26: 破損アーカイブは「壊れた位置まで」開くので、そのことを content から一度だけ受け取り、
+        // ビューア（通知表示）と下の pages 収束の双方で使う。非 nil ⇔ 打ち切り読み。
+        let damageNote: String?
+        switch await BuiltInOpenSteps.checkPageCount(of: content) {
+        case .ready(let count, let note):
+            pageCount = count
+            damageNote = note
+        case .threw(let error):
+            // Phase 2.6b-2 T-A: pageCount throw 時にログを残して外部にフォールバックする。
+            let bookPath = book.path ?? "(nil)"
+            Self.logger.warning("openInBuiltInViewer: pageCount threw for bookID=\(book.id, privacy: .public) path=\(bookPath, privacy: .public): \(String(describing: error), privacy: .public) → falling back to external viewer")
+            ViewerWindowRegistry.shared.cancelOpen(identity)
+            openInExternalViewer([book])
+            return
+        case .noPages:
+            // Phase 2.6b-2 T-A: pageCount==0 時にログを残して外部にフォールバックする。
+            let bookPath = book.path ?? "(nil)"
+            Self.logger.warning("openInBuiltInViewer: pageCount==0 for bookID=\(book.id, privacy: .public) path=\(bookPath, privacy: .public) → falling back to external viewer")
+            ViewerWindowRegistry.shared.cancelOpen(identity)
+            openInExternalViewer([book])
+            return
+        case .cancelled:
+            ViewerWindowRegistry.shared.cancelOpen(identity)
+            Self.logger.debug("openInBuiltInViewer: cancelled while reading the page count bookID=\(book.id, privacy: .public)")
+            return
+        }
+
+        // G26: DB の pages が実際と食い違っていたら、開いたついでに直す。
+        // （`refreshCoverAndPageCount` は再リンク経路からしか呼ばれず、同じパスへの
+        //   ファイル差し替えでは走らない。）
+        //
+        // 最終レビュー Important #2: ページ数は**上で既に await 済みの `pageCount` を使う**。
+        // 独立した Task から `content.pageCount` をもう一度取ると、actor は await をまたいで
+        // 再入するため 2 本目が `entryNames` の充填前に入り、キャッシュが効かない。結果として
+        // 1 冊開くたびに libarchive の全走査／ディレクトリ走査が 2 回走っていた（破損本に限らず
+        // 全アーカイブ・全フォルダ本。NAS 上のフォルダ本で最も高くつく）。
+        //
+        // 最終レビュー Important #1: 打ち切り読み（damageNote 非 nil）から出たページ数は
+        // **記録しない**。書くと pages が縮んで「30/30＝読了」に化け、しかも読書位置の
+        // クランプ書き戻しと合わさって元の位置が復元不能になる。触らずにおけば、修復後の
+        // 次回オープンで正しい値へ収束する。
+        if let db = self.database,
+           let newPages = TruncatedReadPolicy.pageCountToWrite(
+               livePageCount: pageCount, truncated: damageNote != nil) {
+            let snapshotPath = book.path
+            let bookID = book.id
+            Task { [weak self] in
+                guard let self else { return }
+                guard let latest = try? db.fetchBook(id: bookID),
+                      CoverRegen.shouldWritePageCount(snapshotPath: snapshotPath, livePath: latest.path),
+                      latest.pages != newPages else { return }
+                try? db.updateBookPages(id: bookID, newPages: newPages)
+                // 実機 smoke 修正: DB へ書いただけでは displayedBooks/displayedSelectedBooks の
+                // in-memory BookRow は古いままで、詳細ペインが復元まで旧ページ数を表示し続けていた。
+                // regenerateThumbnail(refreshUI:) と同じ精度で、書込みが起きた（このガードを
+                // 通った）ときだけ refreshDisplayedBooks() を呼んで再クエリさせる。
+                // refreshDisplayedBooks() 内部で booksDataVersion も bump するので、個別の +1 は
+                // 冗長になり削除した（LibraryBrowserView/SidebarView はこちらの bump を引き続き観測する）。
+                await MainActor.run { try? self.refreshDisplayedBooks() }
+            }
+        }
+
+        // 本ごと保存状態をロードして App 層の Resolved 型に変換
+        let initialState = Self.resolvedState(for: book, database: self.database)
+
+        let controller = ViewerWindowController(
+            content: content,
+            book: book,
+            pageCount: pageCount,
+            options: options,
+            initialState: initialState,
+            loadNextVolume: { [weak self] cur in
+                await self?.resolveVolume(cur, direction: .next)
+            },
+            loadPrevVolume: { [weak self] cur in
+                await self?.resolveVolume(cur, direction: .prev)
+            },
+            // G26 Codex Important #1: ローカルは第 5 引数（「最初から」の意思表示）を使わない。
+            // 打ち切りゲートは controller 側で通過済みで、ここは素直に書くだけの経路のため
+            // （リモートは同じ値をサーバへ転送する — RemoteLibraryState 参照）。
+            persistState: { [weak self] (b, lastPage, spread, cover, _) in
+                guard let self else { return }
+                LastReadTracker.shared.record(.local(bundlePath: self.bundleURL.path, bookID: b.id, title: b.title))
+                try? self.database?.saveViewerState(
+                    bookID: b.id, spreadEnabled: spread, coverOffset: cover, lastPage: lastPage)
+            },
+            persistPageOverride: { [weak self] (b, page, mode) in
+                try? self?.database?.setPageOverride(bookID: b.id, page: page, mode: mode)
+            },
+            suppressResumeDialog: resumeDirect,
+            damageNote: damageNote
+        )
+        // G16 C1 fix: onClose は controller 生成後に [weak controller] で設定する
+        // （init 引数の時点では自身の identity をまだ束縛できないため controller を渡せない）。
+        // unregister(controller:) は現在のキー（reidentify 後でも常に最新）を逆引きして
+        // 除去するので、巻スワップ後に閉じても registry entry が residual リークしない。
+        controller.onClose = { [weak controller] in
+            guard let controller else { return }
+            ViewerWindowRegistry.shared.unregister(controller: controller)
+        }
+        // Phase 2.6b-2 D3: per-book page direction の永続化コールバックを設定する。
+        // DB 書き込み後に displayedBooks を更新する。これにより "r" トグル後にページ遷移なしで
+        // ウィンドウを閉じた場合でも、次回オープン時に新しい方向が反映される（T1 バグ修正）。
+        controller.onSetBookPageDirection = { [weak self] id, dir in
+            try? self?.database?.updateBook(id: id, patch: BookPatch(pageDirection: dir))
+            try? self?.refreshDisplayedBooks()
+            self?.refreshSelectedBook()
+        }
+        // G54-S3c: 次の巻がテキスト EPUB なら、通常の経路で EPUB の窓を開く（読みかけなら訊く）。
+        controller.onOpenInEPUBReader = { [weak self] row in self?.openBooks([row]) }
+        // G16 C1: 巻送りでローカルの bookID が変わったら、registry の identity を追従させる
+        // （bundle は不変なので bundlePath はそのまま・bookID のみ張り替え）。
+        controller.onBookSwapped = { [weak self, weak controller] newBook, pageCount, damaged in
+            guard let self, let controller else { return }
+            // G48-2b: 「閲覧開始」の既読化は swap 確定後に行う（0 ページ中断で既読にならない）。
+            self.markVolumeAsReadAndReflect(bookID: newBook.id)
+            let newIdentity = ViewerIdentity.local(bundlePath: self.bundleURL.path, bookID: newBook.id)
+            ViewerWindowRegistry.shared.reidentify(to: newIdentity, controller: controller)
+            // G26 fix round 2: 巻送り経路は openInBuiltInViewer を通らないため上の pages 収束は
+            // 効かない。ここでも同じガード（shouldWritePageCount・latest.pages != live）で
+            // pages を収束させる。pageCount は performSwap が既に await 済みなので再取得しない。
+            // 最終レビュー Important #1: 打ち切り読みなら初回オープンと同様に何も書かない
+            // （`damaged` は performSwap が新 content の damageNote から解決して渡す）。
             if let db = self.database,
                let newPages = TruncatedReadPolicy.pageCountToWrite(
-                   livePageCount: pageCount, truncated: damageNote != nil) {
-                let snapshotPath = book.path
-                let bookID = book.id
+                   livePageCount: pageCount, truncated: damaged) {
+                let snapshotPath = newBook.path
                 Task { [weak self] in
                     guard let self else { return }
-                    guard let latest = try? db.fetchBook(id: bookID),
+                    guard let latest = try? db.fetchBook(id: newBook.id),
                           CoverRegen.shouldWritePageCount(snapshotPath: snapshotPath, livePath: latest.path),
                           latest.pages != newPages else { return }
-                    try? db.updateBookPages(id: bookID, newPages: newPages)
-                    // 実機 smoke 修正: DB へ書いただけでは displayedBooks/displayedSelectedBooks の
-                    // in-memory BookRow は古いままで、詳細ペインが復元まで旧ページ数を表示し続けていた。
-                    // regenerateThumbnail(refreshUI:) と同じ精度で、書込みが起きた（このガードを
-                    // 通った）ときだけ refreshDisplayedBooks() を呼んで再クエリさせる。
-                    // refreshDisplayedBooks() 内部で booksDataVersion も bump するので、個別の +1 は
-                    // 冗長になり削除した（LibraryBrowserView/SidebarView はこちらの bump を引き続き観測する）。
+                    try? db.updateBookPages(id: newBook.id, newPages: newPages)
+                    // 実機 smoke 修正: openInBuiltInViewer 側と同じ理由で refreshDisplayedBooks() を
+                    // 呼ぶ（このガードを通って実際に書き込みが起きたときだけ）。booksDataVersion は
+                    // refreshDisplayedBooks() 内部で bump されるため個別の +1 は削除した。
                     await MainActor.run { try? self.refreshDisplayedBooks() }
                 }
             }
-
-            // 本ごと保存状態をロードして App 層の Resolved 型に変換
-            let initialState = Self.resolvedState(for: book, database: self.database)
-
-            let controller = ViewerWindowController(
-                content: content,
-                book: book,
-                pageCount: pageCount,
-                options: options,
-                initialState: initialState,
-                loadNextVolume: { [weak self] cur in
-                    await self?.resolveVolume(cur, direction: .next)
-                },
-                loadPrevVolume: { [weak self] cur in
-                    await self?.resolveVolume(cur, direction: .prev)
-                },
-                // G26 Codex Important #1: ローカルは第 5 引数（「最初から」の意思表示）を使わない。
-                // 打ち切りゲートは controller 側で通過済みで、ここは素直に書くだけの経路のため
-                // （リモートは同じ値をサーバへ転送する — RemoteLibraryState 参照）。
-                persistState: { [weak self] (b, lastPage, spread, cover, _) in
-                    guard let self else { return }
-                    LastReadTracker.shared.record(.local(bundlePath: self.bundleURL.path, bookID: b.id, title: b.title))
-                    try? self.database?.saveViewerState(
-                        bookID: b.id, spreadEnabled: spread, coverOffset: cover, lastPage: lastPage)
-                },
-                persistPageOverride: { [weak self] (b, page, mode) in
-                    try? self?.database?.setPageOverride(bookID: b.id, page: page, mode: mode)
-                },
-                suppressResumeDialog: resumeDirect,
-                damageNote: damageNote
-            )
-            // G16 C1 fix: onClose は controller 生成後に [weak controller] で設定する
-            // （init 引数の時点では自身の identity をまだ束縛できないため controller を渡せない）。
-            // unregister(controller:) は現在のキー（reidentify 後でも常に最新）を逆引きして
-            // 除去するので、巻スワップ後に閉じても registry entry が residual リークしない。
-            controller.onClose = { [weak controller] in
-                guard let controller else { return }
-                ViewerWindowRegistry.shared.unregister(controller: controller)
-            }
-            // Phase 2.6b-2 D3: per-book page direction の永続化コールバックを設定する。
-            // DB 書き込み後に displayedBooks を更新する。これにより "r" トグル後にページ遷移なしで
-            // ウィンドウを閉じた場合でも、次回オープン時に新しい方向が反映される（T1 バグ修正）。
-            controller.onSetBookPageDirection = { [weak self] id, dir in
-                try? self?.database?.updateBook(id: id, patch: BookPatch(pageDirection: dir))
-                try? self?.refreshDisplayedBooks()
-                self?.refreshSelectedBook()
-            }
-            // G54-S3c: 次の巻がテキスト EPUB なら、通常の経路で EPUB の窓を開く（読みかけなら訊く）。
-            controller.onOpenInEPUBReader = { [weak self] row in self?.openBooks([row]) }
-            // G16 C1: 巻送りでローカルの bookID が変わったら、registry の identity を追従させる
-            // （bundle は不変なので bundlePath はそのまま・bookID のみ張り替え）。
-            controller.onBookSwapped = { [weak self, weak controller] newBook, pageCount, damaged in
-                guard let self, let controller else { return }
-                // G48-2b: 「閲覧開始」の既読化は swap 確定後に行う（0 ページ中断で既読にならない）。
-                self.markVolumeAsReadAndReflect(bookID: newBook.id)
-                let newIdentity = ViewerIdentity.local(bundlePath: self.bundleURL.path, bookID: newBook.id)
-                ViewerWindowRegistry.shared.reidentify(to: newIdentity, controller: controller)
-                // G26 fix round 2: 巻送り経路は openInBuiltInViewer を通らないため上の pages 収束は
-                // 効かない。ここでも同じガード（shouldWritePageCount・latest.pages != live）で
-                // pages を収束させる。pageCount は performSwap が既に await 済みなので再取得しない。
-                // 最終レビュー Important #1: 打ち切り読みなら初回オープンと同様に何も書かない
-                // （`damaged` は performSwap が新 content の damageNote から解決して渡す）。
-                if let db = self.database,
-                   let newPages = TruncatedReadPolicy.pageCountToWrite(
-                       livePageCount: pageCount, truncated: damaged) {
-                    let snapshotPath = newBook.path
-                    Task { [weak self] in
-                        guard let self else { return }
-                        guard let latest = try? db.fetchBook(id: newBook.id),
-                              CoverRegen.shouldWritePageCount(snapshotPath: snapshotPath, livePath: latest.path),
-                              latest.pages != newPages else { return }
-                        try? db.updateBookPages(id: newBook.id, newPages: newPages)
-                        // 実機 smoke 修正: openInBuiltInViewer 側と同じ理由で refreshDisplayedBooks() を
-                        // 呼ぶ（このガードを通って実際に書き込みが起きたときだけ）。booksDataVersion は
-                        // refreshDisplayedBooks() 内部で bump されるため個別の +1 は削除した。
-                        await MainActor.run { try? self.refreshDisplayedBooks() }
-                    }
-                }
-            }
-            ViewerWindowRegistry.shared.finishOpen(identity, controller: controller)
-            controller.present()
-            self.markAsRead(book: book)
         }
+        ViewerWindowRegistry.shared.finishOpen(identity, controller: controller)
+        controller.present()
+        self.markAsRead(book: book)
     }
 
     /// G48-2: EPUB は契約 `EPUBAdapter.renderer` の窓で開く。未登録なら外部ビューアにフォールバック。
@@ -1283,6 +1308,13 @@ final class AppState {
         Task { @MainActor in
             do {
                 let prepared = try await self.prepareEPUBReader(book)
+                // G74: 用意ができた後で取り消されていたら窓を出さない（後から窓が開かない）。
+                if Task.isCancelled {
+                    prepared.reader.tearDown()
+                    ViewerWindowRegistry.shared.cancelOpen(identity)
+                    Self.logger.debug("openEPUBReader: cancelled after preparing bookID=\(book.id, privacy: .public)")
+                    return
+                }
                 let controller = EPUBReaderWindowController(prepared: prepared, suppressResumeDialog: resumeDirect)
                 self.wireEPUBWindow(controller)
                 ViewerWindowRegistry.shared.finishOpen(identity, controller: controller)
@@ -1292,6 +1324,11 @@ final class AppState {
                 // G72 N9 (3): 取り消しは「開けない本」ではない。外部ビューアへ逃がさず、エラーも出さずにやめる。
                 ViewerWindowRegistry.shared.cancelOpen(identity)
                 Self.logger.info("openEPUBReader: cancelled bookID=\(book.id, privacy: .public)")
+            } catch where Cancellation.isCancellation(error) || Task.isCancelled {
+                // G74: CancellationError 以外の形の取り消し（URLError(.cancelled) など）や、取り消された後の失敗も
+                // 「開けない本」にしない。外部ビューアへ逃がさない。
+                ViewerWindowRegistry.shared.cancelOpen(identity)
+                Self.logger.debug("openEPUBReader: cancelled bookID=\(book.id, privacy: .public)")
             } catch {
                 // G48-2 最終レビュー B: 以前（画像本の BookContentFactory.make と同じ作法）は
                 // 内蔵での開封に失敗すると外部ビューアへフォールバックしていた。ここで
@@ -1367,11 +1404,18 @@ final class AppState {
         }
         guard EPUBAdapter.renderer != nil else { return .reopen(sibling) }
         let kind = await SiblingVolumeKind.probeLocal(path: path, reader: EPUBAdapter.reader).kind
+        // G74: 判定の途中で取り消されると、判定は「テキストでない」に倒れうる。`.reopen` で窓を閉じない。
+        if Task.isCancelled { return .cancelled }
         guard kind == .textEPUB else { return .reopen(sibling) }
         do {
-            return .swapIn(try await prepareEPUBReader(sibling))
-        } catch is CancellationError {
-            // G72 N9 (3): 取り消しは失敗の表示（「次の巻を開けません」）にしない。
+            let prepared = try await prepareEPUBReader(sibling)
+            if Task.isCancelled {
+                prepared.reader.tearDown()
+                return .cancelled
+            }
+            return .swapIn(prepared)
+        } catch where Cancellation.isCancellation(error) || Task.isCancelled {
+            // G72 N9 (3) / G74: 取り消しは失敗の表示（「次の巻を開けません」）にしない。
             return .cancelled
         } catch {
             Self.logger.warning("resolveEPUBSibling: makeReaderView failed for bookID=\(sibling.id, privacy: .public): \(String(describing: error), privacy: .public)")

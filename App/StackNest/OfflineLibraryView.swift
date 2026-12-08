@@ -310,21 +310,36 @@ struct OfflineLibraryView: View {
         if fileURL.pathExtension.lowercased() == "epub", let reader = EPUBAdapter.reader, EPUBAdapter.renderer != nil {
             Task { @MainActor in
                 // G54-S3e（spec §2.2）: 判定で開いた画像本の handle をそのまま使う（遅延の content にもう一度開かせない）。
-                if let handle = try? await reader.openImageBook(url: fileURL) {
+                // G74: 取り消しは判定の失敗（今までどおり EPUB の窓へ回す）と分け、何も開かずにやめる。
+                switch await BuiltInOpenSteps.probeImageBook(reader: reader, url: fileURL) {
+                case .imageBook(let handle):
                     self.openOfflinePages(book, row: row, identity: identity, freshLastPage: freshLastPage,
                                           resumeDirect: resumeDirect, imageBook: handle)
                     return
+                case .cancelled:
+                    ViewerWindowRegistry.shared.cancelOpen(identity)
+                    Self.logger.debug("openOffline: cancelled while probing the EPUB bookID=\(book.bookID, privacy: .public)")
+                    return
+                case .notImageBook, .failed:
+                    break
                 }
                 do {
                     let prepared = try await Self.prepareOfflineEPUBReader(store: self.store, book: book)
+                    // G74: 用意ができた後で取り消されていたら窓を出さない（後から窓が開かない）。
+                    if Task.isCancelled {
+                        prepared.reader.tearDown()
+                        ViewerWindowRegistry.shared.cancelOpen(identity)
+                        Self.logger.debug("openOffline: cancelled after preparing bookID=\(book.bookID, privacy: .public)")
+                        return
+                    }
                     let controller = EPUBReaderWindowController(prepared: prepared, suppressResumeDialog: resumeDirect)
                     self.wireOfflineEPUBWindow(controller, serverID: book.serverID, libraryUUID: book.libraryUUID)
                     ViewerWindowRegistry.shared.finishOpen(identity, controller: controller)
                     controller.present()
-                } catch is CancellationError {
-                    // G72 N9 (3): 取り消しは「開けない本」ではない。外部ビューアへ逃がさず、エラーも出さずにやめる。
+                } catch where Cancellation.isCancellation(error) || Task.isCancelled {
+                    // G72 N9 (3) / G74: 取り消しは「開けない本」ではない。外部ビューアへ逃がさず、エラーも出さずにやめる。
                     ViewerWindowRegistry.shared.cancelOpen(identity)
-                    Self.logger.info("openOffline: cancelled bookID=\(book.bookID, privacy: .public)")
+                    Self.logger.debug("openOffline: cancelled bookID=\(book.bookID, privacy: .public)")
                 } catch {
                     // G54-S2: EPUB の窓を作れなければ外部へ落とす（ローカルと同じ扱い）。
                     Self.logger.warning("openOffline: makeReaderView failed for bookID=\(book.bookID, privacy: .public) path=\(fileURL.path, privacy: .public): \(String(describing: error), privacy: .public) → falling back to external viewer")
@@ -411,11 +426,18 @@ struct OfflineLibraryView: View {
         }
         let row = offlineBookRow(sib, fileURL: url)
         let kind = await SiblingVolumeKind.probeLocal(path: url.path, reader: EPUBAdapter.reader).kind
+        // G74: 判定の途中で取り消されると、判定は「テキストでない」に倒れうる。`.reopen` で窓を閉じない。
+        if Task.isCancelled { return .cancelled }
         guard kind == .textEPUB, EPUBAdapter.renderer != nil else { return .reopen(row) }
         do {
-            return .swapIn(try await prepareOfflineEPUBReader(store: store, book: sib))
-        } catch is CancellationError {
-            // G72 N9 (3): 取り消しは失敗の表示にしない。
+            let prepared = try await prepareOfflineEPUBReader(store: store, book: sib)
+            if Task.isCancelled {
+                prepared.reader.tearDown()
+                return .cancelled
+            }
+            return .swapIn(prepared)
+        } catch where Cancellation.isCancellation(error) || Task.isCancelled {
+            // G72 N9 (3) / G74: 取り消しは失敗の表示にしない。
             return .cancelled
         } catch {
             logger.warning("resolveOfflineEPUBSibling: makeReaderView failed for bookID=\(sib.bookID, privacy: .public): \(String(describing: error), privacy: .public)")
@@ -440,9 +462,14 @@ struct OfflineLibraryView: View {
         }
         Task { @MainActor in
             let pageCount: Int
-            do {
-                pageCount = try await content.pageCount
-            } catch {
+            // G26: 破損（打ち切り読み）注意文を content と一緒に確定させてビューアへ渡す
+            // （ビューア側で遅延取得すると永続化ゲートに間に合わない — `TruncatedReadPolicy` 参照）。
+            let damageNote: String?
+            switch await BuiltInOpenSteps.checkPageCount(of: content) {
+            case .ready(let count, let note):
+                pageCount = count
+                damageNote = note
+            case .threw(let error):
                 // G54-S2 統合前レビュー Important #1: ローカル（AppState.presentBuiltInViewer）と
                 // 同じく、pageCount が throw したら外部にフォールバックする。詰まっているのは
                 // 内蔵の読み手であって外部ビューアではないため、ここで行き止まりにしない。
@@ -451,18 +478,19 @@ struct OfflineLibraryView: View {
                 ViewerWindowRegistry.shared.cancelOpen(identity)
                 self.openOfflineExternally(book, fileURL: self.store.fileURL(for: book))
                 return
-            }
-            guard pageCount > 0 else {
+            case .noPages:
                 // G54-S2 統合前レビュー Important #1: pageCount==0 も同様に外部へ落とす。
                 let bookPath = store.fileURL(for: book).path
                 Self.logger.warning("openOfflinePages: pageCount==0 for bookID=\(book.bookID, privacy: .public) path=\(bookPath, privacy: .public) → falling back to external viewer")
                 ViewerWindowRegistry.shared.cancelOpen(identity)
                 self.openOfflineExternally(book, fileURL: self.store.fileURL(for: book))
                 return
+            case .cancelled:
+                // G74: 取り消しは外部ビューアへ逃がさず、窓も出さずにやめる。
+                ViewerWindowRegistry.shared.cancelOpen(identity)
+                Self.logger.debug("openOfflinePages: cancelled bookID=\(book.bookID, privacy: .public)")
+                return
             }
-            // G26: 破損（打ち切り読み）注意文を content と一緒に確定させてビューアへ渡す
-            // （ビューア側で遅延取得すると永続化ゲートに間に合わない — `TruncatedReadPolicy` 参照）。
-            let damageNote = await content.damageNote
             // ローカル DB は持たないため、見開きはグローバル既定で開き、lastPage は OfflineStore の値。
             let initialState = ResolvedViewerState(
                 spreadEnabled: ViewerSettings.shared.spreadByDefault,
