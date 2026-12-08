@@ -42,6 +42,26 @@ def _english_search_error(stderr: str) -> str:
     return f"{text} [{code}]"
 
 
+# G74: add failure reasons. The server writes failures[].message in the CLI's language; MCP is English
+# only, so the message is rebuilt here from the code (an unknown code keeps the server's message).
+_ADD_FAILURES = {
+    "file_not_found": "The file or folder could not be found.",
+    "folder_has_no_importable_pages": "The folder has no pages that can be imported (images or PDFs).",
+    "is_package": "Packages (such as .app) can't be imported as books.",
+    "other": "Couldn't import this item.",
+}
+
+
+def _english_add_failures(reply: Any) -> Any:
+    """Rewrite each failures[].message of an add reply to English from its code; other keys are left alone."""
+    if not isinstance(reply, dict) or not isinstance(reply.get("failures"), list):
+        return reply
+    for f in reply["failures"]:
+        if isinstance(f, dict) and f.get("code") in _ADD_FAILURES:
+            f["message"] = _ADD_FAILURES[f["code"]]
+    return reply
+
+
 class StacknestError(Exception):
     """The CLI exited non-zero / the binary is missing / it timed out."""
     def __init__(self, exit_code: int, stderr: str):
@@ -236,7 +256,7 @@ def list_books(library: str, query: str | None = None, limit: int | None = None,
 def add(library: str, paths: list[str], preset: str | None = None,
         *, library_token: str | None = None) -> Any:
     # CLI add は failed が1件でもあると exit 1（reply JSON は stdout）。部分成功も
-    # 構造化結果（addedIDs/alreadyPresent/failed）として返し、LLM が成否を正しく扱えるようにする。
+    # 構造化結果（addedIDs/alreadyPresent/failed/failures）として返し、LLM が成否を正しく扱えるようにする。
     # 接続/認証など exit>=2、または stdout が解釈不能のときだけ例外にする。
     # exit 3（locked/stale）は _with_library が拾って自動再 unlock＋リトライする。
     def _do(tok: str | None) -> str:
@@ -248,7 +268,7 @@ def add(library: str, paths: list[str], preset: str | None = None,
         raise StacknestError(proc.returncode, proc.stderr or proc.stdout)  # exit 3 等は _with_library が拾う
     out = _with_library(library, library_token, _do)
     try:
-        return json.loads(out)
+        return _english_add_failures(json.loads(out))
     except json.JSONDecodeError:
         return {}
 

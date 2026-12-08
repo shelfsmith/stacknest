@@ -13,6 +13,14 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 - Books can now be found with regular expressions. In the search field (the app, the remote app and the Web), the HTTP API's `q`, the CLI and MCP, write `/pattern/` or `field:/pattern/` terms (`title`, `author`, `genre`, `series`, `keywordA`–`keywordC`, `neta`, `memo`, `filename`, `path`) separated by spaces to show the books that match every term. Matching is case-insensitive. `path:` (the full path) works only in the local app and on connections with Admin permission. Limits are 256 characters per term, 1,024 in total and 2 seconds per search; mistakes and stopped searches are reported as a message (HTTP returns 400 with a `code`). Regex search needs the server to be 0.18.2 or later.
 
+### Changed
+
+- The CLI `add` now tells you why a book couldn't be added: each one is printed to standard error as `path: reason [code]` (`code` is `file_not_found`, `folder_has_no_importable_pages`, `is_package` or `other`). The HTTP API's add reply gains `failures` (`path`, `code`, `message`), and MCP `stacknest_add` returns the reasons in English. The existing `failed` (the list of paths) is kept. With an older server, only the paths are shown as before.
+
+### Fixed
+
+- Cancelling while a book was opening or while moving to the next or previous volume (closing the window, opening another book and so on) could show a message such as "Couldn't open the book", open the book in an external viewer or the built-in viewer anyway, or say there was no next volume. This is fixed for local, offline and remote books (image books and EPUB) and for handing a book to an external viewer. A cancelled open now shows nothing, and the same book can be opened again right away. Real failures, such as a lost connection or a broken file, are reported as before.
+
 ## [0.18.1] - 2026-12-07 — Small fixes and test reliability (Phase G70–G73)
 
 > The first version delivered by the in-app update after 0.18.0. It holds no large behavior changes, only small fixes and documentation upkeep.

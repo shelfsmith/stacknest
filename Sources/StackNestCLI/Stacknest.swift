@@ -250,13 +250,23 @@ struct Add: ParsableCommand {
                 if !reply.alreadyPresent.isEmpty {
                     print(L10n.format("既存: %@", reply.alreadyPresent.joined(separator: ", ")))
                 }
-                if !reply.failed.isEmpty {
-                    fputs(L10n.format("失敗: %@\n", reply.failed.joined(separator: ", ")), stderr)
-                }
+                fputs(addFailureLines(reply), stderr)
             }
             if !reply.failed.isEmpty { throw ExitCode(1) }
         }
     }
+}
+
+/// G74: `add` の失敗の標準エラーの行。サーバが `failures` を返せば本ごとに `<path>: <message> [<code>]`、
+/// 返さない古いサーバなら今までの「失敗: <パス>, …」の 1 行。失敗が無ければ空。
+func addFailureLines(_ reply: AddBooksReplyDTO) -> String {
+    if !reply.failures.isEmpty {
+        return reply.failures.map { "\($0.path): \($0.message) [\($0.code)]\n" }.joined()
+    }
+    if !reply.failed.isEmpty {
+        return L10n.format("失敗: %@\n", reply.failed.joined(separator: ", "))
+    }
+    return ""
 }
 
 // MARK: - rm

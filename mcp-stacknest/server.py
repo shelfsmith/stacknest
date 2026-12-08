@@ -49,6 +49,8 @@ def stacknest_add(library: str, paths: list[str], preset: str | None = None,
                   library_token: str | None = None) -> Any:
     """Add server-local file/folder paths to the library as books (in place; files are not moved).
     addedIDs in the result are the ids of the books added; alreadyPresent lists ones already in the library; failed lists paths that failed.
+    failures gives the reason for each failed path as {path, code, message}; code is file_not_found,
+    folder_has_no_importable_pages, is_package (an .app or other package) or other. Older servers omit failures.
     library_token is a locked library's unlock token (the session cache is used automatically when omitted)."""
     return cli.add(library, paths, preset=preset, library_token=library_token)
 

@@ -2,6 +2,7 @@
 import Testing
 import Foundation
 import LibraryServerAPI
+import StackNestL10n
 @testable import StackNestCLI
 
 @Suite("APIClient URL 構築")
@@ -93,5 +94,27 @@ struct APIClientURLTests {
         let line = searchQueryErrorLine(code: "invalid_pattern", message: "Bad pattern: (ab")
         #expect(line.hasSuffix(" [invalid_pattern]\n"))
         #expect(line.contains("Bad pattern: (ab"))
+    }
+}
+
+/// G74 §4.2: `add` の失敗の標準エラーの行。
+@Suite("add の失敗の行")
+struct AddFailureLinesTests {
+    @Test func failuresPrintOneLinePerBookWithCode() {
+        let reply = AddBooksReplyDTO(
+            addedIDs: [], alreadyPresent: [], failed: ["/a.zip", "/b.app"],
+            failures: [AddBookFailureDTO(path: "/a.zip", code: "file_not_found", message: "Not found."),
+                       AddBookFailureDTO(path: "/b.app", code: "is_package", message: "Package.")])
+        #expect(addFailureLines(reply) == "/a.zip: Not found. [file_not_found]\n/b.app: Package. [is_package]\n")
+    }
+
+    /// 古いサーバ（`failures` が無い）は今までの「失敗: …」の 1 行。
+    @Test func oldServerFallsBackToThePathList() {
+        let reply = AddBooksReplyDTO(addedIDs: [], alreadyPresent: [], failed: ["/a.zip", "/b.zip"])
+        #expect(addFailureLines(reply) == L10n.format("失敗: %@\n", "/a.zip, /b.zip"))
+    }
+
+    @Test func noFailuresPrintsNothing() {
+        #expect(addFailureLines(AddBooksReplyDTO(addedIDs: [1], alreadyPresent: [], failed: [])) == "")
     }
 }

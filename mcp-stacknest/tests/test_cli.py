@@ -123,6 +123,41 @@ def test_add_partial_failure_returns_reply_not_raise(monkeypatch):
     assert reply["failed"] == ["/bad.cbz"]
 
 
+def test_add_failure_reasons_are_rewritten_to_english(monkeypatch):
+    # G74: the server message follows the CLI's language; MCP rebuilds it in English from the code
+    class FakeProc:
+        returncode = 1
+        stdout = json.dumps({"addedIDs": [], "alreadyPresent": [], "failed": ["/a.zip", "/b.app", "/c", "/d", "/e"],
+                             "failures": [
+                                 {"path": "/a.zip", "code": "file_not_found", "message": "ファイルまたはフォルダが見つかりません"},
+                                 {"path": "/b.app", "code": "is_package", "message": "パッケージ"},
+                                 {"path": "/c", "code": "folder_has_no_importable_pages", "message": "フォルダ"},
+                                 {"path": "/d", "code": "other", "message": "取り込めませんでした"},
+                                 {"path": "/e", "code": "future_code", "message": "未知"},
+                             ]})
+        stderr = ""
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: FakeProc())
+    reply = cli.add("M", ["/a.zip"])
+    f = reply["failures"]
+    assert [x["code"] for x in f] == ["file_not_found", "is_package", "folder_has_no_importable_pages", "other", "future_code"]
+    assert [x["path"] for x in f] == ["/a.zip", "/b.app", "/c", "/d", "/e"]
+    for x in f[:4]:
+        assert x["message"] == cli._ADD_FAILURES[x["code"]]
+        assert x["message"].isascii()
+    assert f[4]["message"] == "未知"          # unknown code: left as-is
+    assert reply["failed"] == ["/a.zip", "/b.app", "/c", "/d", "/e"]
+
+
+def test_add_old_server_without_failures_is_unchanged(monkeypatch):
+    class FakeProc:
+        returncode = 1
+        stdout = json.dumps({"addedIDs": [], "alreadyPresent": [], "failed": ["/bad.cbz"]})
+        stderr = ""
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: FakeProc())
+    reply = cli.add("M", ["/bad.cbz"])
+    assert reply == {"addedIDs": [], "alreadyPresent": [], "failed": ["/bad.cbz"]}
+
+
 def test_add_fatal_exit_raises(monkeypatch):
     # exit 2（接続/認証）は例外（stdout 空・stderr にメッセージ）
     class FakeProc:
