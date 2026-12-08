@@ -152,6 +152,8 @@ struct RemoteOpenCancellationTests {
     }
 
     /// 取り消した後: エラーの帯なし・窓なし（開き中の登録も外れている）・外部ビューアへ渡していない・同じ本をまた開ける。
+    /// 外部ビューアの数え（`endpointChecks`・`lastReads`・`/viewer-token`）は、内蔵の開く処理が取り消しの後に
+    /// 外部ビューアへ逃がす経路を持たないことの番人（今は経路が無いので 0 のはず。足されたら落ちる）。
     private func expectQuietAfterCancel(_ env: Env) {
         #expect(env.state.errorText == nil)
         #expect(ViewerWindowRegistry.shared.frontIfPresent(env.identity) == false)
@@ -191,6 +193,20 @@ struct RemoteOpenCancellationTests {
         ViewerWindowRegistry.shared.cancelOpen(env.identity)
     }
 
+    @Test("対: 本体のダウンロードがサーバの障害（500）で失敗したら、今までどおり「本を開けませんでした」")
+    func serverErrorDownloadStillFails() async throws {
+        let env = try makeEnv()
+        defer { env.cleanup() }
+        G74RemoteOpenStub.replies = ["/file": .status(500)]
+        #expect(ViewerWindowRegistry.shared.beginOpen(env.identity))
+        let task = startOpen(env)
+        await task.value
+        #expect(env.state.errorText == String(localized: "本を開けませんでした（電子書籍の取得に失敗）"))
+        #expect(ViewerWindowRegistry.shared.frontIfPresent(env.identity) == false)
+        #expect(ViewerWindowRegistry.shared.beginOpen(env.identity))
+        ViewerWindowRegistry.shared.cancelOpen(env.identity)
+    }
+
     @Test("本の詳細の取得中に取り消す: 窓を開かず、何も出さない")
     func cancelDuringDetailStaysQuiet() async throws {
         let renderer = EPUBAdapter.renderer
@@ -207,7 +223,7 @@ struct RemoteOpenCancellationTests {
         expectQuietAfterCancel(env)
     }
 
-    @Test("用意の段で詳細の取得中に取り消すと CancellationError（reader は片付ける）")
+    @Test("用意の段で詳細の取得中に取り消すと CancellationError を投げる")
     func prepareThrowsCancellationDuringDetail() async throws {
         try #require(EPUBAdapter.renderer != nil, "テストホストが EPUB の renderer を登録していない")
         let env = try makeEnv()

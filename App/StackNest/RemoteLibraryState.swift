@@ -2525,6 +2525,12 @@ final class RemoteLibraryState {
             errorText = String(localized: "本を開けませんでした（電子書籍の取得に失敗）")
             ViewerWindowRegistry.shared.cancelOpen(identity)
         } catch {
+            // G74 Task 2: 取り消しが別の型で届いても「開けない本」にしない。
+            if Cancellation.isCancellation(error) || Task.isCancelled {
+                ViewerWindowRegistry.shared.cancelOpen(identity)
+                Self.epubLog.debug("openRemoteEPUBReader: cancelled bookID=\(book.id, privacy: .public)")
+                return
+            }
             Self.epubLog.warning("openRemoteEPUBReader: makeReaderView failed bookID=\(book.id, privacy: .public)")
             errorText = String(localized: "本を開けませんでした")
             ViewerWindowRegistry.shared.cancelOpen(identity)
@@ -2560,7 +2566,14 @@ final class RemoteLibraryState {
             }
         }
         let saved = initial.map { EPUBLocatorValue(spine: $0.spine, progress: $0.progress, cfi: $0.cfi, engine: $0.engine) }
-        let reader = try await renderer.makeReaderView(url: fileURL, at: saved)
+        let reader: any EPUBReaderViewing
+        do {
+            reader = try await renderer.makeReaderView(url: fileURL, at: saved)
+        } catch {
+            // G74 Task 2: reader の用意の途中の取り消しも取り消しのまま上げる（renderer がどの型で投げても）。
+            if Cancellation.isCancellation(error) || Task.isCancelled { throw CancellationError() }
+            throw error
+        }
         let row: BookRow
         do {
             row = Self.mapDetail(try await client.bookDetail(libraryUUID: libraryUUID, bookID: book.id, libraryToken: libraryToken))
