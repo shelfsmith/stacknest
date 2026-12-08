@@ -2642,7 +2642,7 @@ final class RemoteLibraryState {
     /// 未ダウンロードで manifest が取れなければ今の本のまま（`SiblingVolumeKind.remoteDecision`）。
     /// トークン失効（`.libraryLocked`）は書庫側の既存の処理（施錠・パスワードを求める）へ送り、今の本のまま。
     /// G54-S3e: 取り込み済みでテキスト以外なら manifest を取らない。開き直すときは取った manifest を引き継ぐ。
-    private func resolveRemoteEPUBSibling(after bookID: Int, direction: EPUBReaderWindowController.SiblingDirection)
+    func resolveRemoteEPUBSibling(after bookID: Int, direction: EPUBReaderWindowController.SiblingDirection)
         async -> EPUBReaderWindowController.SiblingResolution {
         let dto: BookListItemDTO?
         do {
@@ -2652,20 +2652,22 @@ final class RemoteLibraryState {
         } catch let e as RemoteClientError {
             // G54-S3e 最終レビュー: 本当の失敗（オフライン・タイムアウト・サーバ障害・404 等）を黙って
             // 「なし」にしない——窓は今の本のまま「開けません」。
-            // G74 Task 1: 取り消しは `.noSibling` ではなく `.cancelled` に分類される。Task 3a で
-            // 何もしない扱いに直すまでは、今までどおり「なし」と同じに返す。
+            // G74: 取り消しは「なし」でも「開けません」でもなく `.cancelled`（窓は何も出さない）。
+            // 本当に次の巻が無いことは、成功した応答の `book: null`（下の `guard let dto`）で分かる。
             // G54-S3e smoke fix: 404 は「該当なし」ではなくサーバ側が書庫を閉じた/本が無くなったことを
             // 意味する（`siblingFetchOutcome` 参照）。
             switch e.siblingFetchOutcome {
             case .locked:
                 presentRemoteError(e)
                 return .failed
-            case .noSibling, .cancelled:
-                return .noSibling
+            case .cancelled:
+                return .cancelled
             case .unavailable:
-                return .failed
+                return Task.isCancelled ? .cancelled : .failed
             }
         } catch {
+            // G74: `CancellationError` などの取り消しを「なし」にしない。それ以外は今までどおり。
+            if Cancellation.isCancellation(error) || Task.isCancelled { return .cancelled }
             return .noSibling
         }
         guard let dto else { return .noSibling }
@@ -2689,6 +2691,7 @@ final class RemoteLibraryState {
         let m: ManifestDTO?
         switch await fetchSiblingManifest(dto.id) {
         case .locked: return .failed
+        case .cancelled: return .cancelled
         case .unavailable: m = nil
         case .fetched(let got): m = got
         }
@@ -2711,6 +2714,8 @@ final class RemoteLibraryState {
             // G72 N9 (3): 取り消しは失敗の表示にしない。
             return .cancelled
         } catch {
+            // G74: 取り消しがどの型で届いても「開けません」にしない。
+            if Cancellation.isCancellation(error) || Task.isCancelled { return .cancelled }
             Self.epubLog.warning("resolveRemoteEPUBSibling: prepare failed bookID=\(dto.id, privacy: .public)")
             return .failed
         }
@@ -2771,23 +2776,25 @@ final class RemoteLibraryState {
     }
 
     /// G54-S3e: 次の巻の manifest を取った結果。錠の失効は `presentRemoteError` 済み（呼び出し側は留まるだけ）。
-    private enum SiblingManifest {
+    enum SiblingManifest {
         case fetched(ManifestDTO)
         case unavailable
         case locked
+        /// G74: 取得の途中で取り消された。呼び手は何もしない（`.unavailable`＝「開けません」にしない）。
+        case cancelled
     }
 
     /// G54-S3e: 次の巻の manifest を取る（画像ビューアの巻送りと EPUB の窓の巻送りで同じ扱いにする）。
-    private func fetchSiblingManifest(_ bookID: Int) async -> SiblingManifest {
+    func fetchSiblingManifest(_ bookID: Int) async -> SiblingManifest {
         do {
             return .fetched(try await client.manifest(libraryUUID: libraryUUID, bookID: bookID, libraryToken: libraryToken))
-        } catch let e as RemoteClientError {
-            if case .libraryLocked = e {
+        } catch {
+            // G74: 取り消しは `.unavailable`（＝「開けません」）にしない。
+            if Cancellation.isCancellation(error) || Task.isCancelled { return .cancelled }
+            if let e = error as? RemoteClientError, case .libraryLocked = e {
                 presentRemoteError(e)
                 return .locked
             }
-            return .unavailable
-        } catch {
             return .unavailable
         }
     }
@@ -2817,10 +2824,11 @@ final class RemoteLibraryState {
     /// manifest を引き継ぐ。
     /// G54-S3e 最終レビュー: `adjacentVolume` が投げた本当の失敗（オフライン・タイムアウト・サーバ障害・404 等）も
     /// 「次の巻なし」ではなく「開けません」。
-    /// G74 Task 1: 取り消し（`SiblingFetchOutcome.cancelled`）は Task 3a まで今までどおり「なし」と同じ扱い。
+    /// G74: 取り消し（隣接巻・manifest のどちらの途中でも）は `.cancelled`（窓は何も出さない）。
+    /// 本当に次の巻が無いのは、成功した応答の `book: null` だけ（nil）。
     /// G54-S3e smoke fix: 404（サーバが書庫を閉じた/本が無くなった）は「該当なし」ではない
     /// （`siblingFetchOutcome` 参照）。
-    private func resolveRemoteVolume(after bookID: Int, direction: String) async -> VolumeLoad? {
+    func resolveRemoteVolume(after bookID: Int, direction: String) async -> VolumeLoad? {
         let forward = direction == "next"
         let dto: BookListItemDTO?
         do {
@@ -2833,12 +2841,15 @@ final class RemoteLibraryState {
             case .locked:
                 presentRemoteError(e)
                 return .unavailable(note: VolumeHandover.unavailableNote(forward: forward))
-            case .noSibling, .cancelled:
-                return nil
+            case .cancelled:
+                return .cancelled
             case .unavailable:
+                if Task.isCancelled { return .cancelled }
                 return .unavailable(note: VolumeHandover.unavailableNote(forward: forward))
             }
         } catch {
+            // G74: `CancellationError` などの取り消しを「次の巻なし」にしない。それ以外は今までどおり。
+            if Cancellation.isCancellation(error) || Task.isCancelled { return .cancelled }
             return nil
         }
         guard let dto else { return nil }
@@ -2856,6 +2867,7 @@ final class RemoteLibraryState {
         if offlineEntry == nil {
             switch await fetchSiblingManifest(dto.id) {
             case .locked: return .unavailable(note: VolumeHandover.unavailableNote(forward: forward))
+            case .cancelled: return .cancelled
             case .unavailable: break
             case .fetched(let m):
                 remoteOverrides = Self.decodePageOverrides(m.pageOverrides)
@@ -2898,6 +2910,7 @@ final class RemoteLibraryState {
         if offlineEntry != nil, snapshot == nil {
             switch await fetchSiblingManifest(dto.id) {
             case .locked: return .unavailable(note: VolumeHandover.unavailableNote(forward: forward))
+            case .cancelled: return .cancelled
             case .unavailable: break
             case .fetched(let m):
                 remoteOverrides = Self.decodePageOverrides(m.pageOverrides)

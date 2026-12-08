@@ -1279,6 +1279,9 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
                 self.isSwapping = false
                 self.stopAutoAdvance()
                 if let note { self.hudNote(note) }
+            case .cancelled:
+                // G74: 解決の途中で取り消された。何も出さず今の巻のまま（巻送りの受付だけ戻す）。
+                self.isSwapping = false
             }
         }
     }
