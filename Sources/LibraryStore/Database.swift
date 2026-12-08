@@ -285,6 +285,8 @@ public final class Database: @unchecked Sendable {
         }
         config.prepareDatabase { db in
             try db.execute(sql: "PRAGMA foreign_keys = ON")
+            // G76: 正規表現の検索の関数（sn_regex / sn_regex_filename）。全ての開き方がここを通る。
+            RegexSQLFunctions.register(in: db)
         }
         return config
     }
@@ -1477,6 +1479,8 @@ public final class Database: @unchecked Sendable {
         case like(whereSQL: String, args: [DatabaseValueConvertible])
         /// 3 文字以上の trigram FTS。
         case fts(query: String)
+        /// G76: `/パターン/`・`列名:/パターン/` の正規表現の検索。断片は全体を括弧で包む。
+        case regex(whereSQL: String, args: [DatabaseValueConvertible])
     }
 
     /// 検索経路 × sidebar scope から組み立てた SQL 断片。
@@ -1489,15 +1493,67 @@ public final class Database: @unchecked Sendable {
         let args: [DatabaseValueConvertible]
     }
 
-    /// クエリ文字列から検索経路を決める（空 / 1-2 文字 LIKE / 3 文字以上 trigram FTS）。
-    private static func searchPath(for trimmed: String) -> SearchPath {
+    /// クエリ文字列から検索経路を決める（空 / 正規表現 / 1-2 文字 LIKE / 3 文字以上 trigram FTS）。
+    ///
+    /// 正規表現の扱いで読めなければ `SearchQueryError` を投げる（普通の検索に戻さない）。
+    /// `path:` の項は `allowsPathSearch` が偽なら `.pathNotAllowed`。
+    private static func searchPath(for trimmed: String, allowsPathSearch: Bool) throws -> SearchPath {
         if trimmed.isEmpty { return .all }
+        if let terms = try RegexSearchQuery.parse(trimmed) {
+            if !allowsPathSearch, terms.contains(where: { $0.field == .path }) {
+                throw SearchQueryError.pathNotAllowed
+            }
+            let (whereSQL, args) = buildRegexClause(terms)
+            return .regex(whereSQL: whereSQL, args: args)
+        }
         if trimmed.count < 3 {
             let (whereSQL, args) = buildLikeClause("%\(escapeLikePattern(trimmed))%")
             return .like(whereSQL: whereSQL, args: args)
         }
         // trigram は default で部分一致するため wildcard 不要。`"` だけ FTS 構文用に escape する。
         return .fts(query: "\"\(trimmed.replacingOccurrences(of: "\"", with: "\"\""))\"")
+    }
+
+    /// 列名なしの項で当てる列（`path` を除く 10 列。`path` は最後の要素＝filename だけ）。
+    private static let regexUnqualifiedFields = RegexSearchField.allCases.filter { $0 != .path }
+
+    /// 1 列に 1 項を当てる SQL（パターンは `?` で bind）。
+    private static func regexPredicate(_ field: RegexSearchField) -> String {
+        let fn = RegexSQLFunctions.valueFunctionName
+        switch field {
+        case .title: return "\(fn)(?, b.title)"
+        case .author: return "\(fn)(?, b.author)"
+        case .genre: return "\(fn)(?, b.genre)"
+        case .series: return "\(fn)(?, b.series)"
+        case .keywordA: return "\(fn)(?, b.keyword_a)"
+        case .keywordB: return "\(fn)(?, b.keyword_b)"
+        case .keywordC: return "\(fn)(?, b.keyword_c)"
+        case .neta: return "\(fn)(?, b.neta)"
+        case .memo: return "\(fn)(?, b.memo)"
+        case .filename: return "\(RegexSQLFunctions.filenameFunctionName)(?, b.path)"
+        case .path: return "\(fn)(?, b.path)"
+        }
+    }
+
+    /// 正規表現の項を AND で連ねた WHERE 断片。項ごと・全体とも括弧で包む
+    /// （`distinctValues` の不変条件: 内部に OR を含む断片は自身を括弧で包む）。
+    static func buildRegexClause(
+        _ terms: [RegexSearchTerm]
+    ) -> (whereSQL: String, args: [DatabaseValueConvertible]) {
+        var clauses: [String] = []
+        var args: [DatabaseValueConvertible] = []
+        for term in terms {
+            if let field = term.field {
+                clauses.append("(\(regexPredicate(field)))")
+                args.append(term.pattern)
+            } else {
+                let ors = regexUnqualifiedFields.map(regexPredicate)
+                clauses.append("(\(ors.joined(separator: " OR ")))")
+                args.append(contentsOf: Array(repeating: term.pattern as DatabaseValueConvertible,
+                                              count: ors.count))
+            }
+        }
+        return ("(\(clauses.joined(separator: " AND ")))", args)
     }
 
     /// 検索経路 × scope の直積で同型に散らばっていた JOIN / WHERE / bind 値を 1 か所で組む。
@@ -1526,6 +1582,9 @@ public final class Database: @unchecked Sendable {
             joins.append("INNER JOIN book_fts ON book_fts.rowid = b.id")
             whereSQL += " AND book_fts MATCH ?"
             args.append(query)
+        case .regex(let regexSQL, let regexArgs):
+            whereSQL += " AND \(regexSQL)"
+            args.append(contentsOf: regexArgs)
         }
 
         // recent の日付述語だけは filter/browser の後ろに置く（元 SQL と同じ位置）。
@@ -1579,12 +1638,14 @@ public final class Database: @unchecked Sendable {
     /// NULL は除外、ORDER BY value ASC で安定順序。
     /// 整数カラム (rating / book_type) も String にキャストして返す (UI 側で表示文字列に変換)。
     /// text 系マルチ値カラムは Swift 側で split + unique + sorted に後処理する。
+    /// G76: 正規表現の検索も `searchBooks` と同じ規則で絞る（`allowsPathSearch` も同じ）。
     public func distinctValues(
         forColumn column: String,
         query: String,
         sidebarScope: SidebarScope,
         filter: FilterState = FilterState(),
-        browserConstraints: [(column: String, value: String)] = []
+        browserConstraints: [(column: String, value: String)] = [],
+        allowsPathSearch: Bool = false
     ) throws -> [String] {
         guard let q = queue else { return [] }
         let column = try Self.validatedColumn(column, allowed: Self.browseColumns)
@@ -1592,7 +1653,8 @@ public final class Database: @unchecked Sendable {
         // 検索経路（空 / LIKE / FTS）と scope（library・smartShelf / favorites・shelf / recent）の
         // 直積を 1 か所で組む。scope 別のスマートシェルフ条件・JOIN・日付述語も scopedQuery が持つ。
         let scoped = Self.scopedQuery(
-            path: Self.searchPath(for: query.trimmingCharacters(in: .whitespacesAndNewlines)),
+            path: try Self.searchPath(for: query.trimmingCharacters(in: .whitespacesAndNewlines),
+                                      allowsPathSearch: allowsPathSearch),
             scope: sidebarScope,
             smart: smartClauseForScope(sidebarScope),
             filterClause: Self.buildFilterClause(filter),
@@ -1604,8 +1666,8 @@ public final class Database: @unchecked Sendable {
         //   裸の OR を返す断片が 1 つでもあると `A AND (B OR C) AND D` のつもりが
         //   `(A AND B) OR (C AND D)` に化け、**ブラウザペインに scope 外の値が黙って混ざる**
         //   （クラッシュもエラーも出ないので気づけない）。
-        //   現在の生成元 4 つ（buildLikeClause / appendTextFacetClause / buildBrowserClause /
-        //   SmartShelfClause）はいずれも括弧で包む。断片を足すときはここを守ること。
+        //   現在の生成元 5 つ（buildLikeClause / buildRegexClause / appendTextFacetClause /
+        //   buildBrowserClause / SmartShelfClause）はいずれも括弧で包む。断片を足すときはここを守ること。
         //
         // SQL DISTINCT で rawValues を取得し、text 系マルチ値カラムのみ Swift 側で split + unique + sorted。
         let rawValues = try q.read { db in
@@ -1634,12 +1696,16 @@ public final class Database: @unchecked Sendable {
     }
 
     /// Full-text search via FTS5. Empty query returns all books for the scope.
+    ///
+    /// G76: `/パターン/`・`列名:/パターン/` は正規表現の検索（`SearchQueryError` を投げうる）。
+    /// `allowsPathSearch` が偽なら `path:` の項は `.pathNotAllowed`。
     public func searchBooks(
         query: String,
         sidebarScope: SidebarScope,
         filter: FilterState = FilterState(),
         browserConstraints: [(column: String, value: String)] = [],
-        limit: Int? = nil
+        limit: Int? = nil,
+        allowsPathSearch: Bool = false
     ) throws -> [BookRow] {
         guard let q = queue else { return [] }
         // G13: 検索欄 `#<id>` は book ID 完全一致(ライブラリ全体・scope/filter 無視)。
@@ -1662,7 +1728,7 @@ public final class Database: @unchecked Sendable {
 
         // 検索経路（空 / LIKE / FTS）と scope の直積を 1 か所で組む（`distinctValues` と共有）。
         let browserClause = try Self.buildBrowserClause(browserConstraints)
-        let path = Self.searchPath(for: trimmed)
+        let path = try Self.searchPath(for: trimmed, allowsPathSearch: allowsPathSearch)
         let scoped = Self.scopedQuery(
             path: path,
             scope: sidebarScope,

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Foundation
+import GRDB
 
 /// 正規表現の検索で列名として書ける列（HTTP の DTO の項目名に合わせた camelCase）。
 public enum RegexSearchField: String, CaseIterable, Sendable {
@@ -141,5 +142,80 @@ public enum RegexSearchQuery {
     /// The rest of the current token, for error messages.
     private static func leftover(_ chars: [Character], from start: Int) -> String {
         String(chars[start...].prefix(while: { !$0.isWhitespace }))
+    }
+}
+
+// MARK: - SQLite の関数（G76 Task 2a）
+
+/// 正規表現の検索で SQLite から呼ぶ関数と、その下のパターンの当て方。
+///
+/// 関数はどちらも**パターンが第 1 引数**の独自名で、`REGEXP` 演算子は使わない。
+/// - `sn_regex(pattern, value)`: 値を NFC にして当てる。NULL は偽。
+/// - `sn_regex_filename(pattern, path)`: `path` の最後の要素（ファイル名）だけを NFC にして当てる。
+enum RegexSQLFunctions {
+    static let valueFunctionName = "sn_regex"
+    static let filenameFunctionName = "sn_regex_filename"
+
+    /// 全ての開き方が共有する `makeConfiguration` の `prepareDatabase` から呼ぶ（登録はここ 1 か所）。
+    static func register(in db: GRDB.Database) {
+        db.add(function: DatabaseFunction(valueFunctionName, argumentCount: 2, pure: true) { values in
+            try evaluate(values, transform: { $0 })
+        })
+        db.add(function: DatabaseFunction(filenameFunctionName, argumentCount: 2, pure: true) { values in
+            try evaluate(values, transform: filename(of:))
+        })
+    }
+
+    private static func evaluate(_ values: [DatabaseValue],
+                                 transform: (String) -> String) throws -> Bool {
+        guard let pattern = String.fromDatabaseValue(values[0]),
+              let value = String.fromDatabaseValue(values[1]) else { return false }
+        return try matches(pattern: pattern, in: transform(value))
+    }
+
+    /// The last path component (text after the final `/`).
+    static func filename(of path: String) -> String {
+        guard let slash = path.lastIndex(of: "/") else { return path }
+        return String(path[path.index(after: slash)...])
+    }
+
+    /// 値を NFC にしてパターンを当てる。最初の一致で止める。
+    static func matches(pattern: String, in value: String) throws -> Bool {
+        let regex = try RegexCache.shared.regex(for: pattern)
+        let target = TextNormalize.nfc(value)
+        var found = false
+        // `.reportProgress` lets Task 2b check a deadline inside this block.
+        regex.enumerateMatches(in: target, options: [.reportProgress],
+                               range: NSRange(target.startIndex..., in: target)) { result, _, stop in
+            if result != nil {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
+    }
+}
+
+/// パターンの文字列をキーに `NSRegularExpression` を使い回す小さなキャッシュ（ロックで守る）。
+final class RegexCache: @unchecked Sendable {
+    static let shared = RegexCache()
+    static let capacity = 64
+
+    private let lock = NSLock()
+    private var cache: [String: NSRegularExpression] = [:]
+
+    func regex(for pattern: String) throws -> NSRegularExpression {
+        lock.lock()
+        defer { lock.unlock() }
+        if let hit = cache[pattern] { return hit }
+        let regex: NSRegularExpression
+        do {
+            regex = try NSRegularExpression(pattern: pattern, options: .caseInsensitive)
+        } catch {
+            throw SearchQueryError.invalidPattern(pattern)
+        }
+        if cache.count >= Self.capacity { cache.removeAll(keepingCapacity: true) }
+        cache[pattern] = regex
+        return regex
     }
 }
