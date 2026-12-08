@@ -26,7 +26,7 @@ public struct BenchCommand: ParsableCommand {
     @Option(help: "Query for the FTS path (3+ chars). Default '第1巻' = selective (~2% of rows).")  // l10n:ignore developer-facing bench tool; the Japanese sample query is test data, not UI text
     public var ftsQuery: String = "第1巻"  // l10n:ignore test fixture value (Japanese FTS query), not UI text
 
-    @Option(help: "Existing library.sqlite to measure instead of synthetic libraries (opened as is: no migration, no writes).")
+    @Option(help: "Existing library.sqlite to measure instead of synthetic libraries (opened read-only: no migration, no writes).")
     public var db: String?
 
     @Option(help: "Regex search query to time, e.g. '/^a/' (repeatable). Prints hit count and timings only.")
@@ -90,10 +90,10 @@ public struct BenchCommand: ParsableCommand {
 
     // MARK: regex search (G76)
 
-    /// 既存の書庫のファイルを開き（`migrate` も書き込みもしない）、`--regex` の各パターンを測る。
+    /// 既存の書庫のファイルを読むだけで開き（`migrate` も書き込みもしない）、`--regex` の各パターンを測る。
     private func benchExisting(path: String) throws {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-        let db = try Database.openExisting(at: url)
+        let db = try Database.openExisting(at: url, readOnly: true)
         defer { db.close() }
         print("db: \(url.lastPathComponent)")
         if regex.isEmpty { print("no --regex given; nothing to measure") }

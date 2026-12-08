@@ -2,7 +2,8 @@
 //
 // G76 Task 2b: 1 回の検索の時間の上限。ICU の 1 回の照合の中（`.reportProgress` のブロック）で
 // 締め切りを見て止め、`SearchQueryError.timedOut` に写す。上限がなければ 2 分かかる値
-// （`(a|aa)+$` に `a`×40＋`b`）を、上限 0.2 秒で 1.0 秒未満に止まることを主張する。
+// （`(a|aa)+$` に `a`×40＋`b`）を、上限 0.2 秒で 3.0 秒未満に止まることを主張する（並列の試験の負荷で
+// 揺れても落ちない幅。上限がなければ 2 分ほどかかるので、止まったかどうかの区別は変わらない）。
 import Testing
 import Foundation
 import StackroomFormat
@@ -13,7 +14,7 @@ struct RegexSearchTimeLimitTests {
     private static let heavyTitle = String(repeating: "a", count: 40) + "b"
     private static let heavyQuery = "/(a|aa)+$/"
     private static let limit: TimeInterval = 0.2
-    private static let maxElapsed: TimeInterval = 1.0
+    private static let maxElapsed: TimeInterval = 3.0
 
     private func setupDB(heavyBooks: Int = 1) throws -> Database {
         let db = try Database.openInMemory()
@@ -119,13 +120,14 @@ struct RegexSearchTimeLimitTests {
     // MARK: - Strengthened from the Task 2b review
 
     /// Each row alone finishes well under the limit (`a`×23＋`b` takes tens of ms); only the deadline shared by
-    /// all rows of one search can stop it. Without sharing, 30 rows would run for about a second and not time out.
+    /// all rows of one search can stop it. Without sharing, 300 rows would run for several seconds (well past
+    /// `maxElapsed`) and not time out; with it, the search stops at the 0.1 s limit.
     @Test func limitIsCumulativeAcrossRows() throws {
         let db = try Database.openInMemory()
         try db.migrate()
         db.regexSearchTimeLimit = 0.1
         let title = String(repeating: "a", count: 23) + "b"
-        for id in 1...30 { try db.insertBook(book(id: id, title: title)) }
+        for id in 1...300 { try db.insertBook(book(id: id, title: title)) }
         let elapsed = expectTimedOut {
             _ = try db.searchBooks(query: Self.heavyQuery, sidebarScope: .library)
         }

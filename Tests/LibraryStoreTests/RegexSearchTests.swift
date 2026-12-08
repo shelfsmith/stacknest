@@ -242,4 +242,25 @@ struct RegexSearchTests {
         #expect(try db.searchBooks(query: "abc", sidebarScope: .library).map(\.id) == [1])
         #expect(try db.searchBooks(query: "#2", sidebarScope: .library).map(\.id) == [2])
     }
+
+    // MARK: - 最大の検索（final review）
+
+    /// 1 項 3 文字の `/a/` を 256 項（空白を入れて 1,023 文字、全体の上限 1,024 以内）。列名なしの項は 10 列の OR に
+    /// なるので、SQLite の式の深さや変数の数の上限に当たらずに返ることを主張する（searchBooks・distinctValues とも）。
+    @Test func maximalQueryOfManyShortTermsReturnsNormally() throws {
+        let db = try setupDB()
+        try db.insertBook(book(id: 1, title: "abc", genre: "G1"))
+        try db.insertBook(book(id: 2, title: "xyz", genre: "G2"))
+        let query = Array(repeating: "/a/", count: 256).joined(separator: " ")
+        #expect(query.count <= RegexSearchQuery.maxQueryLength)
+        #expect(try RegexSearchQuery.parse(query)?.count == 256)
+        let r = try db.searchBooks(query: query, sidebarScope: .library)
+        #expect(r.map(\.id) == [1])
+        let genres = try db.distinctValues(forColumn: "genre", query: query, sidebarScope: .library)
+        #expect(genres == ["G1"])
+        // The same with field-qualified terms (one column per term).
+        let qualified = Array(repeating: "title:/a/", count: 102).joined(separator: " ")
+        #expect(qualified.count <= RegexSearchQuery.maxQueryLength)
+        #expect(try db.searchBooks(query: qualified, sidebarScope: .library).map(\.id) == [1])
+    }
 }

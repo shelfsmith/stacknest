@@ -355,6 +355,18 @@ struct SearchQueryErrorDisplayTests {
         #expect(ids(fx.state) == [fx.foundation])
     }
 
+    /// 列名の無い欄（volume）の値も、正規表現に読まれるならエスケープした列名なしの `/…/` にする。
+    @Test func jumpingWithARegexLookingVolumeEscapesItWithoutAField() throws {
+        #expect(AppState.searchText(forJumpTo: .volume, value: "/1") == #"/\/1/"#)
+        #expect(AppState.searchText(forJumpTo: .volume, value: "v:/2") == #"/v:\/2/"#)
+        #expect(throws: Never.self) { _ = try RegexSearchQuery.parse(#"/v:\/2/"#) }
+        #expect(AppState.searchText(forJumpTo: .volume, value: "12") == "12")
+        let long = "/" + String(repeating: "a.", count: 200)   // エスケープ後は 256 を超える
+        let q = AppState.searchText(forJumpTo: .volume, value: long)
+        #expect(q.hasPrefix(#"/^\/a\.a\."#))
+        #expect(throws: Never.self) { _ = try RegexSearchQuery.parse(q) }
+    }
+
     @Test func jumpingWithAPlainValueKeepsItAsIs() throws {
         let fx = try makeFixture()
         fx.state.jumpToFilterOrSearch(field: .title, value: "Dune")

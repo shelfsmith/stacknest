@@ -2,6 +2,7 @@
 import Testing
 import Foundation
 @testable import LibraryStore
+import StackroomFormat
 
 @Suite("OpenMode safety contract")
 struct OpenModeTests {
@@ -68,5 +69,30 @@ struct OpenModeTests {
         #expect(throws: ImportError.dbNotFound(url)) {
             _ = try Database.openExisting(at: url)
         }
+    }
+
+    /// G76 final review: `bench --db` opens the library read-only. The regex functions are still registered
+    /// (same `makeConfiguration`), and any write fails without touching the file.
+    @Test("openExisting readOnly searches with regex but refuses writes")
+    func openExistingReadOnly() throws {
+        let url = URL(fileURLWithPath: "/tmp/openexisting-ro-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let setup = try Database.openFile(at: url, mode: .createOrFail)
+        try setup.migrate()
+        try setup.insertBook(BookRow(
+            id: 1, title: "Dune", author: nil, genre: nil, path: "/a/Dune.zip",
+            dateAdded: Date(), playDate: nil, bookType: 0, fileType: 0, pages: nil,
+            rating: 0, unseen: false, keywordA: nil, keywordB: nil,
+            keywordC: nil, neta: nil, memo: nil, series: nil))
+        setup.close()
+        let before = try Data(contentsOf: url)
+
+        let db = try Database.openExisting(at: url, readOnly: true)
+        defer { db.close() }
+        #expect(try db.searchBooks(query: "/^du/", sidebarScope: .library).map(\.id) == [1])
+        #expect(try db.searchBooks(query: "filename:/\\.zip$/", sidebarScope: .library).map(\.id) == [1])
+        #expect(throws: (any Error).self) { try db.updateBookTitle(id: 1, newTitle: "X") }
+        #expect(try Data(contentsOf: url) == before)
     }
 }

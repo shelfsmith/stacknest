@@ -2814,24 +2814,27 @@ extension AppState {
     }
 
     /// G76（spec §4.7）: 詳細ペインの値を検索欄へ入れるときの文字列。値が `/` か `<英字>:/` で始まる（正規表現の
-    /// 書き方に読まれる）なら、その値に当たるようエスケープした `title:/^…$/`・`memo:/…/` に直す。
+    /// 書き方に読まれる）なら、その値に当たるようエスケープした `title:/^…$/`・`memo:/…/`（ほかの欄は列名なしの `/…/`）に直す。
     /// エスケープ後のパターンが 1 項の上限（`RegexSearchQuery.maxPatternLength`）を超えるときは、収まる長さまで
     /// 値の先頭を切って `^` 付きの前方一致にする。それ以外の値は今のまま。
     static func searchText(forJumpTo field: DetailField, value: String) -> String {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard RegexSearchQuery.looksLikeRegex(trimmed) else { return value }
-        let column: String
+        // title は値の全体、memo は値のどこか。それ以外（volume など、正規表現の列名が無い欄）は列名なしの
+        // `/…/` にして、memo と同じく値のどこかに当てる（エスケープしないと正規表現のエラーになる）。
+        let prefix: String
+        let anchorWhole: Bool
         switch field {
-        case .title: column = "title"
-        case .memo: column = "memo"
-        default: return value
+        case .title: prefix = "title:"; anchorWhole = true
+        case .memo: prefix = "memo:"; anchorWhole = false
+        default: prefix = ""; anchorWhole = false
         }
         let chars = Array(value.precomposedStringWithCanonicalMapping)
         // `escapedPattern(for:)` は `/` も `\/` にするので、そのまま `/…/` の中に置ける。
         func term(_ count: Int, whole: Bool) -> String {
             let escaped = NSRegularExpression.escapedPattern(for: String(chars.prefix(count)))
-            if whole { return column == "title" ? "\(column):/^\(escaped)$/" : "\(column):/\(escaped)/" }
-            return "\(column):/^\(escaped)/"
+            if whole { return anchorWhole ? "\(prefix)/^\(escaped)$/" : "\(prefix)/\(escaped)/" }
+            return "\(prefix)/^\(escaped)/"
         }
         func fits(_ text: String) -> Bool {
             do { _ = try RegexSearchQuery.parse(text); return true } catch { return false }

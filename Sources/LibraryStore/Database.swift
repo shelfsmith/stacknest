@@ -289,8 +289,11 @@ public final class Database: @unchecked Sendable {
     /// 書き込みは MainActor からも行われるため、待たせると**メインスレッドを最大 N 秒止めうる**
     /// ―― G35/G36 が減らしてきたものを戻す方向になる。**待たせるべき場所だけ待たせる。**
     private static func makeConfiguration(busyTimeout: TimeInterval? = nil,
+                                          readOnly: Bool = false,
                                           regexContext: RegexSearchContext) -> Configuration {
         var config = Configuration()
+        // G76: `bench --db` などの読むだけの道。書き込みは SQLite が拒む（関数の登録は下で同じく行う）。
+        config.readonly = readOnly
         if let busyTimeout {
             config.busyMode = .timeout(busyTimeout)
         }
@@ -327,14 +330,17 @@ public final class Database: @unchecked Sendable {
         return Database(queue: q, regexContext: context)
     }
 
+    /// `readOnly` が真なら読むだけで開く（`migrate` や書き込みは失敗する）。既定は今までどおり読み書き。
     public static func openExisting(at url: URL,
-                                    busyTimeout: TimeInterval? = nil) throws -> Database {
+                                    busyTimeout: TimeInterval? = nil,
+                                    readOnly: Bool = false) throws -> Database {
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw ImportError.dbNotFound(url)
         }
         let context = RegexSearchContext()
         let q = try DatabaseQueue(path: url.path,
                                   configuration: makeConfiguration(busyTimeout: busyTimeout,
+                                                                   readOnly: readOnly,
                                                                    regexContext: context))
         return Database(queue: q, regexContext: context)
     }

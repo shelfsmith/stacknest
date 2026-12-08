@@ -448,7 +448,7 @@ final class RemoteLibraryState {
             // G76: 正規表現のときは先に空にしていないので、失敗したら空にする（替えた先の棚に前の棚の本を残さない）。
             if clearFirst && regexSearch { books = [] }
             // G12b-3b Task 1: 赤バナー切り分け用（一括編集中の自エコー reload 競合を activeBatchCount で判別）。
-            Self.reloadLog.warning("reload failed during activeBatchCount=\(self.activeBatchCount, privacy: .public): \(String(describing: e), privacy: .public)")
+            Self.reloadLog.warning("reload failed during activeBatchCount=\(self.activeBatchCount, privacy: .public): \(Self.logSummary(e), privacy: .public)")
             presentRemoteError(e)
         } catch {
             if Task.isCancelled { return }
