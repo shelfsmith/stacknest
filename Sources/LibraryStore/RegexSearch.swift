@@ -157,49 +157,133 @@ enum RegexSQLFunctions {
     static let filenameFunctionName = "sn_regex_filename"
 
     /// 全ての開き方が共有する `makeConfiguration` の `prepareDatabase` から呼ぶ（登録はここ 1 か所）。
-    static func register(in db: GRDB.Database) {
+    /// `context` はその `Database` の時間の上限・締め切り・「時間切れ」の旗で、関数の閉包が捕まえる。
+    static func register(in db: GRDB.Database, context: RegexSearchContext) {
         db.add(function: DatabaseFunction(valueFunctionName, argumentCount: 2, pure: true) { values in
-            try evaluate(values, transform: { $0 })
+            try evaluate(values, context: context, transform: { $0 })
         })
         db.add(function: DatabaseFunction(filenameFunctionName, argumentCount: 2, pure: true) { values in
-            try evaluate(values, transform: filename(of:))
+            try evaluate(values, context: context, transform: filename(of:))
         })
     }
 
-    private static func evaluate(_ values: [DatabaseValue],
+    private static func evaluate(_ values: [DatabaseValue], context: RegexSearchContext,
                                  transform: (String) -> String) throws -> Bool {
         guard let pattern = String.fromDatabaseValue(values[0]),
               let value = String.fromDatabaseValue(values[1]) else { return false }
-        return try matches(pattern: pattern, in: transform(value))
+        return try matches(pattern: pattern, in: transform(value), context: context)
     }
 
-    /// The last path component (text after the final `/`).
+    /// The last path component, with `NSString.lastPathComponent` semantics so a trailing slash
+    /// (`/a/b/MySet/` → `MySet`) agrees with the `filename` the list DTO shows.
     static func filename(of path: String) -> String {
-        guard let slash = path.lastIndex(of: "/") else { return path }
-        return String(path[path.index(after: slash)...])
+        (path as NSString).lastPathComponent
     }
 
     /// 値を NFC にしてパターンを当てる。最初の一致で止める。
-    static func matches(pattern: String, in value: String) throws -> Bool {
+    ///
+    /// `context` に締め切りがあれば、ICU の 1 回の照合の中（`.reportProgress` のブロック）でも締め切りを見て、
+    /// 過ぎたら旗を立てて止め `SearchQueryError.timedOut` を投げる。旗が既に立っていればすぐ投げる
+    /// （1 回の検索の全行・全列が 1 つの締め切りを共有する）。
+    static func matches(pattern: String, in value: String,
+                        context: RegexSearchContext? = nil) throws -> Bool {
+        let deadline = try context?.deadlineOrThrowIfTimedOut()
         let regex = try RegexCache.shared.regex(for: pattern)
         let target = TextNormalize.nfc(value)
         var found = false
-        // `.reportProgress` lets Task 2b check a deadline inside this block.
+        var expired = false
         regex.enumerateMatches(in: target, options: [.reportProgress],
                                range: NSRange(target.startIndex..., in: target)) { result, _, stop in
             if result != nil {
                 found = true
                 stop.pointee = true
+            } else if let deadline, ProcessInfo.processInfo.systemUptime >= deadline {
+                expired = true
+                stop.pointee = true
             }
         }
-        return found
+        if found { return true }
+        if expired {
+            context?.markTimedOut()
+            throw SearchQueryError.timedOut
+        }
+        return false
+    }
+}
+
+/// 1 つの `Database`（＝ 1 本の `DatabaseQueue`）の正規表現の検索の時間の上限・締め切り・「時間切れ」の旗。
+///
+/// SQLite の関数の閉包は `@Sendable` なので、値をロックで守ったクラスに入れて捕まえさせる。
+/// 締め切りの設定・旗の読み取り・片付けは `searchBooks`／`distinctValues` の `q.read` の閉包の中だけで行う
+/// （キューが直列なので、閉包の中では別の検索と取り合わない）。
+/// GRDB は関数の中で投げた独自のエラーを文字列に落とすので、時間切れかどうかはエラーではなくこの旗で判断する。
+final class RegexSearchContext: @unchecked Sendable {
+    static let defaultTimeLimit: TimeInterval = 2.0
+
+    private let lock = NSLock()
+    private var _timeLimit: TimeInterval = RegexSearchContext.defaultTimeLimit
+    /// `ProcessInfo.systemUptime` の秒。nil なら上限なし（検索の外で関数が呼ばれたとき）。
+    private var deadline: TimeInterval?
+    private var _timedOut = false
+
+    var timeLimit: TimeInterval {
+        get { lock.withLock { _timeLimit } }
+        set { lock.withLock { _timeLimit = newValue } }
+    }
+
+    var timedOut: Bool { lock.withLock { _timedOut } }
+
+    /// 1 回の検索を始める: 締め切りを `今 + 上限` にし、旗を下ろす。
+    func begin() {
+        lock.withLock {
+            deadline = ProcessInfo.processInfo.systemUptime + _timeLimit
+            _timedOut = false
+        }
+    }
+
+    /// 1 回の検索を終える: 締め切りと旗を片付ける。
+    func end() {
+        lock.withLock {
+            deadline = nil
+            _timedOut = false
+        }
+    }
+
+    func markTimedOut() {
+        lock.withLock { _timedOut = true }
+    }
+
+    /// 旗が立っていれば（または締め切りを過ぎていれば旗を立てて）`.timedOut` を投げる。そうでなければ締め切りを返す。
+    func deadlineOrThrowIfTimedOut() throws -> TimeInterval? {
+        try lock.withLock {
+            if _timedOut { throw SearchQueryError.timedOut }
+            if let deadline, ProcessInfo.processInfo.systemUptime >= deadline {
+                _timedOut = true
+                throw SearchQueryError.timedOut
+            }
+            return deadline
+        }
+    }
+
+    /// `q.read` の閉包の中で 1 回の検索を包む。失敗したときに旗が立っていれば `.timedOut` に写し、
+    /// 旗が無ければ元のエラーをそのまま上げる。
+    func run<T>(_ body: () throws -> T) throws -> T {
+        begin()
+        defer { end() }
+        do {
+            return try body()
+        } catch {
+            if timedOut { throw SearchQueryError.timedOut }
+            throw error
+        }
     }
 }
 
 /// パターンの文字列をキーに `NSRegularExpression` を使い回す小さなキャッシュ（ロックで守る）。
 final class RegexCache: @unchecked Sendable {
     static let shared = RegexCache()
-    static let capacity = 64
+    /// 1 回の検索の項の数（全体 1,024 文字で高々およそ 256）より十分大きくし、1 回の検索の中で消えないようにする。
+    static let capacity = 512
 
     private let lock = NSLock()
     private var cache: [String: NSRegularExpression] = [:]

@@ -264,8 +264,18 @@ public final class Database: @unchecked Sendable {
     /// (`.recent(days:)`, FilterState date ranges, smart-shelf date rules).
     static let secondsPerDay: Double = 86_400
 
-    private init(queue: DatabaseQueue) {
+    /// G76: 正規表現の検索の時間の上限・締め切り・旗（SQLite の関数の閉包と共有する）。
+    let regexContext: RegexSearchContext
+
+    /// G76: 1 回の正規表現の検索の時間の上限（秒）。既定 2.0。超えると `SearchQueryError.timedOut`。
+    public var regexSearchTimeLimit: TimeInterval {
+        get { regexContext.timeLimit }
+        set { regexContext.timeLimit = newValue }
+    }
+
+    private init(queue: DatabaseQueue, regexContext: RegexSearchContext) {
         self._queue = queue
+        self.regexContext = regexContext
         self.isOpen = true
     }
 
@@ -278,7 +288,8 @@ public final class Database: @unchecked Sendable {
     /// 本庫 DB は `LibraryOpenLock` が同時に 1 インスタンスへ限定しており競合がほぼ無い一方、
     /// 書き込みは MainActor からも行われるため、待たせると**メインスレッドを最大 N 秒止めうる**
     /// ―― G35/G36 が減らしてきたものを戻す方向になる。**待たせるべき場所だけ待たせる。**
-    private static func makeConfiguration(busyTimeout: TimeInterval? = nil) -> Configuration {
+    private static func makeConfiguration(busyTimeout: TimeInterval? = nil,
+                                          regexContext: RegexSearchContext) -> Configuration {
         var config = Configuration()
         if let busyTimeout {
             config.busyMode = .timeout(busyTimeout)
@@ -286,14 +297,16 @@ public final class Database: @unchecked Sendable {
         config.prepareDatabase { db in
             try db.execute(sql: "PRAGMA foreign_keys = ON")
             // G76: 正規表現の検索の関数（sn_regex / sn_regex_filename）。全ての開き方がここを通る。
-            RegexSQLFunctions.register(in: db)
+            RegexSQLFunctions.register(in: db, context: regexContext)
         }
         return config
     }
 
     public static func openInMemory(busyTimeout: TimeInterval? = nil) throws -> Database {
-        let q = try DatabaseQueue(configuration: makeConfiguration(busyTimeout: busyTimeout))
-        return Database(queue: q)
+        let context = RegexSearchContext()
+        let q = try DatabaseQueue(configuration: makeConfiguration(busyTimeout: busyTimeout,
+                                                                   regexContext: context))
+        return Database(queue: q, regexContext: context)
     }
 
     public static func openFile(at url: URL, mode: OpenMode,
@@ -307,9 +320,11 @@ public final class Database: @unchecked Sendable {
                 try FileManager.default.removeItem(at: url)
             }
         }
+        let context = RegexSearchContext()
         let q = try DatabaseQueue(path: url.path,
-                                  configuration: makeConfiguration(busyTimeout: busyTimeout))
-        return Database(queue: q)
+                                  configuration: makeConfiguration(busyTimeout: busyTimeout,
+                                                                   regexContext: context))
+        return Database(queue: q, regexContext: context)
     }
 
     public static func openExisting(at url: URL,
@@ -317,9 +332,11 @@ public final class Database: @unchecked Sendable {
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw ImportError.dbNotFound(url)
         }
+        let context = RegexSearchContext()
         let q = try DatabaseQueue(path: url.path,
-                                  configuration: makeConfiguration(busyTimeout: busyTimeout))
-        return Database(queue: q)
+                                  configuration: makeConfiguration(busyTimeout: busyTimeout,
+                                                                   regexContext: context))
+        return Database(queue: q, regexContext: context)
     }
 
     public func migrate() throws {
@@ -1650,11 +1667,12 @@ public final class Database: @unchecked Sendable {
         guard let q = queue else { return [] }
         let column = try Self.validatedColumn(column, allowed: Self.browseColumns)
         let browserClause = try Self.buildBrowserClause(browserConstraints)
-        // 検索経路（空 / LIKE / FTS）と scope（library・smartShelf / favorites・shelf / recent）の
+        // 検索経路（空 / 正規表現 / LIKE / FTS）と scope（library・smartShelf / favorites・shelf / recent）の
         // 直積を 1 か所で組む。scope 別のスマートシェルフ条件・JOIN・日付述語も scopedQuery が持つ。
+        let path = try Self.searchPath(for: query.trimmingCharacters(in: .whitespacesAndNewlines),
+                                       allowsPathSearch: allowsPathSearch)
         let scoped = Self.scopedQuery(
-            path: try Self.searchPath(for: query.trimmingCharacters(in: .whitespacesAndNewlines),
-                                      allowsPathSearch: allowsPathSearch),
+            path: path,
             scope: sidebarScope,
             smart: smartClauseForScope(sidebarScope),
             filterClause: Self.buildFilterClause(filter),
@@ -1677,10 +1695,21 @@ public final class Database: @unchecked Sendable {
                 WHERE \(scoped.whereSQL) AND b.\(column) IS NOT NULL
                 ORDER BY v
                 """
-            return try String.fetchAll(db, sql: sql, arguments: StatementArguments(scoped.args))
+            return try self.withRegexTimeLimit(path) {
+                try String.fetchAll(db, sql: sql, arguments: StatementArguments(scoped.args))
+            }
         }
         // text 系マルチ値カラムのみ split + unique + sorted を後適用
         return Self.dedupeMultiValue(rawValues, column: column)
+    }
+
+    /// G76: 正規表現の検索のとき、fetch を 1 回の検索の時間の上限で包む（それ以外はそのまま走らせる）。
+    ///
+    /// **必ず `q.read` の閉包の中で呼ぶ**: 締め切りの設定・旗の読み取り・片付けを閉包の中に閉じ、
+    /// 同じキューを待つ別の検索と取り合わないようにする。時間切れは旗で判断し、エラーの文字列は見ない。
+    private func withRegexTimeLimit<T>(_ path: SearchPath, _ body: () throws -> T) throws -> T {
+        guard case .regex = path else { return try body() }
+        return try regexContext.run(body)
     }
 
     /// `#<id>` 形式の検索クエリから book id を抽出する。
@@ -1726,7 +1755,7 @@ public final class Database: @unchecked Sendable {
             }
         }
 
-        // 検索経路（空 / LIKE / FTS）と scope の直積を 1 か所で組む（`distinctValues` と共有）。
+        // 検索経路（空 / 正規表現 / LIKE / FTS）と scope の直積を 1 か所で組む（`distinctValues` と共有）。
         let browserClause = try Self.buildBrowserClause(browserConstraints)
         let path = try Self.searchPath(for: trimmed, allowsPathSearch: allowsPathSearch)
         let scoped = Self.scopedQuery(
@@ -1746,7 +1775,9 @@ public final class Database: @unchecked Sendable {
                 ORDER BY \(Self.bookOrderBy(path: path, scope: sidebarScope))
                 \(limitClause)
                 """
-            let rows = try Row.fetchAll(db, sql: sql, arguments: StatementArguments(scoped.args))
+            let rows = try self.withRegexTimeLimit(path) {
+                try Row.fetchAll(db, sql: sql, arguments: StatementArguments(scoped.args))
+            }
             return rows.map { Self.bookRow(from: $0) }
         }
     }
