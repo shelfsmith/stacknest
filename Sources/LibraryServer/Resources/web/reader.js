@@ -150,7 +150,8 @@ export async function renderReader(uuid, bookId, query, deps) {
             location.hash = "#/libraries";
             return;
         }
-        // e.message は api.js が組む「HTTP nnn」（サーバの本文は読まない）か JS の例外文で、言語に依存しない。ここでは訳さない。
+        // e.message は apiJSON が載せたサーバの文（Accept-Language で訳済み・G76）、本文が読めなければ
+        // 「HTTP nnn」、または JS の例外文。ここでは訳さない。
         toast(e.message || t("読み込みに失敗しました"));
         location.hash = backHash;
         return;

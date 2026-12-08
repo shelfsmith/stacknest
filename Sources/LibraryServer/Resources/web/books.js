@@ -4,7 +4,7 @@
 
 import { api, apiJSON, deviceToken, libToken, browseParam, fetchFacet,
          ensureSessionToken, currentSessionToken, fetchManifest, isSearchError } from "./api.js";
-import { startLiveSync } from "./livesync.js";
+import { startLiveSync, stopLiveSync } from "./livesync.js";
 import { offersEPUBResume, isEPUBFilename } from "./epub-locator.js";
 import { t } from "./i18n.js";
 
@@ -266,15 +266,30 @@ function fetchBooksPage(uuid, { q, sort, order, page, per, browse }) {
 /// G76: 画面の 1 ページ目を取得する。検索のエラー（正規表現が読めない等の 400）は投げずに
 /// `{ data: 空の一覧, searchError: サーバの文 }` を返し、検索欄の下に文を出せるようにする。
 /// それ以外のエラー（404・403・500 など）は今のまま投げる。成功は `searchError: null`。
+/// searchErrorCode はそのときの code（成功は null）。
 export async function loadBooksPage(uuid, params) {
     try {
-        return { data: await fetchBooksPage(uuid, params), searchError: null };
+        return { data: await fetchBooksPage(uuid, params), searchError: null, searchErrorCode: null };
     } catch (e) {
         if (isSearchError(e)) {
-            return { data: { items: [], total: 0 }, searchError: e.message };
+            return { data: { items: [], total: 0 }, searchError: e.message, searchErrorCode: e.code };
         }
         throw e;
     }
+}
+
+/// G76: 描画を始めた時点の hash を控え、「その後 hash が動いたか」を返す関数を作る。
+/// 取得に時間がかかる間（正規表現の打ち切りは約 2 秒）に利用者が検索を直すと、新しい描画が
+/// 先に終わり、古い応答が後から届く。古い応答で描き直さないよう、取得の後でこれを確かめて捨てる。
+/// startHash を省くと今の hash を使う（renderLib は route の時点の hash を渡す）。
+export function hashGuard(getHash = () => location.hash, startHash = getHash()) {
+    return () => getHash() !== startHash;
+}
+
+/// G76: この検索の結果のあとライブ同期を続けてよいか。打ち切り（search_timed_out）のときは
+/// 変更の通知のたびに同じ重い検索をかけ直さないよう、文字が変わるまで止める。
+export function keepsLiveSync(searchErrorCode) {
+    return searchErrorCode !== "search_timed_out";
 }
 
 /// G76: 描き直しの前に、フォーカス中の検索欄の文字とキャレットを控える。
@@ -386,8 +401,10 @@ export function buildBooksSkeleton(deps) {
 /// books 画面を描画する。
 /// deps: { el, render, toast, route } — app.js から DOM/描画ヘルパを受け取る。
 /// query: parseRoute() の query（page/q/sort）。
-export async function renderBooks(uuid, query, deps) {
+export async function renderBooks(uuid, query, deps, routeHash = location.hash) {
     const { el, render } = deps;
+    // G76: 取得の間に hash が動いたら（検索を直した等）、この描画は古いので捨てる。
+    const isStale = hashGuard(() => location.hash, routeHash);
 
     // G23 (#9/#10): 表紙 URL は <img> 用にクエリ認証が必要。描画前に短命トークンを用意し、
     // 永続トークンが URL に載らないようにする（coverURL は同期関数なので事前に確保しておく）。
@@ -414,9 +431,13 @@ export async function renderBooks(uuid, query, deps) {
     let data;
     // G76: 検索のエラー（正規表現が読めない等）は投げずに文で受け、検索欄の下に出す（一覧は空）。
     let searchError = null;
+    let searchErrorCode = null;
     try {
-        ({ data, searchError } = await loadBooksPage(uuid, { q, sort, order, page, per, browse: currentBrowse }));
+        ({ data, searchError, searchErrorCode } =
+            await loadBooksPage(uuid, { q, sort, order, page, per, browse: currentBrowse }));
     } catch (e) {
+        // 古い描画のエラーは出さない（新しい描画が画面を持っている）。
+        if (isStale()) return;
         // 404 = 閲覧中に Mac 側でこのライブラリの配信が OFF にされた。
         // （ページャ/検索/ソート操作の再取得でも起こりうる）一覧へフォールバックする。
         if (e && e.status === 404 && typeof deps.onLibraryUnshared === "function") {
@@ -427,10 +448,18 @@ export async function renderBooks(uuid, query, deps) {
     }
     // G8b: ライブ同期。現在ライブラリの変更を ~250ms デバウンスで現在ビュー全体に反映する。
     // onAuthLost はリロードを試み、既存 api() の 401→clearDeviceToken＋#/pair 導線に流す。
-    startLiveSync(uuid, {
-        onReload: () => deps.route(),
-        onAuthLost: () => deps.route(),
-    });
+    // G76: 古い応答（取得の間に hash が動いた）は描かない。
+    if (isStale()) return;
+    // G76: 検索の打ち切りのあとは、同じ重い検索を通知のたびにかけ直さないようライブ同期を止める。
+    // 文字を直して検索し直すと、次の描画でまた始まる。
+    if (keepsLiveSync(searchErrorCode)) {
+        startLiveSync(uuid, {
+            onReload: () => deps.route(),
+            onAuthLost: () => deps.route(),
+        });
+    } else {
+        stopLiveSync();
+    }
     const items = Array.isArray(data.items) ? data.items : [];
     const total = data.total ?? 0;
     const perPage = data.perPage ?? per;

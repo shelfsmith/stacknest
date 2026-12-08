@@ -335,7 +335,8 @@ function renderPair() {
             } else if (e instanceof NetworkError) {
                 toast(t("サーバに接続できません"), { actionLabel: t("再試行"), onAction: () => form.requestSubmit() });
             } else {
-                // e.message は api.js が組む「HTTP nnn」（サーバの本文は読まない）か JS の例外文で、言語に依存しない。ここでは訳さない。
+                // e.message は apiJSON が載せたサーバの文（Accept-Language で訳済み・G76）、本文が読めなければ
+                // 「HTTP nnn」、または JS の例外文。ここでは訳さない。
                 toast(e.message || t("接続に失敗しました"));
             }
         }
@@ -379,6 +380,8 @@ const booksDeps = { el, render, toast, route, appEl, onLibraryUnshared: handleLi
 const readerDeps = { el, render, toast, appEl, onLibraryUnshared: handleLibraryUnshared, cancelActiveTransition };
 
 async function renderLib(uuid, query) {
+    // G76: route がこの画面を解いた時点の hash。renderBooks が取得の後で比べ、古い応答を捨てる。
+    const routeHash = location.hash;
     // 画面そのものへの新規エントリ（フィルタ/ページ/ソート変更ではなく画面遷移）のときだけ、
     // データ到着前に最終レイアウト準拠のスケルトンを即時表示する（G17 Pack B）。
     // 同一画面内の再描画（route() の再呼び出し）では表示しない（毎回ちらつくのを避ける）。
@@ -395,7 +398,7 @@ async function renderLib(uuid, query) {
         return handleLibraryUnshared();
     }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return renderBooks(uuid, query, booksDeps);
+    return renderBooks(uuid, query, booksDeps, routeHash);
 }
 
 /// 閲覧中のライブラリが配信停止されたとき（books 取得 404）の共通フォールバック。
@@ -441,7 +444,8 @@ function promptUnlock(uuid) {
             if (e instanceof NetworkError) {
                 errorLine.textContent = t("サーバに接続できません");
             } else if (!(e instanceof UnauthorizedError)) {
-                // e.message は api.js が組む「HTTP nnn」（サーバの本文は読まない）か JS の例外文で、言語に依存しない。ここでは訳さない。
+                // e.message は unlockLibrary が組む「HTTP nnn」（unlock はサーバの本文を読まない。apiJSON と違う）か
+                // JS の例外文で、言語に依存しない。ここでは訳さない。
                 errorLine.textContent = e.message || t("解錠に失敗しました");
             }
             errorLine.hidden = false;

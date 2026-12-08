@@ -143,3 +143,39 @@ test("captureSearchInput: 検索欄にフォーカスが無ければ何もしな
     assert.equal(books.captureSearchInput({ activeElement: oldInput }, () => null), null);
     assert.equal(books.carrySearchInput(null, { value: "x" }), false);
 });
+
+test("carrySearchInput: フォーカス中で文字が同じなら false（かけ直さない）", () => {
+    let focused = false;
+    const oldInput = { value: "/ab/", selectionStart: 4, selectionEnd: 4, selectionDirection: "none" };
+    const newInput = { value: "/ab/", focus: () => { focused = true; }, setSelectionRange: () => {} };
+    const state = books.captureSearchInput({ activeElement: oldInput }, () => oldInput);
+    assert.equal(books.carrySearchInput(state, newInput), false);
+    assert.equal(focused, true);
+});
+
+test("hashGuard: 取得の間に hash が動いたら古い描画とみなす", () => {
+    let hash = "#/lib/U?q=%2Fa(%2F";
+    const isStale = books.hashGuard(() => hash);
+    assert.equal(isStale(), false);
+    hash = "#/lib/U?q=%2Fa%2F";
+    assert.equal(isStale(), true);
+    // 開始時の hash を明示で渡せる（renderLib が route の時点の hash を渡す）。
+    const isStale2 = books.hashGuard(() => hash, "#/lib/U?q=old");
+    assert.equal(isStale2(), true);
+    const isStale3 = books.hashGuard(() => hash, hash);
+    assert.equal(isStale3(), false);
+});
+
+test("loadBooksPage: 検索のエラーの code も返す（打ち切りでライブ同期を止めるため）", async () => {
+    stubFetch(400, { error: { message: "時間切れ", code: "search_timed_out" } });
+    const r = await books.loadBooksPage("U", PARAMS);
+    assert.equal(r.searchErrorCode, "search_timed_out");
+    stubFetch(200, { items: [], total: 0 });
+    assert.equal((await books.loadBooksPage("U", PARAMS)).searchErrorCode, null);
+});
+
+test("keepsLiveSync: 検索の打ち切りのときだけライブ同期を止める", () => {
+    assert.equal(books.keepsLiveSync(null), true);
+    assert.equal(books.keepsLiveSync("invalid_pattern"), true);
+    assert.equal(books.keepsLiveSync("search_timed_out"), false);
+});
