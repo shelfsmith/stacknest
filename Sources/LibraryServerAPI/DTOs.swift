@@ -610,15 +610,43 @@ public struct AddBooksRequestDTO: Codable, Sendable {
     }
 }
 
+/// G74: 追加に失敗した本 1 冊の理由。
+public struct AddBookFailureDTO: Codable, Sendable, Equatable {
+    public var path: String
+    /// file_not_found / folder_has_no_importable_pages / is_package / other
+    public var code: String
+    /// Accept-Language の短い文（`other` は定型文で、元のエラーの文を載せない）。
+    public var message: String
+    public init(path: String, code: String, message: String) {
+        self.path = path
+        self.code = code
+        self.message = message
+    }
+}
+
 /// POST /libraries/:lib/books のレスポンス。BookImporter.ImportResult の DTO 表現。
 public struct AddBooksReplyDTO: Codable, Sendable {
     public var addedIDs: [Int]
     public var alreadyPresent: [String]
+    /// 失敗したパス（古いクライアントのため残す。`failures` と同じ並び）。
     public var failed: [String]
-    public init(addedIDs: [Int], alreadyPresent: [String], failed: [String]) {
+    /// G74: 失敗の理由（本ごと）。古いサーバの応答には無いので、decode で欠けていれば []。
+    public var failures: [AddBookFailureDTO]
+    public init(addedIDs: [Int], alreadyPresent: [String], failed: [String], failures: [AddBookFailureDTO] = []) {
         self.addedIDs = addedIDs
         self.alreadyPresent = alreadyPresent
         self.failed = failed
+        self.failures = failures
+    }
+
+    private enum CodingKeys: String, CodingKey { case addedIDs, alreadyPresent, failed, failures }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        addedIDs = try c.decode([Int].self, forKey: .addedIDs)
+        alreadyPresent = try c.decode([String].self, forKey: .alreadyPresent)
+        failed = try c.decode([String].self, forKey: .failed)
+        failures = try c.decodeIfPresent([AddBookFailureDTO].self, forKey: .failures) ?? []
     }
 }
 

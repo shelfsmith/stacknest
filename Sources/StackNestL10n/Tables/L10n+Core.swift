@@ -177,6 +177,13 @@ extension L10nTable {
         "検索に時間がかかりすぎました": L10nEntry("The search took too long."),
         "この接続では path で検索できません": L10nEntry("Searching by path isn't allowed on this connection."),
         "検索の書き方が正しくありません（%@）": L10nEntry("The search couldn't be read (%@)."),
+
+        // MARK: - StackNestL10n/Tables/L10n+Core.swift (G74 add failure reasons; `L10n.addBookFailureMessage`)
+        "ファイルまたはフォルダが見つかりません": L10nEntry("The file or folder could not be found."),
+        "フォルダに取り込めるページ（画像・PDF）がありません":
+            L10nEntry("The folder has no pages that can be imported (images or PDFs)."),
+        "パッケージ（.app など）は本として取り込めません": L10nEntry("Packages (such as .app) can't be imported as books."),
+        "取り込めませんでした": L10nEntry("Couldn't import this item."),
     ]
 }
 
@@ -199,6 +206,20 @@ extension L10n {
         case "search_timed_out": return text("検索に時間がかかりすぎました", lang)
         case "path_not_allowed": return text("この接続では path で検索できません", lang)
         default: return format("検索の書き方が正しくありません（%@）", code, lang: lang)
+        }
+    }
+}
+
+extension L10n {
+    /// G74: `add` の失敗の理由の文（サーバの応答の `failures[].message`）。
+    /// `code` は file_not_found / folder_has_no_importable_pages / is_package / other。知らない code は `other` の文。
+    /// `other` は定型文にし、元のエラーの文を載せない。
+    public static func addBookFailureMessage(code: String, lang: L10nLang = .current) -> String {
+        switch code {
+        case "file_not_found": return text("ファイルまたはフォルダが見つかりません", lang)
+        case "folder_has_no_importable_pages": return text("フォルダに取り込めるページ（画像・PDF）がありません", lang)
+        case "is_package": return text("パッケージ（.app など）は本として取り込めません", lang)
+        default: return text("取り込めませんでした", lang)
         }
     }
 }

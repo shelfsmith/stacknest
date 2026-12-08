@@ -704,7 +704,30 @@ components:
           type: array
           items:
             type: string
-          description: 追加に失敗したファイルのパス
+          description: 追加に失敗したファイルのパス（古いクライアントのため残す。`failures` と同じ並び）
+        failures:
+          type: array
+          items:
+            $ref: '#/components/schemas/AddBookFailureDTO'
+          description: 失敗の理由（本ごと）。古いサーバはキー省略（クライアントは空の配列として扱う）
+
+    AddBookFailureDTO:
+      type: object
+      description: 追加に失敗した本 1 冊の理由（G74）
+      required: [path, code, message]
+      properties:
+        path:
+          type: string
+          description: 失敗したファイル・フォルダのパス
+        code:
+          type: string
+          enum: [file_not_found, folder_has_no_importable_pages, is_package, other]
+          description: |
+            機械向けの種類。file_not_found（パスが無い）・folder_has_no_importable_pages
+            （フォルダに取り込める画像・PDF が無い）・is_package（`.app` などのパッケージ）・other（それ以外）。
+        message:
+          type: string
+          description: 人の読む短い文（`Accept-Language` の言語）。`other` は定型文で、元のエラーの文を載せない
 
     SessionReply:
       type: object

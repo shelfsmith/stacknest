@@ -1086,7 +1086,8 @@ public struct LibraryServerCore: Sendable {
             return AddBooksReplyDTO(
                 addedIDs: result.addedIDs,
                 alreadyPresent: result.alreadyPresent.map { $0.path },
-                failed: result.failed.map { $0.0.path })
+                failed: result.failed.map { $0.0.path },
+                failures: result.failed.map { Self.addBookFailure(path: $0.0.path, error: $0.1) })
         }
         // 4.2d-2: 本をライブラリから削除（エントリ＋サムネ）。?trash=true は admin 専用・edit は DB 削除のみ。
         // ?trash=true で実ファイルをゴミ箱へ（config.trashFile 注入時のみ・失敗は 500＝DB 不変・完全削除はしない）。
@@ -2623,3 +2624,21 @@ private func decodeSidebarScope(scope: String?, scopeId: Int64?, recentDays: Int
     }
 }
 
+
+// MARK: - G74: add の失敗の理由
+
+extension LibraryServerCore {
+    /// 取り込みの失敗 1 件を応答の形にする。`BookImportError` の 3 種はそれぞれの code、
+    /// それ以外は `other`（文は定型文。元の Error の文はパス以外の情報を含みうるので載せない）。
+    /// 文は `L10nLang.current`（リクエストの Accept-Language）で作る。
+    static func addBookFailure(path: String, error: any Error) -> AddBookFailureDTO {
+        let code: String
+        switch error as? BookImportError {
+        case .fileNotFound?: code = "file_not_found"
+        case .folderHasNoImportablePages?: code = "folder_has_no_importable_pages"
+        case .isPackage?: code = "is_package"
+        case nil: code = "other"
+        }
+        return AddBookFailureDTO(path: path, code: code, message: L10n.addBookFailureMessage(code: code))
+    }
+}

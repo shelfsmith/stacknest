@@ -226,8 +226,12 @@ struct OpenAPIDTOParityTests {
 
     @Test func addBooksReplyKeysAreInTheSpec() throws {
         let spec = try specText()
-        expectKeys(try object(AddBooksReplyDTO(addedIDs: [1], alreadyPresent: ["a"], failed: ["b"])).keys,
-                   in: "AddBooksReplyDTO", spec: spec)
+        let reply = try object(AddBooksReplyDTO(
+            addedIDs: [1], alreadyPresent: ["a"], failed: ["b"],
+            failures: [AddBookFailureDTO(path: "b", code: "file_not_found", message: "m")]))
+        expectKeys(reply.keys, in: "AddBooksReplyDTO", spec: spec)
+        // G74: 本ごとの失敗の理由
+        expectNestedKeys(reply, "failures", in: "AddBookFailureDTO", spec: spec)
     }
 
     /// スマートシェルフの条件 → ルール → 値の 3 段（`StackroomFormat` の型）。
