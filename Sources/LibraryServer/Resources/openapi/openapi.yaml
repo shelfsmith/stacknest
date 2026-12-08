@@ -1898,11 +1898,21 @@ paths:
         '400':
           description: |
             不正なクエリパラメータ（不正ソートキー・不正 browse 列名など）。
-            `q` の正規表現が読めない・使えないときは本文が `SearchQueryErrorBody`（`error.code` で種類を見分ける）。
+            `q` の正規表現が読めない・使えないときだけ本文が `SearchQueryErrorBody`（`error.code` で種類を見分ける）。
+            それ以外の 400 には `code` が無い。
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SearchQueryErrorBody'
+                oneOf:
+                  - $ref: '#/components/schemas/SearchQueryErrorBody'
+                  - type: object
+                    description: ほかの 400（`code` なし。本文が空のこともある）
+                    properties:
+                      error:
+                        type: object
+                        properties:
+                          message:
+                            type: string
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -2390,12 +2400,21 @@ paths:
                   type: string
         '400':
           description: |
-            不正フィールド名（許可リスト外）。`q` の正規表現が読めない・使えないときは本文が
-            `SearchQueryErrorBody`（`error.code` で種類を見分ける）。
+            不正フィールド名（許可リスト外）。`q` の正規表現が読めない・使えないときだけ本文が
+            `SearchQueryErrorBody`（`error.code` で種類を見分ける）。それ以外の 400 には `code` が無い。
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SearchQueryErrorBody'
+                oneOf:
+                  - $ref: '#/components/schemas/SearchQueryErrorBody'
+                  - type: object
+                    description: ほかの 400（`code` なし。本文が空のこともある）
+                    properties:
+                      error:
+                        type: object
+                        properties:
+                          message:
+                            type: string
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':

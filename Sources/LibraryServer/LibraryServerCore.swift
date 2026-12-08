@@ -686,7 +686,7 @@ public struct LibraryServerCore: Sendable {
                 browse: browse,
                 extraFields: extraFields,
                 // G76（spec §4.4）: path: の正規表現は admin の tier だけ（read・edit は 400 path_not_allowed）。
-                allowsPathSearch: context.tier == .admin
+                allowsPathSearch: context.tier >= .admin
             )
             return try mappingSearchQueryErrors { try query.run(on: lib) }
         }
@@ -819,7 +819,7 @@ public struct LibraryServerCore: Sendable {
                     sidebarScope: scope,
                     filter: filter,
                     browserConstraints: browse.map { (column: $0.0, value: $0.1) },
-                    allowsPathSearch: context.tier == .admin
+                    allowsPathSearch: context.tier >= .admin
                 )
             }
         }

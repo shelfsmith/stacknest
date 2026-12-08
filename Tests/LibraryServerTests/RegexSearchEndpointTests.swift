@@ -175,11 +175,13 @@ struct RegexSearchEndpointTests {
                 #expect(values.contains("Herbert"))
                 #expect(!values.contains("Asimov"))
             }
-            try await client.execute(uri: base + "?q=\(enc("path:/secret/"))", method: .get,
-                                     headers: [.authorization: "Bearer R"]) { response in
-                #expect(response.status == .badRequest)
-                let code = try decodeError(response).error.code
-                #expect(code == "path_not_allowed")
+            for token in ["R", "W"] {
+                try await client.execute(uri: base + "?q=\(enc("path:/secret/"))", method: .get,
+                                         headers: [.authorization: "Bearer \(token)"]) { response in
+                    #expect(response.status == .badRequest, "token \(token)")
+                    let code = try decodeError(response).error.code
+                    #expect(code == "path_not_allowed")
+                }
             }
             try await client.execute(uri: base + "?q=\(enc("//"))", method: .get,
                                      headers: [.authorization: "Bearer R"]) { response in
