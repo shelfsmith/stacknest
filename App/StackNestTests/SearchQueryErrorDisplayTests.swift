@@ -209,25 +209,61 @@ struct SearchQueryErrorDisplayTests {
         let gate = SleepGate()
         fx.state.searchDebounceSleep = { await gate.sleep($0) }
         fx.state.searchQuery = "/^Dune/"
+        let pending = try #require(fx.state.searchDebounceTask)
         fx.state.searchQuery = "Foundation"
+        #expect(fx.state.searchDebounceTask == nil)
         #expect(fx.state.acceptedSearchQuery == "Foundation")
         try await waitUntil("debounce started") { gate.durations.count == 1 }
+        let version = fx.state.booksDataVersion
         gate.release()
-        try await waitUntil("pending regex dropped") { fx.state.searchDebounceTask == nil }
+        await pending.value   // the cancelled task has run to its end
+        #expect(fx.state.booksDataVersion == version)
         #expect(fx.state.acceptedSearchQuery == "Foundation")
         #expect(ids(fx.state) == [fx.foundation])
+    }
+
+    @Test func aPlainOrEmptyQueryClearsTheError() async throws {
+        let fx = try makeFixture()
+        try await type("/(ab/", into: fx.state)
+        #expect(fx.state.searchError != nil)
+        fx.state.searchQuery = "Foundation"
+        #expect(fx.state.searchError == nil)
+        #expect(ids(fx.state) == [fx.foundation])
+
+        try await type("/(ab/", into: fx.state)
+        #expect(fx.state.searchError != nil)
+        fx.state.searchQuery = ""
+        #expect(fx.state.searchError == nil)
+        #expect(fx.state.acceptedSearchQuery == "")
+        #expect(ids(fx.state).count == 4)
+    }
+
+    @Test func closingTheBundleResetsTheSearchState() async throws {
+        let fx = try makeFixture()
+        try await type("/^Dune/", into: fx.state)
+        try await type("/(ab/", into: fx.state)
+        #expect(fx.state.searchError != nil)
+        fx.state.closeBundle()
+        #expect(fx.state.searchError == nil)
+        #expect(fx.state.acceptedSearchQuery == "")
+        #expect(fx.state.searchDebounceTask == nil)
     }
 
     // MARK: - Browser pane（ファセット）
 
     @Test func facetsUseTheAcceptedQuery() async throws {
         let fx = try makeFixture()
+        var patch = BookPatch()
+        patch.author = "Herbert B"   // 棚 B の Dune だけ別の著者にして、棚を替えたことが値に出るようにする
+        try fx.db.updateBook(id: fx.dune2, patch: patch)
         try await type("/^Dune/", into: fx.state)
-        #expect(await fx.state.localFacetValues(columnSQL: "author", upperConstraints: []) == ["Herbert"])
+        #expect(await fx.state.localFacetValues(columnSQL: "author", upperConstraints: []) == ["Herbert", "Herbert B"])
         try await type("/(ab/", into: fx.state)
-        #expect(await fx.state.localFacetValues(columnSQL: "author", upperConstraints: []) == ["Herbert"])
+        #expect(await fx.state.localFacetValues(columnSQL: "author", upperConstraints: []) == ["Herbert", "Herbert B"])
         #expect(fx.state.error == nil)
-        // エラーの表示中に棚を替えても新しい棚の値になる
+        // エラーの表示中に棚を替えても新しい棚の値になる（受け付けた "/^Dune/" で棚 B を引く）
+        fx.state.switchTo(.shelf(id: fx.shelfB, name: "B", kind: .user))
+        #expect(await fx.state.localFacetValues(columnSQL: "author", upperConstraints: []) == ["Herbert B"])
         fx.state.switchTo(.shelf(id: fx.shelfA, name: "A", kind: .user))
         #expect(await fx.state.localFacetValues(columnSQL: "author", upperConstraints: []) == ["Herbert"])
         try await type("Found", into: fx.state)
@@ -302,6 +338,21 @@ struct SearchQueryErrorDisplayTests {
         try await waitUntil("settled") { fx.state.searchDebounceTask == nil }
         #expect(fx.state.searchError == nil)
         #expect(ids(fx.state) == [fx.xfiles])
+    }
+
+    @Test func jumpingWithAVeryLongFieldPrefixedMemoUsesAPrefixMatch() async throws {
+        let fx = try makeFixture()
+        let memo = "http://" + String(repeating: "a.", count: 200)   // エスケープ後は 256 を超える
+        var patch = BookPatch()
+        patch.memo = memo
+        try fx.db.updateBook(id: fx.foundation, patch: patch)
+        fx.state.jumpToFilterOrSearch(field: .memo, value: memo)
+        let q = fx.state.searchQuery
+        #expect(q.hasPrefix(#"memo:/^http:\/\/a\.a\."#))
+        #expect(throws: Never.self) { _ = try RegexSearchQuery.parse(q) }
+        try await waitUntil("settled") { fx.state.searchDebounceTask == nil }
+        #expect(fx.state.searchError == nil)
+        #expect(ids(fx.state) == [fx.foundation])
     }
 
     @Test func jumpingWithAPlainValueKeepsItAsIs() throws {

@@ -57,10 +57,11 @@ struct LibraryBrowserView: View {
                     }
                 }
                 .padding(.top, 10)
+                // G76: 検索のエラーの行の出入りだけを動かす（一覧の入れ替わりは動かさない）。
+                .animation(.easeInOut, value: appState.searchError)
             }
             .animation(.easeInOut, value: appState.watchNotice.notice)
             .animation(.easeInOut, value: appState.finderTagNotice.notice)
-            .animation(.easeInOut, value: appState.searchError)
     }
 
     /// body の modifier chain を A/B に分割して Swift type-checker のタイムアウトを回避する。
@@ -1019,6 +1020,8 @@ struct LibraryBrowserView: View {
 
 /// G76: 検索欄の書き間違いの文の行（一覧の上に小さく出す。モーダルにしない）。
 /// 文は `SearchQueryError.localizedMessage` で訳済みなので、そのまま出す。
+/// クリックは下の一覧へ通す（`allowsHitTesting(false)`）。そのためツールチップは出せないので、文は切らずに折り返して全部出す
+/// （中身は利用者の書いた 1 項〔1 項 256 文字・全体 1,024 文字まで〕なので、行は高々十数行）。
 private struct SearchErrorRow: View {
     let message: String
 
@@ -1029,7 +1032,7 @@ private struct SearchErrorRow: View {
                 .accessibilityHidden(true)
             Text(verbatim: message)
                 .font(.callout)
-                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 520, alignment: .leading)
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
@@ -1037,5 +1040,6 @@ private struct SearchErrorRow: View {
         .overlay(Capsule().stroke(.secondary.opacity(0.3)))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Text(verbatim: message))
+        .allowsHitTesting(false)
     }
 }
