@@ -73,7 +73,7 @@ After registering, restart Claude Code to load the MCP.
 - `stacknest_detail(library, id)` — all metadata for one book.
 - `stacknest_facets(library, field)` — distinct values for a field (e.g. author/genre).
 - `stacknest_me()` — the connection token's permissions (role/tier/scope).
-- `stacknest_add(library, paths[], preset?)` — add server-local paths (in place). The result has `addedIDs`, `alreadyPresent`, `failed` (paths) and `failures` (`{path, code, message}` per failed path; `code` is `file_not_found`, `folder_has_no_importable_pages`, `is_package` or `other`, and `message` is English). Older servers omit `failures`.
+- `stacknest_add(library, paths[], preset?)` — add server-local paths (in place). The result has `addedIDs`, `alreadyPresent`, `failed` (paths) and `failures` (`{path, code, message}` per failed path; `code` is `file_not_found`, `folder_has_no_importable_pages`, `is_package` or `other`, and `message` is English). With an older server or CLI, `failures` is empty or absent (only `failed` lists the paths).
 - `stacknest_set(library, id, title?/author?/series?/volume?/genre?/keyword_a?/keyword_b?/memo?/neta?/rating?/unseen?/book_type?/direction?)` — edit metadata. `unseen` is bool, `book_type` is an integer, `direction` is `ltr`/`rtl`.
 - `stacknest_remove(library, ids[], trash?)` — remove (destructive; `trash=True` also moves the files to the macOS Trash).
 
