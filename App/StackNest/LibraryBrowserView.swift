@@ -1022,7 +1022,8 @@ struct LibraryBrowserView: View {
 /// 文は `SearchQueryError.localizedMessage` で訳済みなので、そのまま出す。
 /// クリックは下の一覧へ通す（`allowsHitTesting(false)`）。そのためツールチップは出せないので、文は切らずに折り返して全部出す
 /// （中身は利用者の書いた 1 項〔1 項 256 文字・全体 1,024 文字まで〕なので、行は高々十数行）。
-private struct SearchErrorRow: View {
+/// G76 Task 6: リモートの一覧（`RemoteLibraryView`）でも同じ見た目で使う。
+struct SearchErrorRow: View {
     let message: String
 
     var body: some View {

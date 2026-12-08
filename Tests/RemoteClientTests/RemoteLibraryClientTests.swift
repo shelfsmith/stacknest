@@ -548,6 +548,67 @@ struct StubBackedRemoteClientTests {
             let t = try #require(StubURLProtocol.lastRequest?.timeoutInterval)
             #expect(t > 0 && t <= 15)   // 既定 60s を排除。SSE(12s) と揃う短いアイドルタイムアウト
         }
+
+        /// G76: 検索の 400（本文に 6 つの code のどれか）は `.searchQuery(code:message:)` になる。
+        /// 文はサーバが Accept-Language で訳したものをそのまま運ぶ。
+        @Test("検索の 400 は searchQuery（code と文）", arguments: [
+            "invalid_pattern", "unknown_field", "empty_pattern",
+            "pattern_too_long", "search_timed_out", "path_not_allowed",
+        ])
+        func searchQueryErrorCarriesCode(code: String) async throws {
+            StubURLProtocol.stub = .init(status: 400, headers: ["Content-Type": "application/json"],
+                body: try JSONEncoder().encode(SearchQueryErrorBody(message: "サーバの文", code: code)))
+            do {
+                _ = try await makeClient().fetchBooks(libraryUUID: "u1", query: "/(/", sort: "title",
+                    ascending: true, page: 1, per: 100, libraryToken: nil)
+                Issue.record("throw されなかった")
+            } catch let e as RemoteClientError {
+                #expect(e == .searchQuery(code: code, message: "サーバの文"))
+            }
+        }
+
+        /// G76: 知らない code・code の無い 400 は今までどおり `.badRequest`。
+        @Test func otherBadRequestsStayBadRequest() async throws {
+            StubURLProtocol.stub = .init(status: 400, headers: [:],
+                body: Data(#"{"error":{"message":"別の文","code":"something_else"}}"#.utf8))
+            await #expect(throws: RemoteClientError.badRequest("別の文")) {
+                _ = try await makeClient().fetchBooks(libraryUUID: "u1", query: "x", sort: "title",
+                    ascending: true, page: 1, per: 100, libraryToken: nil)
+            }
+            StubURLProtocol.stub = .init(status: 400, headers: [:],
+                body: Data(#"{"error":{"message":"文だけ"}}"#.utf8))
+            await #expect(throws: RemoteClientError.badRequest("文だけ")) {
+                _ = try await makeClient().fetchBooks(libraryUUID: "u1", query: "x", sort: "title",
+                    ascending: true, page: 1, per: 100, libraryToken: nil)
+            }
+        }
+
+        /// G76 (M9): q の `&`・`+`・`#`・`=` を壊さずに送る。`URLComponents.queryItems` は `+` を
+        /// 符号化しない（サーバによっては空白に読む）ので `%2B` になっていることも確かめる。
+        @Test func searchQueryKeepsReservedCharacters() async throws {
+            StubURLProtocol.stub = .init(status: 200, headers: [:],
+                body: try enc().encode(BookPageDTO(items: [], total: 0, page: 1, perPage: 100)))
+            let q = "title:/a+b&c=d#e/ x y 100% 日本語"
+            _ = try await makeClient().fetchBooks(libraryUUID: "u1", query: q, sort: "title",
+                ascending: true, page: 1, per: 100, libraryToken: nil)
+            let url = try #require(StubURLProtocol.lastRequest?.url)
+            let comps = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+            let encoded = try #require(comps.percentEncodedQuery)
+            #expect(encoded.contains("%2B"))
+            #expect(!encoded.contains("+"))
+            // サーバと同じ読み方（`+` を空白に読む form 形式）でも元に戻る。
+            let pairs = encoded.split(separator: "&").map { pair -> (String, String) in
+                let kv = pair.split(separator: "=", maxSplits: 1).map(String.init)
+                let decode: (String) -> String = {
+                    $0.replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? ""
+                }
+                return (decode(kv[0]), decode(kv.count > 1 ? kv[1] : ""))
+            }
+            let items = Dictionary(pairs, uniquingKeysWith: { a, _ in a })
+            #expect(items["q"] == q)
+            #expect(items["sort"] == "title")
+            #expect(items["per"] == "100")
+        }
     }
 
     @Suite("RemoteLibraryClient browse")

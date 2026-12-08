@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: MIT
+import Testing
+import Foundation
+import AppCore
+import LibraryServerAPI
+import RemoteClient
+@testable import StackNest
+
+/// G76 Task 6: リモートの一覧の `/books` だけに答える URLProtocol。
+/// `q` が `failing` にあれば検索の 400（`{"error":{"message","code"}}`）、そうでなければ
+/// 「どの q・scope で取ったか」を題名に書いた本を 1 冊返す。記録は URLSession のスレッドと main の両方から触るので `NSLock` で包む。
+final class G76RemoteSearchStub: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var storedFailing: Set<String> = []
+    nonisolated(unsafe) private static var storedQueries: [String] = []
+    nonisolated(unsafe) private static var storedGate: DispatchSemaphore?
+    nonisolated(unsafe) private static var storedGatedQuery: String?
+    nonisolated(unsafe) private static var storedServerErrors: Set<String> = []
+
+    static var failing: Set<String> {
+        get { lock.withLock { storedFailing } }
+        set { lock.withLock { storedFailing = newValue } }
+    }
+    /// `/books` に来た q（q が無ければ ""）を来た順に。
+    static var queries: [String] {
+        get { lock.withLock { storedQueries } }
+        set { lock.withLock { storedQueries = newValue } }
+    }
+
+    /// 非 nil の間、`/books` の応答をこの合図まで止める（応答の前の状態を見るため）。
+    static var gate: DispatchSemaphore? {
+        get { lock.withLock { storedGate } }
+        set { lock.withLock { storedGate = newValue } }
+    }
+
+    /// 非 nil なら、その q の要求だけを `gate` で止める（nil なら全部）。
+    static var gatedQuery: String? {
+        get { lock.withLock { storedGatedQuery } }
+        set { lock.withLock { storedGatedQuery = newValue } }
+    }
+    /// この q には 500 を返す（検索以外の失敗）。
+    static var serverErrors: Set<String> {
+        get { lock.withLock { storedServerErrors } }
+        set { lock.withLock { storedServerErrors = newValue } }
+    }
+
+    static func message(for q: String) -> String { "壊れたパターン: \(q)" }
+
+    /// 題名から「どの q・scope で取ったか」を読む形。
+    static func title(q: String, scope: String, scopeId: String) -> String {
+        "q=\(q)|scope=\(scope)|id=\(scopeId)"
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let url = request.url!
+        var status = 200
+        var body = Data("{}".utf8)
+        var heldBy: DispatchSemaphore?
+        if url.path.hasSuffix("/books") {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let value: (String) -> String = { name in items.first { $0.name == name }?.value ?? "" }
+            let q = value("q")
+            Self.lock.withLock { Self.storedQueries.append(q) }
+            if let gate = Self.gate, Self.gatedQuery == nil || Self.gatedQuery == q { heldBy = gate }
+            if Self.serverErrors.contains(q) {
+                status = 500
+            } else if Self.failing.contains(q) {
+                status = 400
+                body = try! JSONEncoder().encode(
+                    SearchQueryErrorBody(message: Self.message(for: q), code: "invalid_pattern"))
+            } else {
+                let book = BookListItemDTO(
+                    id: 1, title: Self.title(q: q, scope: value("scope"), scopeId: value("scopeId")),
+                    author: nil, series: nil, volume: nil, rating: 0, unseen: true, bookType: 0, pages: 20,
+                    lastPage: 0, lastReadAt: nil, dateAdded: Date(timeIntervalSince1970: 0), hasCover: false,
+                    coverVersion: nil, filename: "a.zip")
+                let enc = JSONEncoder()
+                enc.dateEncodingStrategy = .iso8601
+                body = try! enc.encode(BookPageDTO(items: [book], total: 1, page: 1, perPage: 100))
+            }
+        }
+        let resp = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
+                                   headerFields: ["Content-Type": "application/json"])!
+        let respond = { [body] in
+            self.client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            self.client?.urlProtocol(self, didLoad: body)
+            self.client?.urlProtocolDidFinishLoading(self)
+        }
+        // 止める応答は別のキューで待つ（読み込みのスレッドを塞ぐと、同じ session の他の要求まで止まる）。
+        if let heldBy {
+            DispatchQueue.global().async { heldBy.wait(); respond() }
+        } else {
+            respond()
+        }
+    }
+    override func stopLoading() {}
+}
+
+/// G76 Task 6: リモートの検索欄の正規表現のエラー。赤い帯（`errorText`）を出さず `searchError` に
+/// サーバの文を出し、一覧は最後に通った検索語のまま（棚などを替えたらその棚で、最後に通った語で取り直す）。
+@MainActor
+@Suite("リモートの正規表現の検索のエラー", .serialized)
+struct RemoteSearchQueryErrorTests {
+    private func makeState(failing: Set<String> = []) -> RemoteLibraryState {
+        G76RemoteSearchStub.failing = failing
+        G76RemoteSearchStub.queries = []
+        G76RemoteSearchStub.gate = nil
+        G76RemoteSearchStub.gatedQuery = nil
+        G76RemoteSearchStub.serverErrors = []
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [G76RemoteSearchStub.self]
+        let client = RemoteLibraryClient(baseURL: URL(string: "http://127.0.0.1:1/")!, deviceToken: "device",
+                                         session: URLSession(configuration: cfg))
+        let s = RemoteLibraryState(
+            client: client, serverID: UUID(), libraryUUID: "LIB-\(UUID().uuidString)",
+            libraryName: "テスト", locked: false, libraryToken: nil,
+            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil))
+        return s
+    }
+
+    private func title(_ q: String, scope: String = "", id: String = "") -> String {
+        G76RemoteSearchStub.title(q: q, scope: scope, scopeId: id)
+    }
+
+    /// stub に `/books` が `count` 回届くまで待つ（固定の sleep は使わない）。
+    private func waitForRequests(_ count: Int) async {
+        for _ in 0..<2000 where G76RemoteSearchStub.queries.count < count {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    @Test("壊れた正規表現: 一覧は前のまま・searchError にサーバの文・赤い帯なし")
+    func brokenRegexKeepsListAndShowsInlineError() async {
+        let s = makeState(failing: ["/(/"])
+        s.query = "/ab/"
+        await s.reload()
+        #expect(s.books.map(\.title) == [title("/ab/")])
+        #expect(s.searchError == nil)
+        #expect(s.acceptedSearchQuery == "/ab/")
+
+        s.query = "/(/"
+        await s.reload()
+        #expect(s.books.map(\.title) == [title("/ab/")])
+        #expect(s.searchError == G76RemoteSearchStub.message(for: "/(/"))
+        #expect(s.errorText == nil)
+        #expect(s.acceptedSearchQuery == "/ab/")
+    }
+
+    @Test("正規表現の検索は取りに行く前に一覧を空にしない（普通の語は今までどおり空にする）")
+    func regexDoesNotClearBeforeFetching() async {
+        let s = makeState()
+        s.query = "abc"
+        await s.reload()
+        #expect(!s.books.isEmpty)
+
+        s.query = "/de/"
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gate = gate
+        let before = G76RemoteSearchStub.queries.count
+        let pending = Task { await s.reload() }
+        await waitForRequests(before + 1)
+        // 要求がサーバに届いた時点（応答の前）でも一覧は前のまま。
+        #expect(s.books.map(\.title) == [title("abc")])
+        gate.signal()
+        await pending.value
+        #expect(s.books.map(\.title) == [title("/de/")])
+
+        s.query = "plain"
+        let before2 = G76RemoteSearchStub.queries.count
+        let pending2 = Task { await s.reload() }
+        await waitForRequests(before2 + 1)
+        #expect(s.books.isEmpty)
+        G76RemoteSearchStub.gate = nil
+        gate.signal()
+        await pending2.value
+    }
+
+    @Test("正規表現の検索は取れてから先頭へのスクロールを 1 回求める（最後に通った語へ戻ったときも）")
+    func scrollResetAfterRegexFetch() async {
+        let s = makeState(failing: ["/(/"])
+        s.query = "/ab/"
+        let v0 = s.listScrollResetVersion
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gate = gate
+        let pending = Task { await s.reload() }
+        await waitForRequests(1)
+        // 取りに行った時点ではまだ求めない（一覧は前のまま）。
+        #expect(s.listScrollResetVersion == v0)
+        G76RemoteSearchStub.gate = nil
+        gate.signal()
+        await pending.value
+        #expect(s.listScrollResetVersion == v0 + 1)
+
+        // 壊れた語: page=1 から最後に通った語で取り直す（無限スクロールの窓が縮む）ので、先頭へ戻す。
+        s.query = "/(/"
+        await s.reload()
+        #expect(s.listScrollResetVersion == v0 + 2)
+        // 位置を保つ取り直し（clearFirst: false）は求めない。
+        s.query = "/cd/"
+        await s.reload(clearFirst: false)
+        #expect(s.listScrollResetVersion == v0 + 2)
+    }
+
+    @Test("正規表現のまま棚を替えて取れなかったら一覧を空にする（前の棚の本を残さない）")
+    func failedShelfSwitchWithRegexClearsTheList() async {
+        let s = makeState()
+        s.query = "/ab/"
+        await s.reload()
+        #expect(!s.books.isEmpty)
+        G76RemoteSearchStub.serverErrors = ["/ab/"]
+        s.sidebarSelection = .shelf(5)
+        await s.reload()
+        #expect(s.books.isEmpty)
+        #expect(s.errorText != nil)
+        #expect(s.searchError == nil)
+    }
+
+    @Test("古い取得の応答は今の検索のエラーを消さず、通った語も戻さない")
+    func staleResponseDoesNotTouchTheSearchState() async {
+        let s = makeState(failing: ["/(/"])
+        s.query = "/ab/"
+        await s.reload()
+        // /cd/ の取得を止めておき、その間に壊れた語を打つ。
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gatedQuery = "/cd/"
+        G76RemoteSearchStub.gate = gate
+        s.query = "/cd/"
+        let stale = Task { await s.reload() }
+        await waitForRequests(2)
+        s.query = "/(/"
+        await s.reload()
+        #expect(s.searchError == G76RemoteSearchStub.message(for: "/(/"))
+        #expect(s.acceptedSearchQuery == "/ab/")
+        // 古い /cd/ が今ごろ通っても、今のエラー・通った語は変わらない。
+        G76RemoteSearchStub.gate = nil
+        gate.signal()
+        await stale.value
+        #expect(s.searchError == G76RemoteSearchStub.message(for: "/(/"))
+        #expect(s.acceptedSearchQuery == "/ab/")
+    }
+
+    @Test("エラーの表示中に棚を替えると、その棚を最後に通った検索語で取る（壊れた語は送り直さない）")
+    func shelfSwitchWhileErrorUsesAcceptedQuery() async {
+        let s = makeState(failing: ["/(/"])
+        s.query = "/ab/"
+        await s.reload()
+        s.query = "/(/"
+        await s.reload()
+        let sent = G76RemoteSearchStub.queries.count
+
+        s.sidebarSelection = .shelf(5)
+        await s.reload()
+        #expect(s.books.map(\.title) == [title("/ab/", scope: "shelf", id: "5")])
+        #expect(s.searchError == G76RemoteSearchStub.message(for: "/(/"))
+        #expect(s.errorText == nil)
+        // 壊れた語は送り直していない（最後に通った語だけ）。
+        #expect(Array(G76RemoteSearchStub.queries.dropFirst(sent)) == ["/ab/"])
+    }
+
+    @Test("最後に通った語も失敗したら空の検索で取る")
+    func fallsBackToEmptyWhenAcceptedAlsoFails() async {
+        let s = makeState()
+        s.query = "/ab/"
+        await s.reload()
+        G76RemoteSearchStub.failing = ["/(/", "/ab/"]
+        s.query = "/(/"
+        await s.reload()
+        #expect(s.books.map(\.title) == [title("")])
+        #expect(s.searchError == G76RemoteSearchStub.message(for: "/(/"))
+        #expect(s.errorText == nil)
+        #expect(s.acceptedSearchQuery == "")
+    }
+
+    @Test("最初から壊れている語は空の検索で取る")
+    func brokenFromTheStartFallsBackToEmpty() async {
+        let s = makeState(failing: ["/(/"])
+        s.query = "/(/"
+        await s.reload()
+        #expect(s.books.map(\.title) == [title("")])
+        #expect(s.searchError != nil)
+        #expect(s.errorText == nil)
+        #expect(G76RemoteSearchStub.queries == ["/(/", ""])
+    }
+
+    @Test("検索欄が変わるまで失敗した語を送り直さない・変われば送り直す")
+    func failedQueryIsNotRetriedUntilTheTextChanges() async {
+        let s = makeState(failing: ["/(/"])
+        s.query = "/(/"
+        await s.reload()
+        await s.reload()
+        #expect(G76RemoteSearchStub.queries == ["/(/", "", ""])
+
+        s.query = "/(/x"
+        s.query = "/(/"
+        await s.reload()
+        #expect(G76RemoteSearchStub.queries.suffix(2) == ["/(/", ""])
+    }
+
+    @Test("直した語が通ると searchError が消える（普通の語・空でも）")
+    func fixedQueryClearsTheError() async {
+        let s = makeState(failing: ["/(/"])
+        s.query = "/(/"
+        await s.reload()
+        #expect(s.searchError != nil)
+        s.query = "/(a)/"
+        await s.reload()
+        #expect(s.searchError == nil)
+        #expect(s.books.map(\.title) == [title("/(a)/")])
+
+        s.query = "/(/"
+        await s.reload()
+        #expect(s.searchError != nil)
+        s.query = ""
+        await s.reload()
+        #expect(s.searchError == nil)
+    }
+
+    @Test("liveReload（ページ表示・無限スクロール）でも検索の 400 で赤い帯を出さない", arguments: [
+        RemoteScrollMode.paged, .infinite,
+    ])
+    func liveReloadDoesNotShowTheRedBanner(mode: RemoteScrollMode) async {
+        let s = makeState(failing: ["/(/"])
+        s.scrollMode = mode
+        s.query = "/ab/"
+        await s.reload()
+        s.query = "/(/"
+        await s.liveReload()
+        #expect(s.errorText == nil)
+        #expect(s.searchError == G76RemoteSearchStub.message(for: "/(/"))
+        #expect(s.books.map(\.title) == [title("/ab/")])
+    }
+
+    @Test("load（ページ送り）でも検索の 400 で赤い帯を出さない")
+    func loadDoesNotShowTheRedBanner() async {
+        let s = makeState(failing: ["/(/"])
+        s.query = "/ab/"
+        await s.reload()
+        s.query = "/(/"
+        await s.load()
+        #expect(s.errorText == nil)
+        #expect(s.searchError != nil)
+        #expect(s.books.map(\.title) == [title("/ab/")])
+    }
+
+    @Test("presentRemoteError に検索の 400 が来ても赤い帯ではなく searchError")
+    func presentRemoteErrorRoutesSearchQueryInline() {
+        let s = makeState()
+        s.presentRemoteError(.searchQuery(code: "invalid_pattern", message: "文"))
+        #expect(s.errorText == nil)
+        #expect(s.searchError == "文")
+    }
+}

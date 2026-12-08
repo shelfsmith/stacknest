@@ -286,6 +286,11 @@ struct RemoteLibraryView: View {
             if let err = state.errorText {
                 banner(err)
             }
+            // G76: 検索欄の正規表現のエラー（サーバの文）。赤い帯とは別で、閉じるボタンは無く直せば消える。
+            if let message = state.searchError {
+                SearchErrorRow(message: message)
+                    .padding(.vertical, 6)
+            }
             // G60 v3: 外部ビューアが本を読み込まなかったときのお知らせ（従来の開き方のボタン付き）。
             if let notice = state.viewerNotice.notice {
                 NoticeBanner(notice: notice) { state.closeViewerNotice() }

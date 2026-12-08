@@ -33,6 +33,8 @@ final class RemoteLibraryState {
     private static func logSummary(_ error: any Error) -> String {
         if let e = error as? RemoteClientError {
             if case .badRequest = e { return "badRequest" }
+            // G76: 文は利用者のパターンを含みうるので出さない（code だけ）。
+            if case .searchQuery(let code, _) = e { return "searchQuery(\(code))" }
             return String(describing: e)
         }
         let ns = error as NSError
@@ -120,7 +122,17 @@ final class RemoteLibraryState {
     var recentDaysSetting: Int = 14
     var page = 1
     var per: Int
-    var query = ""
+    var query = "" {
+        // G76: 検索欄が変わったら、失敗した語の覚え（送り直さないための）を捨てる。
+        didSet { if query != oldValue { failedSearch = nil } }
+    }
+    /// G76: 検索欄の正規表現のエラー（サーバが Accept-Language で訳した文）。赤い帯（`errorText`）とは別に、
+    /// 検索欄の近くに出す。直した語が通ると nil に戻る。
+    private(set) var searchError: String?
+    /// G76: 最後にサーバが受け付けた検索語。エラーの表示中の取り直し（棚・絞り込み・ページ）はこの語で行う。
+    private(set) var acceptedSearchQuery = ""
+    /// G76: 失敗した検索語と文。検索欄がこの語のままの間は送り直さない（`query` が変われば消える）。
+    @ObservationIgnored private var failedSearch: (query: String, message: String)?
     var sortKey = "title"
     var ascending = true
     var isGrid = false
@@ -263,9 +275,41 @@ final class RemoteLibraryState {
     /// 現在の取得サイズ（infinite は固定チャンク、paged は per）。
     private var fetchSize: Int { scrollMode == .infinite ? infiniteChunkSize : per }
 
-    /// 指定ページ・サイズで 1 チャンク取得する（load/reload/loadMore 共通）。
+    /// 指定ページ・サイズで 1 チャンク取得する（load/reload/liveReload/loadMore 共通）。
     /// scope（sidebar）/ filter / browse（facet pane）を自動付与する。
+    ///
+    /// G76: 検索の 400（`.searchQuery`）は**ここ 1 か所**で扱い、呼び手には投げない（赤い帯を出さない）。
+    /// 文を `searchError` に入れ、最後に通った検索語で取り直す（それも失敗したら空の検索）。
+    /// 検索欄が失敗した語のままの間は、その語を送らず最後に通った語で取る。
+    /// 応答が返ったときに検索欄が既に変わっていれば（古い取得）、検索の状態には触らない
+    /// （古い成功が今のエラーを消したり、通った語を古い語へ戻したりしないように）。
     private func fetchChunk(page: Int, size: Int) async throws -> BookPageDTO {
+        let typed = query
+        let q = failedSearch?.query == typed ? acceptedSearchQuery : typed
+        do {
+            let result = try await fetchBooksPage(page: page, size: size, query: q)
+            if query == typed {
+                acceptedSearchQuery = q
+                if q == typed { searchError = nil }
+            }
+            return result
+        } catch RemoteClientError.searchQuery(_, let message) {
+            if query == typed && q == typed {
+                failedSearch = (typed, message)
+                searchError = message
+            }
+            let fallback = acceptedSearchQuery
+            if fallback != q {
+                do { return try await fetchBooksPage(page: page, size: size, query: fallback) }
+                catch RemoteClientError.searchQuery {}
+            }
+            let result = try await fetchBooksPage(page: page, size: size, query: "")
+            if query == typed { acceptedSearchQuery = "" }
+            return result
+        }
+    }
+
+    private func fetchBooksPage(page: Int, size: Int, query: String) async throws -> BookPageDTO {
         let (scope, scopeId, recentDays) = scopeParams()
         return try await client.fetchBooks(
             libraryUUID: libraryUUID,
@@ -321,7 +365,10 @@ final class RemoteLibraryState {
         page = 1
         // clearFirst=false: 一括編集後の再取得などで、旧リストを保持したまま差し替える
         // （books=[] による一瞬の空表示＝smoke A1 インラインを防ぐ）。
-        if clearFirst {
+        // G76: 正規表現の書き方のときは先に空にしない（打ちかけ・壊れたパターンで一覧が消えて見えないように）。
+        // 取れてから差し替え、先頭へのスクロールもそのときに求める。
+        let regexSearch = RegexSearchQuery.looksLikeRegex(query.trimmingCharacters(in: .whitespacesAndNewlines))
+        if clearFirst && !regexSearch {
             books = []
             // G16 E1: ユーザー操作由来のリセットのみ先頭スクロールを要求する。
             listScrollResetVersion += 1
@@ -331,6 +378,11 @@ final class RemoteLibraryState {
             books = result.items
             total = result.total
             errorText = nil
+            // G76: 取れてから先頭へ。壊れた語で最後に通った語の一覧に戻ったときも求める
+            // （page=1 から取り直して無限スクロールの窓が縮むので、位置を残すと空の末尾に取り残される・G16 E）。
+            if clearFirst && regexSearch {
+                listScrollResetVersion += 1
+            }
             // Phase C-②: 接続トークンの tier（編集/削除可否）は一度だけ確認する。reload は
             // filter/sort/page 変更の度に走るため毎回 /me を叩かない。失敗時は roleResolved を
             // 立てず次回 reload で再試行（fail-closed: 解決するまで tier=.read）。
@@ -355,11 +407,14 @@ final class RemoteLibraryState {
             // URLError.cancelled にしうる。どちらも「より新しい reload/画面破棄に追い越された」だけで
             // 異常ではないため、liveReload と同様に赤字にしない。
             if case .cancelled = e { return }
+            // G76: 正規表現のときは先に空にしていないので、失敗したら空にする（替えた先の棚に前の棚の本を残さない）。
+            if clearFirst && regexSearch { books = [] }
             // G12b-3b Task 1: 赤バナー切り分け用（一括編集中の自エコー reload 競合を activeBatchCount で判別）。
             Self.reloadLog.warning("reload failed during activeBatchCount=\(self.activeBatchCount, privacy: .public): \(String(describing: e), privacy: .public)")
             presentRemoteError(e)
         } catch {
             if Task.isCancelled { return }
+            if clearFirst && regexSearch { books = [] }
             errorText = String(localized: "読み込みに失敗しました")
         }
         // 4.2c-7: filter/sort/facet/sidebar/mode 変更はいずれも reload を伴うため、
@@ -506,6 +561,11 @@ final class RemoteLibraryState {
     /// 経路ごとに手当てを足すと必ず漏れるため（本フェーズで何度も踏んだ構造）、
     /// エラー文言を出す入口を 1 つにして、そこで失効判定も行う。
     func presentRemoteError(_ e: RemoteClientError) {
+        // G76: 検索の 400 は赤い帯にしない（通常は fetchChunk が扱い、ここには来ない）。
+        if case .searchQuery(_, let message) = e {
+            searchError = message
+            return
+        }
         if case .libraryLocked = e {
             invalidateLibraryToken()
             return
@@ -2943,6 +3003,8 @@ final class RemoteLibraryState {
         case .cancelled: return String(localized: "操作が中断されました")
         // #12: サーバ応答が上限を超え中断（クライアント側 DoS 対策）。
         case .responseTooLarge: return String(localized: "サーバの応答が大きすぎるため中断しました")
+        // G76: サーバが訳した文をそのまま（通常は searchError に出し、ここは通らない）。
+        case .searchQuery(_, let message): return message
         }
     }
 }

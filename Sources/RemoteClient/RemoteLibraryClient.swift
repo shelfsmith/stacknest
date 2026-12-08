@@ -39,8 +39,26 @@ public struct RemoteLibraryClient: Sendable {
     private func makeURL(_ path: String, query: [URLQueryItem] = []) -> URL {
         var comps = URLComponents(url: baseURL.appendingPathComponent("api/v1").appendingPathComponent(path),
                                   resolvingAgainstBaseURL: false)!
-        if !query.isEmpty { comps.queryItems = query }
+        if !query.isEmpty {
+            // G76 (M9): `queryItems` は `+`・`=` などを符号化しない（`+` を空白に読むサーバがある）。
+            // 名前と値を自前で符号化し、区切りとして読まれうる文字を残さない。
+            comps.percentEncodedQueryItems = query.map {
+                URLQueryItem(name: Self.encodeQueryComponent($0.name),
+                             value: $0.value.map(Self.encodeQueryComponent))
+            }
+        }
         return comps.url!
+    }
+
+    /// クエリの名前・値で、そのまま残してよい文字（`&`・`+`・`=`・`#` などを除く）。
+    private static let queryValueAllowed: CharacterSet = {
+        var set = CharacterSet.urlQueryAllowed
+        set.remove(charactersIn: "&+=#?/;")
+        return set
+    }()
+
+    static func encodeQueryComponent(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: queryValueAllowed) ?? s
     }
 
     /// 非 SSE リクエストの既定アイドルタイムアウト（秒）。既定 60s だと、サーバ不達時に
@@ -116,7 +134,9 @@ public struct RemoteLibraryClient: Sendable {
             switch http.statusCode {
             case 200...299:
                 return (data, http)
-            case 400: throw RemoteClientError.badRequest(Self.errorMessage(from: data))
+            case 400:
+                if let e = Self.searchQueryError(from: data) { throw e }
+                throw RemoteClientError.badRequest(Self.errorMessage(from: data))
             case 401: throw RemoteClientError.unauthorized
             case 403: throw RemoteClientError.forbidden(headers: Self.headerMap(http))
             case 404: throw RemoteClientError.notFound
@@ -159,6 +179,15 @@ public struct RemoteLibraryClient: Sendable {
             if let ks = k as? String, let vs = v as? String { out[ks] = vs }
         }
         return out
+    }
+
+    /// G76: 検索の 400（`{"error":{"message","code"}}` で code が 6 つのどれか）を読む。違えば nil。
+    static func searchQueryError(from data: Data) -> RemoteClientError? {
+        guard let body = try? JSONDecoder().decode(SearchQueryErrorBody.self, from: data),
+              RemoteClientError.searchQueryCodes.contains(body.error.code),
+              !body.error.message.isEmpty
+        else { return nil }
+        return .searchQuery(code: body.error.code, message: body.error.message)
     }
 
     private static func errorMessage(from data: Data) -> String? {

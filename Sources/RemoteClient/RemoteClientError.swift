@@ -21,9 +21,19 @@ public enum RemoteClientError: Error, Equatable, Sendable {
     /// 権限不足の 403 と区別するのは、後者でトークンを捨てると単に権限が無いだけの利用者を
     /// 解錠フォームへ飛ばしてしまうため。
     case libraryLocked
+    /// G76: 検索の 400（本文の `code` が `searchQueryCodes` のどれか）。`message` はサーバが
+    /// Accept-Language で訳した文で、そのまま画面に出す（文を手元で持ち直さない）。
+    /// 赤い帯ではなく検索欄の近くに出すため `badRequest` と分ける。
+    case searchQuery(code: String, message: String)
 }
 
 extension RemoteClientError {
+    /// G76: 検索の 400 の `code`（`SearchQueryError.code` と同じ 6 つ）。
+    public static let searchQueryCodes: Set<String> = [
+        "invalid_pattern", "unknown_field", "empty_pattern",
+        "pattern_too_long", "search_timed_out", "path_not_allowed",
+    ]
+
     /// G25d: サーバが施錠ゲートで拒否したことを示すヘッダ。
     public static let libraryLockedHeader = "X-Library-Locked"
 
