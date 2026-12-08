@@ -48,4 +48,50 @@ struct APIClientURLTests {
         #expect(body.folderID == "F1")
         #expect(req.value(forHTTPHeaderField: "Content-Type") == "application/json")
     }
+
+    // MARK: - G76: 正規表現の検索語の符号化と 400 の本文
+
+    /// `&`・`+`・`=`・`#`・`/` を含む検索語が、URL を復号するとそのまま戻る（`+` が空白に化けない）。
+    @Test func listBooksQueryIsEncodedFully() throws {
+        let q = "/a&b+c=d#e/"
+        let url = client.makeListBooksURL(uuid: "U", query: q, limit: 10)
+        let raw = try #require(url.query(percentEncoded: true))
+        #expect(!raw.contains("+") && !raw.contains("#") && !raw.contains("/"))
+        let comps = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        #expect(comps.queryItems?.first(where: { $0.name == "q" })?.value == q)
+        #expect(comps.queryItems?.first(where: { $0.name == "per" })?.value == "10")
+        #expect(url.path() == "/api/v1/libraries/U/books")
+    }
+
+    /// 400 の本文に正規表現の code があれば `.searchQuery`、無ければ従来どおり `.http(status:)`。
+    @Test func searchQueryErrorIsReadFrom400Body() throws {
+        let body = try JSONEncoder().encode(SearchQueryErrorBody(message: "Bad pattern: (ab", code: "invalid_pattern"))
+        guard case .searchQuery(let code, let message) = APIClient.apiError(status: 400, body: body) else {
+            Issue.record("expected .searchQuery"); return
+        }
+        #expect(code == "invalid_pattern")
+        #expect(message == "Bad pattern: (ab")
+
+        let plain = Data(#"{"error":{"message":"bad sort"}}"#.utf8)
+        guard case .http(400) = APIClient.apiError(status: 400, body: plain) else {
+            Issue.record("expected .http(400)"); return
+        }
+        let unknown = try JSONEncoder().encode(SearchQueryErrorBody(message: "x", code: "something_else"))
+        guard case .http(400) = APIClient.apiError(status: 400, body: unknown) else {
+            Issue.record("expected .http(400) for an unknown code"); return
+        }
+        guard case .http(500) = APIClient.apiError(status: 500, body: body) else {
+            Issue.record("expected .http(500)"); return
+        }
+        guard case .notFound = APIClient.apiError(status: 404, body: nil) else {
+            Issue.record("expected .notFound"); return
+        }
+    }
+
+    /// 標準エラーの文はサーバの文の後に ` [<code>]`（MCP が末尾の code を読む）。
+    @Test func searchQueryStderrLineEndsWithCode() {
+        let line = searchQueryErrorLine(code: "invalid_pattern", message: "Bad pattern: (ab")
+        #expect(line.hasSuffix(" [invalid_pattern]\n"))
+        #expect(line.contains("Bad pattern: (ab"))
+    }
 }

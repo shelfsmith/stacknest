@@ -10,6 +10,8 @@ enum APIError: Error, CustomStringConvertible {
     case http(status: Int)
     case network(Error)
     case decode(Error)
+    /// G76: 400 の本文に正規表現の検索の code があった（message はサーバの文・Accept-Language の言語）。
+    case searchQuery(code: String, message: String)
 
     var description: String {
         switch self {
@@ -17,6 +19,7 @@ enum APIError: Error, CustomStringConvertible {
         case .http(let s): return L10n.format("HTTP %lld: サーバエラー", s)
         case .network(let e): return L10n.format("ネットワークエラー: %@", e.localizedDescription)
         case .decode(let e): return L10n.format("デコードエラー: %@", e.localizedDescription)
+        case .searchQuery(let code, let message): return "\(message) [\(code)]"
         }
     }
 }
@@ -94,8 +97,7 @@ struct APIClient {
                 return
             }
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            if status == 404 { result = .failure(APIError.notFound); return }
-            if status < 200 || status >= 300 { result = .failure(APIError.http(status: status)); return }
+            if status < 200 || status >= 300 { result = .failure(Self.apiError(status: status, body: data)); return }
             result = .success(data ?? Data())
         }.resume()
         sema.wait()
@@ -105,6 +107,24 @@ struct APIClient {
         case .failure(let e): throw e
         }
     }
+
+    /// 2xx 以外の応答を `APIError` に写す（副作用なし・テスト可能）。
+    /// 400 の本文が `SearchQueryErrorBody` で code が既知なら `.searchQuery`、それ以外は従来どおり。
+    static func apiError(status: Int, body: Data?) -> APIError {
+        if status == 404 { return .notFound }
+        if status == 400, let body,
+           let decoded = try? JSONDecoder().decode(SearchQueryErrorBody.self, from: body),
+           SearchQueryErrorBody.codes.contains(decoded.error.code) {
+            return .searchQuery(code: decoded.error.code, message: decoded.error.message)
+        }
+        return .http(status: status)
+    }
+
+    /// クエリの値の符号化に使う文字集合（RFC 3986 の unreserved だけ）。
+    /// `.urlQueryAllowed` は `&`・`+`・`=`・`#`・`/` を素通しするため、正規表現の検索語が壊れる
+    /// （`+` はサーバで空白として読まれうる・`&` と `=` は区切りになる）。
+    static let queryValueAllowed = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
     // MARK: - Public API
 
@@ -120,7 +140,17 @@ struct APIClient {
                    sort: String? = nil, order: String? = nil,
                    scope: String? = nil, scopeId: Int64? = nil, recentDays: Int? = nil,
                    fields: String? = nil, filterJSON: String? = nil, browseJSON: String? = nil) throws -> Data {
-        func enc(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? s }
+        try request(makeListBooksURL(uuid: uuid, query: query, limit: limit, sort: sort, order: order,
+                                     scope: scope, scopeId: scopeId, recentDays: recentDays,
+                                     fields: fields, filterJSON: filterJSON, browseJSON: browseJSON))
+    }
+
+    /// `listBooks` の URL を組み立てる（副作用なし・テスト可能）。値はすべて `queryValueAllowed` で符号化する。
+    func makeListBooksURL(uuid: String, query: String? = nil, limit: Int? = nil,
+                          sort: String? = nil, order: String? = nil,
+                          scope: String? = nil, scopeId: Int64? = nil, recentDays: Int? = nil,
+                          fields: String? = nil, filterJSON: String? = nil, browseJSON: String? = nil) -> URL {
+        func enc(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: Self.queryValueAllowed) ?? s }
         var items: [String] = []
         if let q = query, !q.isEmpty { items.append("q=\(enc(q))") }
         if let limit { items.append("per=\(limit)") }
@@ -133,7 +163,7 @@ struct APIClient {
         if let filterJSON, !filterJSON.isEmpty { items.append("filter=\(enc(filterJSON))") }
         if let browseJSON, !browseJSON.isEmpty { items.append("browse=\(enc(browseJSON))") }
         let urlStr = apiBase + "/libraries/\(uuid)/books" + (items.isEmpty ? "" : "?" + items.joined(separator: "&"))
-        return try request(URL(string: urlStr)!)
+        return URL(string: urlStr)!
     }
 
     /// POST /api/v1/libraries/:uuid/books → AddBooksReplyDTO

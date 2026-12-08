@@ -66,10 +66,19 @@ extension ParsableCommand {
             case .decode:
                 fputs(L10n.text("エラー: サーバ応答を解釈できませんでした。\n"), stderr)
                 code = 2
+            case .searchQuery(let c, let message):
+                fputs(searchQueryErrorLine(code: c, message: message), stderr)
+                code = 2
             }
             throw ExitCode(code)
         }
     }
+}
+
+/// G76: 正規表現の検索のエラーの標準エラーの 1 行。サーバの文の後に ` [<code>]` を付ける
+/// （MCP がこの末尾の code を読んで英文に写す。spec §4.7）。
+func searchQueryErrorLine(code: String, message: String) -> String {
+    L10n.format("エラー: %@", message) + " [\(code)]\n"
 }
 
 // MARK: - 接続解決ヘルパ
@@ -161,7 +170,7 @@ struct List: ParsableCommand {
         abstract: L10n.text("ライブラリの書籍一覧を表示する（検索/フィルタ/ブラウズ/ソート対応）")
     )
     @OptionGroup var common: CommonOptions
-    @Option(name: .shortAndLong, help: ArgumentHelp(L10n.text("検索キーワード")))
+    @Option(name: .shortAndLong, help: ArgumentHelp(L10n.text("検索キーワード（/パターン/ か 列名:/パターン/ で正規表現。例: author:/^山/。http:// のような 英字:/ で始まる語も正規表現になる）")))
     var query: String?
     @Option(name: .shortAndLong, help: ArgumentHelp(L10n.text("取得件数（既定 100・最大 500）")))
     var limit: Int?
