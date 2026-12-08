@@ -9,6 +9,13 @@ struct OpenAPICompletenessTests {
     static let tiers: Set<String> = ["none", "read", "edit", "admin", "relay"]
     static let responseNames: Set<String> = ["Unauthorized", "Forbidden", "LibraryLocked", "ForbiddenOrLocked", "NotFound", "LibraryUnavailable"]
 
+    /// 施錠を見る操作か（書庫の道で、`x-stacknest-lock: none` と書いていない）。
+    /// G75: OpenAPILockProbeTests も同じ式で「施錠が要る道」を決める（式を 2 か所に写さない）。
+    static func isLockChecked(_ op: OpenAPIOperation) -> Bool {
+        (op.path.hasPrefix("/libraries/{lib}") || op.path.hasPrefix("/local/libraries/{uuid}"))
+            && op.fields["x-stacknest-lock"] != "none"
+    }
+
     @Test func everyOperationCarriesTheRequiredItems() throws {
         let problems = try Self.problems(in: OpenAPISpecReader.specText())
         #expect(problems.isEmpty, Comment(rawValue: "\n" + problems.joined(separator: "\n")))
@@ -56,8 +63,7 @@ struct OpenAPICompletenessTests {
             if lockScoped, op.fields["x-stacknest-lock"] != "none", !["LibraryLocked", "ForbiddenOrLocked"].contains(forbidden) {
                 problems.append("\(op.key): 403 に LibraryLocked か ForbiddenOrLocked が無い（施錠を見ないなら x-stacknest-lock: none）")
             }
-            let lockChecked = (op.path.hasPrefix("/libraries/{lib}") || op.path.hasPrefix("/local/libraries/{uuid}"))
-                && op.fields["x-stacknest-lock"] != "none"
+            let lockChecked = Self.isLockChecked(op)
             let twoAlternatives = ["- bearerAuth: []", "libraryToken: []", "- bearerAuth: []"]
             if lockChecked, op.securityLines != twoAlternatives {
                 problems.append("\(op.key): 施錠を見る操作は security に bearerAuth+libraryToken と bearerAuth の 2 通りを並べる")
