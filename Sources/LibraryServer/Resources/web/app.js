@@ -301,7 +301,8 @@ async function route() {
             return;
         }
         render("StackNest", el("div", { class: "empty" }, t("エラーが発生しました。")));
-        // e.message は api.js が組む「HTTP nnn」（サーバの本文は読まない）か JS の例外文で、言語に依存しない。ここでは訳さない。
+        // e.message は api.js が組む「HTTP nnn」、apiJSON が載せたサーバの文（Accept-Language で訳済み・G76）、
+        // または JS の例外文。どれもここでは訳さない。
         toast(e.message || t("エラーが発生しました"), { actionLabel: t("再試行"), onAction: () => route() });
     }
 }

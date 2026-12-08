@@ -3,7 +3,7 @@
 // 状態は URL（#/lib/<uuid>?page=&q=&sort=）に反映し、表示モード/per/sort は localStorage に記憶する。
 
 import { api, apiJSON, deviceToken, libToken, browseParam, fetchFacet,
-         ensureSessionToken, currentSessionToken, fetchManifest } from "./api.js";
+         ensureSessionToken, currentSessionToken, fetchManifest, isSearchError } from "./api.js";
 import { startLiveSync } from "./livesync.js";
 import { offersEPUBResume, isEPUBFilename } from "./epub-locator.js";
 import { t } from "./i18n.js";
@@ -263,6 +263,48 @@ function fetchBooksPage(uuid, { q, sort, order, page, per, browse }) {
     );
 }
 
+/// G76: 画面の 1 ページ目を取得する。検索のエラー（正規表現が読めない等の 400）は投げずに
+/// `{ data: 空の一覧, searchError: サーバの文 }` を返し、検索欄の下に文を出せるようにする。
+/// それ以外のエラー（404・403・500 など）は今のまま投げる。成功は `searchError: null`。
+export async function loadBooksPage(uuid, params) {
+    try {
+        return { data: await fetchBooksPage(uuid, params), searchError: null };
+    } catch (e) {
+        if (isSearchError(e)) {
+            return { data: { items: [], total: 0 }, searchError: e.message };
+        }
+        throw e;
+    }
+}
+
+/// G76: 描き直しの前に、フォーカス中の検索欄の文字とキャレットを控える。
+/// 検索欄にフォーカスが無ければ null。find は今の画面の検索欄を返す関数（試験で差し替える）。
+export function captureSearchInput(doc, find = () => doc.querySelector(".books-search")) {
+    const input = find();
+    if (!input || !doc || doc.activeElement !== input) return null;
+    return {
+        value: input.value,
+        start: input.selectionStart,
+        end: input.selectionEnd,
+        direction: input.selectionDirection,
+    };
+}
+
+/// G76: 控えた文字・キャレット・フォーカスを新しい検索欄に移す（render の後に呼ぶ）。
+/// 取得の間に打ち足して文字が変わっていたら true（呼び出し側が検索をかけ直す）。
+export function carrySearchInput(state, input) {
+    if (!state || !input) return false;
+    const changed = input.value !== state.value;
+    input.value = state.value;
+    input.focus();
+    if (typeof state.start === "number" && typeof state.end === "number") {
+        try {
+            input.setSelectionRange(state.start, state.end, state.direction || "none");
+        } catch (_) { /* some input types reject selection APIs */ }
+    }
+    return changed;
+}
+
 /// 取得済み items を既存コンテナ（.book-list / .book-grid）へ追記する。
 /// view に応じて listView/gridView でノードを組み、その子要素を container へ移す
 /// （ビルダを丸ごと再利用するため、行/カードの構築ロジックを二重持ちしない）。
@@ -370,8 +412,10 @@ export async function renderBooks(uuid, query, deps) {
     resetInfiniteScroll();
 
     let data;
+    // G76: 検索のエラー（正規表現が読めない等）は投げずに文で受け、検索欄の下に出す（一覧は空）。
+    let searchError = null;
     try {
-        data = await fetchBooksPage(uuid, { q, sort, order, page, per, browse: currentBrowse });
+        ({ data, searchError } = await loadBooksPage(uuid, { q, sort, order, page, per, browse: currentBrowse }));
     } catch (e) {
         // 404 = 閲覧中に Mac 側でこのライブラリの配信が OFF にされた。
         // （ページャ/検索/ソート操作の再取得でも起こりうる）一覧へフォールバックする。
@@ -514,10 +558,27 @@ export async function renderBooks(uuid, query, deps) {
         deps.route();
     });
 
-    root.append(el("div", { class: "books-toolbar" }, [
-        search,
-        el("div", { class: "books-toolbar-row" }, [sortSelect, orderBtn, viewSeg, perScrollSelect]),
-    ]));
+    // G76: 検索のエラーの行（検索欄のすぐ下）。文はサーバが Accept-Language で訳したものをそのまま出す。
+    // 直して検索し直すと画面ごと描き直されるので、エラーが無くなれば行も消える。
+    const toolbarChildren = [search];
+    if (searchError) {
+        toolbarChildren.push(el("div", {
+            class: "books-search-error", role: "alert", id: "books-search-error", text: searchError,
+        }));
+        search.setAttribute("aria-invalid", "true");
+        search.setAttribute("aria-describedby", "books-search-error");
+    }
+    toolbarChildren.push(
+        el("div", { class: "books-toolbar-row" }, [sortSelect, orderBtn, viewSeg, perScrollSelect]));
+    root.append(el("div", { class: "books-toolbar" }, toolbarChildren));
+
+    // G76: render() は検索欄を作り直す。打っている途中（フォーカス中）なら文字・キャレット・
+    // フォーカスを新しい欄へ移し、取得の間に打ち足していたら検索をかけ直す。
+    const renderKeepingSearch = () => {
+        const kept = captureSearchInput(document);
+        render(t("ライブラリ"), root, { showBack: true });
+        if (carrySearchInput(kept, search)) scheduleSearch();
+    };
 
     // --- 狭幅 column: フルスクリーン stepper（1 列ずつ → 結果） ---
     if (narrowColumn && step < 3) {
@@ -532,7 +593,7 @@ export async function renderBooks(uuid, query, deps) {
         root.append(el("div", { class: "columns stepper" }, [
             buildFacetColumn(uuid, step, { sel, q, deps, onPick: onPickNarrow }),
         ]));
-        render(t("ライブラリ"), root, { showBack: true });
+        renderKeepingSearch();
         return;
     }
 
@@ -550,7 +611,9 @@ export async function renderBooks(uuid, query, deps) {
 
     // --- 件数 + ページャ（上）。無限スクロールでは件数だけ出す（ページ送りは隠す）。---
     const pagerStep = narrowColumn ? step : undefined;
-    if (infinite) {
+    if (searchError) {
+        // 検索のエラー: 件数・ページャ・「該当する本がありません。」は出さない（文は検索欄の下）。
+    } else if (infinite) {
         root.append(el("div", { class: "pager pager-countonly" }, [
             el("span", { class: "pager-info", text: t("全{count}冊", { count: total }) }),
         ]));
@@ -561,7 +624,9 @@ export async function renderBooks(uuid, query, deps) {
     // --- 本体（list / grid / column）。column モードの結果はリスト表示。 ---
     // 結果コンテナの参照を保持（無限スクロールで次ページを追記する先）。
     let resultContainer = null;
-    if (items.length === 0) {
+    if (searchError) {
+        // 一覧は空のまま。
+    } else if (items.length === 0) {
         root.append(el("div", { class: "empty" },
             q ? t("該当する本がありません。") : t("このライブラリには本がありません。")));
     } else if (view === "grid") {
@@ -584,7 +649,7 @@ export async function renderBooks(uuid, query, deps) {
         root.append(pager(uuid, { page, totalPages, total, perPage, q, sort, order, sel, step: pagerStep, deps }));
     }
 
-    render(t("ライブラリ"), root, { showBack: true });
+    renderKeepingSearch();
     restoreListScrollIfPending(location.hash); // D5: リーダーから同一一覧へ戻ったとき位置を復元
 }
 
@@ -828,7 +893,9 @@ function buildFacetColumn(uuid, columnIdx, { sel, q, deps, onPick }) {
                 }, [String(value)]));
             }
         })
-        .catch(() => {
+        .catch((e) => {
+            // G76: 検索のエラーは一覧の側（検索欄の下）に出すので、列は空のまま何も出さない。
+            if (isSearchError(e)) { loading.remove(); return; }
             loading.textContent = t("読み込み失敗");
         });
 

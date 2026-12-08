@@ -346,6 +346,16 @@ body {
 
 .books-search:focus { outline: 2px solid var(--accent); outline-offset: 0; }
 
+/* G76: 検索のエラー（正規表現が読めない等）。検索欄の枠を赤にし、すぐ下に 1 行で文を出す。 */
+.books-search[aria-invalid="true"] { border-color: var(--danger); }
+.books-search-error {
+  margin: 6px 2px 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
 .books-toolbar-row {
   display: flex;
   gap: 10px;

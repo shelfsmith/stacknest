@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: MIT
+// G76 Task 7: 正規表現の検索のエラー（400 {"error":{"message","code"}}）を Web が検索欄の下に出す。
+// apiJSON が本文の message・code を Error に載せること、検索のエラーだけを一覧の空＋文に変え
+// ほかのエラーは今のまま投げること、q の &・+・#・= などが URL と hash で保たれることを確かめる。
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+globalThis.localStorage = { getItem: () => "TOKEN", setItem: () => {}, removeItem: () => {} };
+globalThis.sessionStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+
+const api = await import("../Sources/LibraryServer/Resources/web/api.js");
+const books = await import("../Sources/LibraryServer/Resources/web/books.js");
+
+function stubFetch(status, body) {
+    const calls = [];
+    globalThis.fetch = async (url, options) => {
+        calls.push({ url, options });
+        return {
+            ok: status >= 200 && status < 300,
+            status,
+            json: async () => {
+                if (body === undefined) throw new SyntaxError("Unexpected end of JSON input");
+                return body;
+            },
+        };
+    };
+    return calls;
+}
+
+const SIX = ["invalid_pattern", "unknown_field", "empty_pattern",
+    "pattern_too_long", "search_timed_out", "path_not_allowed"];
+
+test("apiJSON: 400 の本文の message・code を Error に載せる", async () => {
+    stubFetch(400, { error: { message: "パターンが読めません: (", code: "invalid_pattern" } });
+    await assert.rejects(api.apiJSON("/x"), (e) => {
+        assert.equal(e.status, 400);
+        assert.equal(e.code, "invalid_pattern");
+        assert.equal(e.message, "パターンが読めません: (");
+        return true;
+    });
+});
+
+test("apiJSON: 本文が JSON でない・error が無いときは今のまま HTTP nnn", async () => {
+    stubFetch(500, undefined);
+    await assert.rejects(api.apiJSON("/x"), (e) => {
+        assert.equal(e.status, 500);
+        assert.equal(e.code, undefined);
+        assert.equal(e.message, "HTTP 500");
+        return true;
+    });
+    stubFetch(400, { other: 1 });
+    await assert.rejects(api.apiJSON("/x"), (e) => e.message === "HTTP 400" && e.code === undefined);
+});
+
+test("isSearchError: 400 かつ 6 つの code のどれかだけを検索のエラーとみなす", () => {
+    for (const code of SIX) {
+        const e = Object.assign(new Error("m"), { status: 400, code });
+        assert.equal(api.isSearchError(e), true, code);
+    }
+    assert.equal(api.isSearchError(Object.assign(new Error("m"), { status: 400, code: "other" })), false);
+    assert.equal(api.isSearchError(Object.assign(new Error("m"), { status: 400 })), false);
+    assert.equal(api.isSearchError(Object.assign(new Error("m"), { status: 403, code: "invalid_pattern" })), false);
+    assert.equal(api.isSearchError(null), false);
+});
+
+const PARAMS = { q: "/a&b+c#d=e/", sort: "title", order: "asc", page: 1, per: 50, browse: [] };
+
+test("loadBooksPage: 検索の 400 は空の一覧と文を返す（投げない）", async () => {
+    stubFetch(400, { error: { message: "Unknown field: http", code: "unknown_field" } });
+    const r = await books.loadBooksPage("U", PARAMS);
+    assert.equal(r.searchError, "Unknown field: http");
+    assert.deepEqual(r.data.items, []);
+    assert.equal(r.data.total, 0);
+});
+
+test("loadBooksPage: 成功は searchError なし", async () => {
+    stubFetch(200, { items: [{ id: 1 }], total: 1, perPage: 50 });
+    const r = await books.loadBooksPage("U", PARAMS);
+    assert.equal(r.searchError, null);
+    assert.equal(r.data.total, 1);
+});
+
+test("loadBooksPage: 検索以外の 400・500・403 は今のまま投げる", async () => {
+    for (const [status, body] of [[400, { error: { message: "bad", code: "other" } }],
+                                  [400, { error: { message: "bad" } }],
+                                  [500, undefined], [403, undefined], [404, undefined]]) {
+        stubFetch(status, body);
+        await assert.rejects(books.loadBooksPage("U", PARAMS), (e) => e.status === status);
+    }
+});
+
+test("books の URL: q の & + # = ? % が encodeURIComponent で保たれる", async () => {
+    const q = "/a&b+c#d=e?f%g/";
+    const calls = stubFetch(200, { items: [], total: 0 });
+    await books.loadBooksPage("U", { ...PARAMS, q });
+    const url = calls[0].url;
+    const m = url.match(/[?&]q=([^&]*)/);
+    assert.ok(m, url);
+    assert.equal(decodeURIComponent(m[1]), q);
+    assert.ok(!url.includes("#"), url);
+    // facets も同じ。
+    const calls2 = stubFetch(200, []);
+    await api.fetchFacet("U", "genre", { q });
+    const m2 = calls2[0].url.match(/[?&]q=([^&]*)/);
+    assert.equal(decodeURIComponent(m2[1]), q);
+});
+
+test("hash: q の & + # = ? % が buildBooksHash → 分解で保たれる", () => {
+    const q = "title:/a&b+c#d=e?f%g/";
+    const hash = books.buildBooksHash("U", { q });
+    // app.js の parseRoute と同じ分解（最初の ? で分け、& と = で区切って decodeURIComponent）。
+    const raw = hash.replace(/^#\/?/, "");
+    const [, queryPart] = raw.split("?");
+    const query = {};
+    for (const pair of queryPart.split("&")) {
+        const [k, v = ""] = pair.split("=");
+        query[decodeURIComponent(k)] = decodeURIComponent(v);
+    }
+    assert.equal(query.q, q);
+});
+
+test("carrySearchInput: フォーカス中の検索欄の文字とキャレットを新しい欄へ移す", () => {
+    let focused = false;
+    let selection = null;
+    const oldInput = { value: "/ab(", selectionStart: 3, selectionEnd: 4, selectionDirection: "forward" };
+    const newInput = {
+        value: "/ab", focus: () => { focused = true; },
+        setSelectionRange: (s, e, d) => { selection = [s, e, d]; },
+    };
+    const doc = { activeElement: oldInput };
+    const state = books.captureSearchInput(doc, () => oldInput);
+    assert.ok(state);
+    const changed = books.carrySearchInput(state, newInput);
+    assert.equal(newInput.value, "/ab(");
+    assert.equal(focused, true);
+    assert.deepEqual(selection, [3, 4, "forward"]);
+    assert.equal(changed, true); // 取得中に打ち足した → 呼び出し側が検索をかけ直す
+});
+
+test("captureSearchInput: 検索欄にフォーカスが無ければ何もしない", () => {
+    const oldInput = { value: "x" };
+    assert.equal(books.captureSearchInput({ activeElement: {} }, () => oldInput), null);
+    assert.equal(books.captureSearchInput({ activeElement: oldInput }, () => null), null);
+    assert.equal(books.carrySearchInput(null, { value: "x" }), false);
+});

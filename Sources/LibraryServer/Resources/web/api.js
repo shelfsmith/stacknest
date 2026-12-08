@@ -84,15 +84,37 @@ export async function api(path, { libraryUUID, ...options } = {}) {
     return res;
 }
 
-/// JSON を返す GET ヘルパ。!ok かつ 403 でない場合は Error を投げる。
+/// JSON を返す GET ヘルパ。!ok の場合は Error を投げる（status 付き）。
+/// G76: 本文が `{"error":{"message","code"}}` なら、message（サーバが Accept-Language で訳した文）と
+/// code を Error に載せる。本文が読めない・形が違うときは今のまま「HTTP nnn」。
 export async function apiJSON(path, opts = {}) {
     const res = await api(path, opts);
     if (!res.ok) {
         const err = new Error(`HTTP ${res.status}`);
         err.status = res.status;
+        try {
+            const body = await res.json();
+            const info = body && typeof body === "object" ? body.error : null;
+            if (info && typeof info === "object") {
+                if (typeof info.message === "string" && info.message) err.message = info.message;
+                if (typeof info.code === "string" && info.code) err.code = info.code;
+            }
+        } catch (_) { /* not JSON: keep "HTTP nnn" */ }
         throw err;
     }
     return res.json();
+}
+
+/// G76: 検索の文字列が原因の 400（正規表現の検索のエラー）を表す code。
+const SEARCH_ERROR_CODES = new Set([
+    "invalid_pattern", "unknown_field", "empty_pattern",
+    "pattern_too_long", "search_timed_out", "path_not_allowed",
+]);
+
+/// G76: apiJSON が投げた Error が検索のエラー（400 かつ上の code）か。
+/// そうなら e.message をそのまま利用者に見せてよい（サーバが訳済み）。
+export function isSearchError(e) {
+    return !!e && e.status === 400 && SEARCH_ERROR_CODES.has(e.code);
 }
 
 /// ライブラリ一覧。
