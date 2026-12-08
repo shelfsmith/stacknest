@@ -46,9 +46,12 @@ The CLI (`stackroom-import`) and the macOS app share the same `LibraryImporter` 
 
 | | CLI | App |
 |---|---|---|
-| Output path | `--out` (required) | `~/Library/Application Support/StackNest/library.sqlite` (fixed) |
-| Force replace | `--force` | always replaces (in-app re-import = overwrite) |
+| Output path | `--out` (required) | a new `.stacknest` bundle chosen in the save panel (`<bundle>/library.sqlite`) |
+| Force replace | `--force` | never: each import creates a new bundle; an existing bundle is not overwritten (the import fails with `alreadyExists`) |
+| Thumbnails | not copied | copied into `<bundle>/Thumbnails/<id>/thumbnail.jpg` |
 | Progress UI | stderr `\r` percent | SwiftUI ProgressView |
 | Exit codes | 0 / 1 / 2 | (errors surfaced via alert) |
 
-`thumbnails_directory_path` is set on import based on the XML's parent + `Stackroom Library/`. The app uses this to locate `<dir>/<id>/thumbnail.jpg` for grid display.
+Only `stackroom-import --force` replaces an existing database. To re-import into the app, create a new bundle (or delete the old one first).
+
+The importer no longer records a thumbnails directory in the database (`import_meta.thumbnails_directory_path` was dropped in schema v8). Stackroom keeps its thumbnails in `<xml-parent>/<xml-basename>/<id>/thumbnail.jpg` (e.g. `Stackroom Library/` next to `Stackroom Library.xml`). The app's import copies them from there (falling back to the XML's parent directory) into the bundle's `Thumbnails/` directory; the importer also uses that location only to avoid mistaking a cached thumbnail for a book's file location.
