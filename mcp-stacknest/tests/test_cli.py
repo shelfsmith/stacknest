@@ -144,7 +144,7 @@ def test_add_failure_reasons_are_rewritten_to_english(monkeypatch):
     for x in f[:4]:
         assert x["message"] == cli._ADD_FAILURES[x["code"]]
         assert x["message"].isascii()
-    assert f[4]["message"] == "未知"          # unknown code: left as-is
+    assert f[4]["message"] == cli._ADD_FAILURES["other"]   # unknown code: the generic sentence, code kept
     assert reply["failed"] == ["/a.zip", "/b.app", "/c", "/d", "/e"]
 
 

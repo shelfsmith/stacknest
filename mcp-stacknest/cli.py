@@ -43,7 +43,8 @@ def _english_search_error(stderr: str) -> str:
 
 
 # G74: add failure reasons. The server writes failures[].message in the CLI's language; MCP is English
-# only, so the message is rebuilt here from the code (an unknown code keeps the server's message).
+# only, so the message is rebuilt here from the code. An unknown code keeps its code but gets the generic
+# `other` sentence (the server's message may be Japanese).
 _ADD_FAILURES = {
     "file_not_found": "The file or folder could not be found.",
     "folder_has_no_importable_pages": "The folder has no pages that can be imported (images or PDFs).",
@@ -57,8 +58,8 @@ def _english_add_failures(reply: Any) -> Any:
     if not isinstance(reply, dict) or not isinstance(reply.get("failures"), list):
         return reply
     for f in reply["failures"]:
-        if isinstance(f, dict) and f.get("code") in _ADD_FAILURES:
-            f["message"] = _ADD_FAILURES[f["code"]]
+        if isinstance(f, dict):
+            f["message"] = _ADD_FAILURES.get(f.get("code"), _ADD_FAILURES["other"])
     return reply
 
 
