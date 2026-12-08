@@ -335,6 +335,68 @@ struct ExternalViewerSyncWiringTests {
         #expect(launches.entries.first?.file.path == dir.path)
     }
 
+    // MARK: - G74 最終レビュー: 参照ファイルで渡す用意（ページ数）の途中の取り消し
+
+    /// ページ数を読む途中で取り消したら、ファイルのまま外部ビューアで開かず、「同期できなかった」のお知らせも出さない。
+    @Test func localHandoffCancelledWhileCountingPagesStaysQuiet() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let original = HelperLauncher.launch
+        defer { HelperLauncher.launch = original }
+        HelperLauncher.launch = recording(launches)
+        var h = handoff(env)
+        let content = G74FakeContent(step: .holdThenThrowCancellation)
+        h.localPageCount = { _, _ in try await content.pageCount }
+        let (state, row, _) = try makeLocalState(env, handoff: h)
+        let task = Task { @MainActor in await state.openInExternalViewerSyncing([row]) }
+        try await waitUntil(timeout: Self.waitTimeout) { content.entered.value }
+        task.cancel()
+        await task.value
+
+        #expect(launches.entries.isEmpty, "取り消したのにファイルのまま外部ビューアで開いた")
+        #expect(state.watchNotice.notice == nil, "取り消したのにお知らせを出した")
+        #expect(state.error == nil)
+        #expect(env.tokens.allRecords().isEmpty)
+    }
+
+    /// 取り消しに気づかずにページ数が遅れて返っても、参照ファイルを渡さない。
+    @Test func localHandoffLatePageCountAfterCancelIsNotDelivered() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let original = HelperLauncher.launch
+        defer { HelperLauncher.launch = original }
+        HelperLauncher.launch = recording(launches)
+        var h = handoff(env)
+        let content = G74FakeContent(step: .holdThenSucceed)
+        h.localPageCount = { _, _ in try await content.pageCount }
+        let (state, row, _) = try makeLocalState(env, handoff: h)
+        let task = Task { @MainActor in await state.openInExternalViewerSyncing([row]) }
+        try await waitUntil(timeout: Self.waitTimeout) { content.entered.value }
+        task.cancel()
+        await task.value
+
+        #expect(launches.entries.isEmpty, "取り消したのに参照ファイルを渡した")
+        #expect(state.watchNotice.notice == nil)
+        #expect(env.tokens.allRecords().isEmpty, "取り消したのに鍵を出した")
+    }
+
+    /// 対: ページ数を読めない（取り消しではない）なら、今までどおり理由を知らせてファイルのまま開く。
+    @Test func localHandoffPageCountFailureStillOpensTheFile() async throws {
+        let env = try makeEnv(sync: true); defer { env.cleanup() }
+        let launches = Launches()
+        let original = HelperLauncher.launch
+        defer { HelperLauncher.launch = original }
+        HelperLauncher.launch = recording(launches)
+        var h = handoff(env)
+        h.localPageCount = { _, _ in throw BookContentError.invalidPath("broken") }
+        let (state, row, dir) = try makeLocalState(env, handoff: h)
+        await state.openInExternalViewerSyncing([row])
+
+        #expect(launches.entries.count == 1)
+        #expect(launches.entries.first?.file.path == dir.path)
+        #expect(state.watchNotice.notice?.text.contains("ファイルをそのまま") == true)
+    }
+
     // MARK: - 複数の本を選んで開く（1 回の open にまとめる）
 
     final class ManyLaunches { var entries: [(files: [URL], viewer: URL)] = [] }

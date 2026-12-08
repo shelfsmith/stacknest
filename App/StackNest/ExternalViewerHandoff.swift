@@ -44,6 +44,10 @@ struct ExternalViewerHandoff {
     /// G60 §5.9（2026-10-08 作者の決定）: 中継の本を渡せたら、その本の先読みを始める（127.0.0.1 の口の中継が持つ
     /// 先読み係。範囲は設定に従う。前に渡した本の先読みは止まる）。引数は中継の id と開くページ。
     var startRelayPrefetch: @MainActor (_ relayID: String, _ focus: Int) async -> Void
+    /// G74 最終レビュー: ローカルの本のページ数を読む（`prepareLocal`）。試験は取り消されるまで待つ読み手に差し替える。
+    var localPageCount: @MainActor (_ book: BookRow, _ userExtensions: UserExtensionMap) async throws -> Int = { book, ext in
+        try await BookContentFactory.make(for: book, userExtensions: ext).pageCount
+    }
 
     static var live: ExternalViewerHandoff {
         ExternalViewerHandoff(
@@ -75,6 +79,8 @@ struct ExternalViewerHandoff {
         case launchFailed(String)
         /// このウィンドウが解錠していない（または解錠後に変えられた）ロックの書庫。何も開かない。
         case libraryLocked
+        /// G74 最終レビュー: 用意の途中で取り消された。呼び出し側は何もしない（ファイルで開かない・理由も出さない）。
+        case cancelled
 
         /// 画面に出す理由（「…ため、…で開きました（理由）」の括弧の中）。
         var reason: String {
@@ -91,6 +97,9 @@ struct ExternalViewerHandoff {
                 return message
             case .libraryLocked:
                 return String(localized: "ライブラリのパスワードが変更されました。解錠し直してください。")
+            case .cancelled:
+                // 画面には出さない（呼び出し側は取り消しを知らせない）。
+                return ""
             }
         }
     }
@@ -158,10 +167,14 @@ struct ExternalViewerHandoff {
         let pageCount: Int
         do {
             // 渡す前の「読めるか」の確認（AppState.servesPagesByReference）と同じ一覧で読む（gzip の tar を読むかが一覧で決まる）。
-            pageCount = try await BookContentFactory.make(for: book, userExtensions: userExtensions).pageCount
+            pageCount = try await localPageCount(book, userExtensions)
         } catch {
+            // G74 最終レビュー: 取り消しは「ページ数を読めませんでした」（＝ファイルのまま開く）にしない。
+            if Cancellation.isCancellation(error) || Task.isCancelled { return .failure(.cancelled) }
             return .failure(.pageCountUnavailable)
         }
+        // G74 最終レビュー: 取り消しに気づかずに遅れて返ったページ数では、鍵を出さない・渡さない。
+        if Task.isCancelled { return .failure(.cancelled) }
         guard pageCount > 0 else { return .failure(.pageCountUnavailable) }
         // G25d: ロックの値は発行の直前に読み、「このウィンドウが検証したハッシュ」と一致するときだけ結び付ける
         // （ページ数の待ちの間に外部から施錠・変更されうる）。有って違うなら発行しない。

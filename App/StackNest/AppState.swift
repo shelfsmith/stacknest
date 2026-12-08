@@ -1662,6 +1662,13 @@ final class AppState {
                             presentLockedHandoff(failure)
                             break bookLoop
                         }
+                        // G74 最終レビュー: 取り消しは何もしない（ファイルで開かない・理由も出さない）。この経路は
+                        // `beginOpen` を通らないので、外す「開き中」も無い。
+                        if failure == .cancelled {
+                            Self.logger.debug("openInExternalViewerSyncing: cancelled bookID=\(book.id, privacy: .public)")
+                            if Task.isCancelled { break bookLoop }
+                            continue
+                        }
                         guard openFileAfterFailedHandoff(book, failure: failure) else { break bookLoop }
                         markAsRead(book: book)
                     }
@@ -1676,13 +1683,19 @@ final class AppState {
         }
         // 止まる前に用意できた本は渡す（1 冊ずつ渡していたときも、止まる前の本は開いていた。窓を閉じていれば、渡す直前の
         // 確かめ直しが断る）。
-        batcher.finish()
+        // G74 最終レビュー: 取り消されたなら、まだ渡していない本も渡さない（取り消した後に外部ビューアを開かない）。
+        if Task.isCancelled {
+            batcher.discard()
+        } else {
+            batcher.finish()
+        }
     }
 
     /// 複数の本を渡す途中で、残りの本を扱わないか: 窓を閉じた（ライブラリの配信が止まった）・渡す途中で止まった（施錠に
     /// 気づいた・ファイルを開けなかった）。
     private func handoffInterrupted(_ batcher: HandoffBatcher) -> Bool {
-        isClosing || database == nil || batcher.stopped
+        // G74 最終レビュー: 取り消されたら残りの本も扱わない（取り消された判定のままファイルで開かない）。
+        isClosing || database == nil || batcher.stopped || Task.isCancelled
     }
 
     /// 1 回の `open` にまとめて渡す、同じビューアへの本（選んだ順）。
@@ -1743,6 +1756,15 @@ final class AppState {
 
         /// 終わり: 残りを渡す（タイマーは止める）。
         func finish() { flush() }
+
+        /// G74 最終レビュー: 取り消し。まだ渡していない本は渡さず、この後に来た本も加えない（タイマーも止める）。
+        func discard() {
+            timer?.cancel()
+            timer = nil
+            startedAt = nil
+            batches = []
+            stopped = true
+        }
     }
 
     /// 用意した本をビューアごとに渡す。渡せなかった本はファイルのまま開く。施錠に気づいたら（用意の後に施錠された）その本は
