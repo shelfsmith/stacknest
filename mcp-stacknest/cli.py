@@ -23,13 +23,14 @@ _SEARCH_QUERY_ERRORS = {
     "search_timed_out": "The search took too long (limit: 2 seconds per search).",
     "path_not_allowed": "Searching by path isn't allowed on this connection (path: needs the admin tier).",
 }
-# the CLI prefixes the line with its own language's word for "Error"
-_SEARCH_ERROR_LINE = re.compile(r"^(?:エラー|Error): (?P<msg>.*) \[(?P<code>[a-z_]+)\]$")  # l10n:ignore CLI output prefix
+# the CLI prefixes the line with its own language's word for "Error" (any prefix up to the first ": ")
+_SEARCH_ERROR_LINE = re.compile(r"^[^:\n]+: (?P<msg>.*) \[(?P<code>[a-z_]+)\]$")
 
 
 def _english_search_error(stderr: str) -> str:
     """Rewrite a regex search error line to English using its trailing code; anything else is returned unchanged."""
-    m = _SEARCH_ERROR_LINE.match(stderr.strip())
+    lines = [ln for ln in stderr.splitlines() if ln.strip()]
+    m = _SEARCH_ERROR_LINE.match(lines[-1].strip()) if lines else None
     if not m or m.group("code") not in _SEARCH_QUERY_ERRORS:
         return stderr
     code = m.group("code")

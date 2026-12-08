@@ -676,3 +676,17 @@ def test_error_without_known_code_is_unchanged(monkeypatch):
     with pytest.raises(cli.StacknestError) as e:
         cli.run(["libraries", "--json"])
     assert e.value.stderr == "エラー: サーバが HTTP 500 を返しました。 [not_a_code]\n"
+
+
+def test_regex_search_error_on_last_line_of_multiline_stderr(monkeypatch):
+    _fake_failing_run(monkeypatch, "warn: x\nエラー: パターンが空です [empty_pattern]\n")
+    with pytest.raises(cli.StacknestError) as e:
+        cli.list_books("M", query="//")
+    assert e.value.stderr == "The pattern is empty. [empty_pattern]"
+
+
+def test_error_line_without_code_is_unchanged(monkeypatch):
+    _fake_failing_run(monkeypatch, "エラー: サーバに接続できません。\n")
+    with pytest.raises(cli.StacknestError) as e:
+        cli.run(["libraries", "--json"])
+    assert e.value.stderr == "エラー: サーバに接続できません。\n"
