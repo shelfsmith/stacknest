@@ -7,6 +7,12 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 > **About versioning:** Tagged releases start at `0.8.0`. Earlier work was developed by phase (2.1–2.6) without explicit version numbers. The history before tagging is summarized under "Before 0.8.0 (phase-based, untagged)" at the end of this file.
 
+## [Unreleased]
+
+### Added
+
+- Books can now be found with regular expressions. In the search field (the app, the remote app and the Web), the HTTP API's `q`, the CLI and MCP, write `/pattern/` or `field:/pattern/` terms (`title`, `author`, `genre`, `series`, `keywordA`–`keywordC`, `neta`, `memo`, `filename`, `path`) separated by spaces to show the books that match every term. Matching is case-insensitive. `path:` (the full path) works only in the local app and on connections with Admin permission. Limits are 256 characters per term, 1,024 in total and 2 seconds per search; mistakes and stopped searches are reported as a message (HTTP returns 400 with a `code`). Regex search needs the server to be 0.18.2 or later.
+
 ## [0.18.1] - 2026-12-07 — Small fixes and test reliability (Phase G70–G73)
 
 > The first version delivered by the in-app update after 0.18.0. It holds no large behavior changes, only small fixes and documentation upkeep.

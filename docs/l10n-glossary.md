@@ -68,6 +68,8 @@ App の文字列カタログは **1 つの日本語キーに 1 つの英訳**し
 | 検索／並び替え | Search／Sort By（App のメニュー）・Sort（Web） | §4 |
 | 正規表現 | regular expression | G76 の検索（`/…/`）。文の中では小文字。「正規表現が正しくありません」は The regular expression is invalid. |
 | パターン | pattern | 正規表現の `/` と `/` の間。「パターンが空です」は The pattern is empty. |
+| 列名（正規表現の検索の） | field／field name | G76。`列名:/パターン/` は `field:/pattern/`。「検索できない列名です」は Unknown field name. 列名そのもの（`title`・`keywordA` など）は識別子で訳さない |
+| フルパス | full path | G76。`path:` の説明。ヘルプの列名の行は Full path |
 | グリッド／リスト／カラム | Grid／List／Column | |
 | 表示 | View | 設定のタブ名・ツールバーの表示切替 Picker（ヘルプの Settings ▸ View と一致） |
 | 表示モード | View Mode | App・Web 共通 |
