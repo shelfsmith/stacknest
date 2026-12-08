@@ -9,8 +9,9 @@ struct SiblingFetchOutcomeTests {
     @Test func lockedIsLocked() {
         #expect(RemoteClientError.libraryLocked.siblingFetchOutcome == .locked)
     }
-    @Test func cancelledIsNoSibling() {
-        #expect(RemoteClientError.cancelled.siblingFetchOutcome == .noSibling)
+    /// G74: 取り消しは「次の巻なし」ではない（呼び手は何も表示しない）。
+    @Test func cancelledIsCancelled() {
+        #expect(RemoteClientError.cancelled.siblingFetchOutcome == .cancelled)
     }
     @Test func notFoundIsUnavailable() {
         #expect(RemoteClientError.notFound.siblingFetchOutcome == .unavailable)

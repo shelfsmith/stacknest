@@ -2621,15 +2621,17 @@ final class RemoteLibraryState {
                 libraryUUID: libraryUUID, bookID: bookID,
                 direction: direction == .next ? "next" : "prev", libraryToken: libraryToken)
         } catch let e as RemoteClientError {
-            // G54-S3e 最終レビュー: `.cancelled` だけ「次（前）の巻なし」。それ以外の本当の失敗
-            // （オフライン・タイムアウト・サーバ障害・404 等）を黙って「なし」にしない——窓は今の本のまま「開けません」。
+            // G54-S3e 最終レビュー: 本当の失敗（オフライン・タイムアウト・サーバ障害・404 等）を黙って
+            // 「なし」にしない——窓は今の本のまま「開けません」。
+            // G74 Task 1: 取り消しは `.noSibling` ではなく `.cancelled` に分類される。Task 3a で
+            // 何もしない扱いに直すまでは、今までどおり「なし」と同じに返す。
             // G54-S3e smoke fix: 404 は「該当なし」ではなくサーバ側が書庫を閉じた/本が無くなったことを
             // 意味する（`siblingFetchOutcome` 参照）。
             switch e.siblingFetchOutcome {
             case .locked:
                 presentRemoteError(e)
                 return .failed
-            case .noSibling:
+            case .noSibling, .cancelled:
                 return .noSibling
             case .unavailable:
                 return .failed
@@ -2785,7 +2787,8 @@ final class RemoteLibraryState {
     /// 取れない未 DL の巻は「開けません」で留まる（以前は nil ＝「次の巻なし」）。テキスト EPUB へ渡すときは
     /// manifest を引き継ぐ。
     /// G54-S3e 最終レビュー: `adjacentVolume` が投げた本当の失敗（オフライン・タイムアウト・サーバ障害・404 等）も
-    /// 「次の巻なし」ではなく「開けません」——`.cancelled` だけ「なし」として扱う。
+    /// 「次の巻なし」ではなく「開けません」。
+    /// G74 Task 1: 取り消し（`SiblingFetchOutcome.cancelled`）は Task 3a まで今までどおり「なし」と同じ扱い。
     /// G54-S3e smoke fix: 404（サーバが書庫を閉じた/本が無くなった）は「該当なし」ではない
     /// （`siblingFetchOutcome` 参照）。
     private func resolveRemoteVolume(after bookID: Int, direction: String) async -> VolumeLoad? {
@@ -2801,7 +2804,7 @@ final class RemoteLibraryState {
             case .locked:
                 presentRemoteError(e)
                 return .unavailable(note: VolumeHandover.unavailableNote(forward: forward))
-            case .noSibling:
+            case .noSibling, .cancelled:
                 return nil
             case .unavailable:
                 return .unavailable(note: VolumeHandover.unavailableNote(forward: forward))

@@ -366,9 +366,22 @@ public struct RemoteLibraryClient: Sendable {
     /// （ダウンロードの即時キャンセル用。バイトストリームは MainActor 外で回るため、呼び出し側は
     /// スレッド安全なトークンを渡すこと。Task.isCancelled には依存しない）。
     /// 中断・失敗のどの経路でも一時ファイルは残さない。
+    /// G74: 上位の Task の取り消しで URLSession が投げる `URLError(.cancelled)` だけを
+    /// `RemoteClientError.cancelled` に写す（ほかの `URLError` は今までどおりそのまま投げる）。
     public func bookFile(libraryUUID: String, bookID: Int, libraryToken: String?,
                          onProgress: (@Sendable (Double) -> Void)?,
                          shouldCancel: (@Sendable () -> Bool)? = nil) async throws -> URL {
+        do {
+            return try await streamBookFile(libraryUUID: libraryUUID, bookID: bookID, libraryToken: libraryToken,
+                                            onProgress: onProgress, shouldCancel: shouldCancel)
+        } catch let e as URLError where e.code == .cancelled {
+            throw RemoteClientError.cancelled
+        }
+    }
+
+    private func streamBookFile(libraryUUID: String, bookID: Int, libraryToken: String?,
+                                onProgress: (@Sendable (Double) -> Void)?,
+                                shouldCancel: (@Sendable () -> Bool)?) async throws -> URL {
         let url = makeURL("libraries/\(libraryUUID)/books/\(bookID)/file")
         // サーバは全ファイルをメモリに読んでから応答するため最初のバイトまで 10s を超え得る（上の非進捗版と同様）。
         let req = request(url, libraryToken: libraryToken, timeout: 120)

@@ -50,8 +50,11 @@ extension RemoteClientError {
     public enum SiblingFetchOutcome: Equatable, Sendable {
         /// 錠の失効。呼び出し側が `presentRemoteError` で処理する（今までどおり）。
         case locked
-        /// 「次（前）の巻なし」と同じ扱い。`.cancelled` は上位の Task 打ち切り（追い越されただけ）。
+        /// 「次（前）の巻なし」と同じ扱い。
         case noSibling
+        /// G74: 上位の Task 打ち切り（利用者の取り消し・追い越し）。G21 #4・G54-S3e では `.noSibling` に
+        /// 写していたが、それでは取り消しが「次の巻なし」に化けるので分ける。呼び手は何も表示しない。
+        case cancelled
         /// それ以外（オフライン・タイムアウト・サーバ障害・デコード失敗・`.notFound` 等）。本当の失敗であり
         /// 「次の巻なし」と黙って区別なく扱わない——「開けません」で留まる。
         /// G54-S3e smoke fix: `.notFound` は「該当なし」ではない——サーバは隣接巻なしを常に
@@ -66,7 +69,7 @@ extension RemoteClientError {
     public var siblingFetchOutcome: SiblingFetchOutcome {
         switch self {
         case .libraryLocked: return .locked
-        case .cancelled: return .noSibling
+        case .cancelled: return .cancelled
         default: return .unavailable
         }
     }
