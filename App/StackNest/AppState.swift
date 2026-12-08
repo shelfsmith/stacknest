@@ -1306,39 +1306,37 @@ final class AppState {
         let identity = ViewerIdentity.local(bundlePath: bundleURL.path, bookID: book.id)
         guard ViewerWindowRegistry.shared.beginOpen(identity) else { return }
         Task { @MainActor in
-            do {
-                let prepared = try await self.prepareEPUBReader(book)
-                // G74: 用意ができた後で取り消されていたら窓を出さない（後から窓が開かない）。
-                if Task.isCancelled {
-                    prepared.reader.tearDown()
-                    ViewerWindowRegistry.shared.cancelOpen(identity)
-                    Self.logger.debug("openEPUBReader: cancelled after preparing bookID=\(book.id, privacy: .public)")
-                    return
-                }
-                let controller = EPUBReaderWindowController(prepared: prepared, suppressResumeDialog: resumeDirect)
-                self.wireEPUBWindow(controller)
-                ViewerWindowRegistry.shared.finishOpen(identity, controller: controller)
-                controller.present()
-                self.markAsRead(book: book)   // 画像本と同じ: 開いたら unseen=0・play_date=now
-            } catch is CancellationError {
-                // G72 N9 (3): 取り消しは「開けない本」ではない。外部ビューアへ逃がさず、エラーも出さずにやめる。
-                ViewerWindowRegistry.shared.cancelOpen(identity)
-                Self.logger.info("openEPUBReader: cancelled bookID=\(book.id, privacy: .public)")
-            } catch where Cancellation.isCancellation(error) || Task.isCancelled {
-                // G74: CancellationError 以外の形の取り消し（URLError(.cancelled) など）や、取り消された後の失敗も
-                // 「開けない本」にしない。外部ビューアへ逃がさない。
-                ViewerWindowRegistry.shared.cancelOpen(identity)
-                Self.logger.debug("openEPUBReader: cancelled bookID=\(book.id, privacy: .public)")
-            } catch {
-                // G48-2 最終レビュー B: 以前（画像本の BookContentFactory.make と同じ作法）は
-                // 内蔵での開封に失敗すると外部ビューアへフォールバックしていた。ここで
-                // self.error を出すだけにすると、以前は開けていたケース（renderer 側の
-                // 一時的な失敗等）でも本が一切開けなくなる。ログに理由を残した上で
-                // 外部ビューアへフォールバックする。
-                ViewerWindowRegistry.shared.cancelOpen(identity)
-                Self.logger.warning("openEPUBReader: makeReaderView failed for bookID=\(book.id, privacy: .public) path=\(path, privacy: .public): \(error.localizedDescription, privacy: .public) → falling back to external viewer")
-                self.openInExternalViewer([book])
+            await self.runEPUBReaderOpen(book, path: path, identity: identity, resumeDirect: resumeDirect) {
+                try await self.prepareEPUBReader(book)
             }
+        }
+    }
+
+    /// `openEPUBReader` の保持されない Task の中身（G74 で試験のため切り出した。reader の用意は `prepare` で差し替えられる）。
+    /// `identity` は呼び出し元が `beginOpen` 済みであること。
+    /// G72 N9 (3) / G74: 取り消し（用意ができた後の取り消しも含む）は「開けない本」ではない。外部ビューアへ逃がさず、
+    /// 窓も出さず、エラーも出さずに、開き中の登録を外してやめる。
+    func runEPUBReaderOpen(_ book: BookRow, path: String, identity: ViewerIdentity, resumeDirect: Bool,
+                           prepare: () async throws -> EPUBReaderWindowController.PreparedBook) async {
+        switch await BuiltInOpenSteps.prepareReader(prepare) {
+        case .ready(let prepared):
+            let controller = EPUBReaderWindowController(prepared: prepared, suppressResumeDialog: resumeDirect)
+            wireEPUBWindow(controller)
+            ViewerWindowRegistry.shared.finishOpen(identity, controller: controller)
+            controller.present()
+            markAsRead(book: book)   // 画像本と同じ: 開いたら unseen=0・play_date=now
+        case .cancelled:
+            ViewerWindowRegistry.shared.cancelOpen(identity)
+            Self.logger.debug("openEPUBReader: cancelled bookID=\(book.id, privacy: .public)")
+        case .failed(let error):
+            // G48-2 最終レビュー B: 以前（画像本の BookContentFactory.make と同じ作法）は
+            // 内蔵での開封に失敗すると外部ビューアへフォールバックしていた。ここで
+            // self.error を出すだけにすると、以前は開けていたケース（renderer 側の
+            // 一時的な失敗等）でも本が一切開けなくなる。ログに理由を残した上で
+            // 外部ビューアへフォールバックする。
+            ViewerWindowRegistry.shared.cancelOpen(identity)
+            Self.logger.warning("openEPUBReader: makeReaderView failed for bookID=\(book.id, privacy: .public) path=\(path, privacy: .public): \(error.localizedDescription, privacy: .public) → falling back to external viewer")
+            openInExternalViewer([book])
         }
     }
 
@@ -1404,7 +1402,8 @@ final class AppState {
         }
         guard EPUBAdapter.renderer != nil else { return .reopen(sibling) }
         let kind = await SiblingVolumeKind.probeLocal(path: path, reader: EPUBAdapter.reader).kind
-        // G74: 判定の途中で取り消されると、判定は「テキストでない」に倒れうる。`.reopen` で窓を閉じない。
+        // G74: 判定の途中で取り消されると、`probeLocal` は確かめられなかった .epub を `.textEPUB` として返す。
+        // そのまま進めると EPUB の reader を用意し始めるので、取り消しならここでやめる。
         if Task.isCancelled { return .cancelled }
         guard kind == .textEPUB else { return .reopen(sibling) }
         do {
@@ -1464,12 +1463,14 @@ final class AppState {
         reloadSidebarCounts()
     }
 
-    private enum VolumeDirection { case next, prev }
+    enum VolumeDirection { case next, prev }
 
     /// 次/前の巻を解決する。content 化に失敗したら nil。
     /// G54-S3c: 次の巻がテキスト EPUB なら `.openInEPUBReader`（画像ビューアでは 0 ページになって止まっていた）。
     /// 画像本 EPUB は判定で開いた handle をそのまま使う（同じ本を 2 回開かない）。
-    private func resolveVolume(_ cur: BookRow, direction: VolumeDirection) async -> VolumeLoad? {
+    /// G74: 試験のため internal にし、判定に使う EPUB の読み手（既定は `EPUBAdapter.reader`）を差し替えられるようにした。
+    func resolveVolume(_ cur: BookRow, direction: VolumeDirection,
+                       reader: (any EPUBReading)? = EPUBAdapter.reader) async -> VolumeLoad? {
         guard let db = database else { return nil }
         let sibling: BookRow?
         switch direction {
@@ -1484,7 +1485,11 @@ final class AppState {
                Self.probeReadable(URL(fileURLWithPath: path)), forward: direction == .next) {
             return .unavailable(note: note)
         }
-        let probe = await SiblingVolumeKind.probeLocal(path: next.path, reader: EPUBAdapter.reader)
+        let probe = await SiblingVolumeKind.probeLocal(path: next.path, reader: reader)
+        // G74 Task 4 レビュー: 判定の途中で取り消されると、`probeLocal` は確かめられなかった .epub を
+        // `.textEPUB` として返す。そのまま `.openInEPUBReader` を返すと、画像ビューアを閉じて EPUB の窓を開いてしまう
+        // （取り消しの後に窓が開く）。取り消しなら何もせず今の巻に留まる。
+        if Task.isCancelled { return .cancelled }
         if probe.kind == .textEPUB { return .openInEPUBReader(next) }
         guard let content = try? SiblingVolumeKind.content(
             reusing: probe.imageBook, orMake: { try BookContentFactory.make(for: next) }) else { return nil }

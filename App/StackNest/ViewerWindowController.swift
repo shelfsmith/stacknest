@@ -67,7 +67,8 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
     private var autoAdvanceTimer: Timer?
     /// 巻スワップ中フラグ。await content.pageCount 中はあらゆる入力/自動進行を無効化し、
     /// 旧 model と新 content が混在する瞬間を作らない（atomic swap を保証する）。
-    private var isSwapping = false
+    /// G74: 試験が巻送りの受付が戻ったかを見るため読み取りだけ internal。
+    private(set) var isSwapping = false
     /// 前回の読書位置（lastPage）。> 0 の場合のみ present() でダイアログを表示する。
     private let resumeLastPage: Int
     /// G26 最終レビュー Important #1: **この巻を開いた時点で保存されていた**読書位置。
@@ -1308,7 +1309,20 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
         var options = model.options
         options.pageDirection = nv.book.pageDirection ?? ViewerSettings.shared.pageDirection
         let state = nv.state
-        let pageCount = (try? await nv.content.pageCount) ?? 0
+        let pageCount: Int
+        do {
+            pageCount = try await nv.content.pageCount
+        } catch where Cancellation.isCancellation(error) || Task.isCancelled {
+            // G74 Task 4 レビュー: 取り消しは「次の巻を開けません（0ページ）」にしない。何も出さず今の巻のまま。
+            isSwapping = false
+            return
+        } catch {
+            pageCount = 0
+        }
+        if Task.isCancelled {
+            isSwapping = false
+            return
+        }
         // Phase 2.6b-2 T-B: 0-page ならスワップを中断し HUD ノートで通知する。
         // 0-page の ViewerModel をインストールすると空白ビューアになるため、
         // openInBuiltInViewer のガードと同じ方針で早期リターンする。

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
+import AppKit
 import Testing
 import Foundation
 import AppCore
 import EPUBAdapter
+import LibraryServerAPI
 import LibraryStore
 import RemoteClient
 import StackroomFormat
@@ -322,5 +324,214 @@ struct LocalOpenCancellationTests {
             of: G74FakeContent(step: .fail(BookContentError.invalidPath("broken")))) else {
             Issue.record("expected .threw"); return
         }
+    }
+
+    // MARK: - fix round 1: EPUB の窓の reader の用意（openEPUBReader / openOffline が使う）
+
+    final class Prepares { var reader: FakeEPUBReader? }
+
+    /// 取り消されるまで待ってから用意できた reader を返す（取り消しに気づかない用意の遅い成功）。
+    func lateSuccessPrepare(_ book: BookRow, entered: G74Entered, box: Prepares)
+        -> () async throws -> EPUBReaderWindowController.PreparedBook {
+        return {
+            await g74HoldUntilCancelled(entered)
+            let reader = FakeEPUBReader()
+            box.reader = reader
+            return EPUBReaderWindowController.PreparedBook(book: book, reader: reader, resumeLocator: nil, persist: { _ in })
+        }
+    }
+
+    @Test("reader を用意できた後で取り消されていたら .cancelled で、reader は外す（後から窓を開かない）")
+    func prepareReaderLateSuccessAfterCancelIsCancelled() async throws {
+        let entered = G74Entered()
+        let box = Prepares()
+        let prepare = lateSuccessPrepare(.g51Fixture(id: 1, title: "t"), entered: entered, box: box)
+        let task = Task { @MainActor () -> Bool in
+            if case .cancelled = await BuiltInOpenSteps.prepareReader(prepare) { return true }
+            return false
+        }
+        try await waitUntil { entered.value }
+        task.cancel()
+        #expect(await task.value, "expected .cancelled")
+        #expect(box.reader?.calls.contains("tearDown") == true, "用意した reader を外す")
+    }
+
+    @Test("reader の用意が取り消しの形の失敗を投げたら .cancelled、本当の失敗は .failed")
+    func prepareReaderErrors() async {
+        for error: any Error & Sendable in [URLError(.cancelled), RemoteClientError.cancelled, CancellationError()] {
+            guard case .cancelled = await BuiltInOpenSteps.prepareReader({ throw error }) else {
+                Issue.record("expected .cancelled for \(error)"); continue
+            }
+        }
+        guard case .failed = await BuiltInOpenSteps.prepareReader({ throw EPUBAdapterError.cannotOpen("broken") }) else {
+            Issue.record("expected .failed"); return
+        }
+    }
+
+    @Test("EPUB の窓の用意の後で取り消されていたら、窓を出さず、外部ビューアへも逃がさず、もう一度開ける")
+    func epubReaderLateSuccessAfterCancelStaysQuiet() async throws {
+        let env = try makeEnv(path: "book.epub"); defer { env.cleanup() }
+        let entered = G74Entered()
+        let box = Prepares()
+        let prepare = lateSuccessPrepare(env.book, entered: entered, box: box)
+        #expect(ViewerWindowRegistry.shared.beginOpen(env.identity))
+        let path = try #require(env.book.path)
+        let task = Task { @MainActor in
+            await env.state.runEPUBReaderOpen(env.book, path: path, identity: env.identity, resumeDirect: false,
+                                              prepare: prepare)
+        }
+        try await waitUntil { entered.value }
+        task.cancel()
+        await task.value
+
+        #expect(box.reader?.calls.contains("tearDown") == true, "用意した reader を外す")
+        #expect(env.handoffs.lastReads == 0, "外部ビューアへ逃がさない")
+        #expect(env.state.error == nil)
+        #expect(ViewerWindowRegistry.shared.frontIfPresent(env.identity) == false, "窓も開き中の登録も残らない")
+        #expect(ViewerWindowRegistry.shared.beginOpen(env.identity), "取り消した後に同じ本をもう一度開ける")
+    }
+
+    @Test("EPUB の窓の用意に失敗（取り消しではない）したら今までどおり外部ビューアへ逃がす")
+    func epubReaderFailureStillFallsBackToExternal() async throws {
+        let env = try makeEnv(path: "book.epub"); defer { env.cleanup() }
+        #expect(ViewerWindowRegistry.shared.beginOpen(env.identity))
+        let path = try #require(env.book.path)
+        await env.state.runEPUBReaderOpen(env.book, path: path, identity: env.identity, resumeDirect: false) {
+            throw EPUBAdapterError.cannotOpen("broken")
+        }
+        #expect(env.handoffs.lastReads == 1)
+        #expect(env.state.error != nil)
+        #expect(ViewerWindowRegistry.shared.beginOpen(env.identity), "開き中の登録は外れている")
+    }
+
+    // MARK: - fix round 1: 画像ビューアの巻送り（resolveVolume / resolveOfflineVolume）
+
+    /// 1 巻（今の巻）と、ファイルの実体がある 2 巻の .epub を持つローカルの書庫。
+    func makeSeriesEnv() throws -> (Env, BookRow) {
+        let env = try makeEnv(path: "unused")
+        let epub = env.base.appendingPathComponent("vol2.epub")
+        try Data("not really an epub".utf8).write(to: epub)
+        let db = try #require(env.state.database)
+        for (id, vol, path) in [(10, 1.0, nil), (11, 2.0, epub.path)] as [(Int, Double, String?)] {
+            try db.insertBook(BookRecord(
+                id: id, title: "S \(id)", author: nil, genre: nil,
+                path: path, dateAdded: Date(timeIntervalSince1970: 100), playDate: nil,
+                bookType: 0, fileType: 0, pages: nil, myRate: 0, unseen: false,
+                keywordA: nil, keywordB: nil, keywordC: nil, neta: nil))
+            try db.updateBook(id: id, patch: BookPatch(series: "S", volume: vol))
+        }
+        return (env, try #require(try db.fetchBook(id: 10)))
+    }
+
+    @Test("ローカルの巻送りで、次の巻（.epub）の判定の途中で取り消すと .cancelled（EPUB の窓へ回さない）")
+    func localVolumeProbeCancelledIsCancelled() async throws {
+        let (env, cur) = try makeSeriesEnv(); defer { env.cleanup() }
+        let reader = G74FakeEPUBReader(step: .holdThenThrowCancellation)
+        let task = Task { @MainActor in await env.state.resolveVolume(cur, direction: .next, reader: reader) }
+        try await waitUntil { reader.entered.value }
+        task.cancel()
+        guard case .cancelled = await task.value else { Issue.record("expected .cancelled"); return }
+    }
+
+    @Test("ローカルの巻送りで、判定に失敗（取り消しではない）した .epub は今までどおり EPUB の窓へ")
+    func localVolumeProbeFailureStillOpensTheEPUBReader() async throws {
+        let (env, cur) = try makeSeriesEnv(); defer { env.cleanup() }
+        let reader = G74FakeEPUBReader(step: .fail(EPUBAdapterError.cannotOpen("broken")))
+        guard case .openInEPUBReader(let row) = await env.state.resolveVolume(cur, direction: .next, reader: reader) else {
+            Issue.record("expected .openInEPUBReader"); return
+        }
+        #expect(row.id == 11)
+    }
+
+    /// 1 巻と 2 巻（.epub）をダウンロード済みのオフラインの保存先。
+    func makeOfflineStore() throws -> (OfflineStore, UUID, String, URL) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("g74-offline-\(UUID().uuidString)")
+        let store = OfflineStore(baseDirectory: dir)
+        let sid = UUID()
+        let lib = UUID().uuidString
+        for vol in [1, 2] {
+            let detail = BookDetailDTO(id: vol, title: "S \(vol)", author: nil, genre: nil, path: nil,
+                dateAdded: Date(timeIntervalSince1970: 0), playDate: nil, bookType: 0, fileType: 2,
+                pages: nil, rating: 0, unseen: true, keywordA: nil, keywordB: nil, keywordC: nil,
+                neta: nil, memo: nil, series: "S", volume: Double(vol), coverImageName: nil,
+                coverCropRectJSON: nil, pageDirection: nil)
+            try store.save(detail, serverID: sid, libraryUUID: lib, libraryName: "L",
+                           fileExtension: "epub", fileData: Data("not really an epub".utf8), coverData: nil)
+        }
+        return (store, sid, lib, dir)
+    }
+
+    @Test("オフラインの巻送りで、次の巻（.epub）の判定の途中で取り消すと .cancelled（EPUB の窓へ回さない）")
+    func offlineVolumeProbeCancelledIsCancelled() async throws {
+        let (store, sid, lib, dir) = try makeOfflineStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let reader = G74FakeEPUBReader(step: .holdThenThrowCancellation)
+        let cur = BookRow.g51Fixture(id: 1, title: "S 1", series: "S", volume: 1)
+        let task = Task { @MainActor in
+            await OfflineLibraryView.resolveOfflineVolume(store: store, serverID: sid, libraryUUID: lib,
+                                                          current: cur, direction: .next, reader: reader)
+        }
+        try await waitUntil { reader.entered.value }
+        task.cancel()
+        guard case .cancelled = await task.value else { Issue.record("expected .cancelled"); return }
+    }
+
+    @Test("オフラインの巻送りで、判定に失敗（取り消しではない）した .epub は今までどおり EPUB の窓へ")
+    func offlineVolumeProbeFailureStillOpensTheEPUBReader() async throws {
+        let (store, sid, lib, dir) = try makeOfflineStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let reader = G74FakeEPUBReader(step: .fail(EPUBAdapterError.cannotOpen("broken")))
+        let cur = BookRow.g51Fixture(id: 1, title: "S 1", series: "S", volume: 1)
+        guard case .openInEPUBReader(let row) = await OfflineLibraryView.resolveOfflineVolume(
+            store: store, serverID: sid, libraryUUID: lib, current: cur, direction: .next, reader: reader) else {
+            Issue.record("expected .openInEPUBReader"); return
+        }
+        #expect(row.id == 2)
+    }
+
+    // MARK: - fix round 1: 画像ビューアの巻の差し替え（performSwap のページ数）
+
+    private struct PNGContent: BookContent {
+        var pageCount: Int { get async throws { 3 } }
+        func imageData(at page: Int) async throws -> Data { Self.png }
+        static let png: Data = {
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8, bitsPerSample: 8,
+                                       samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                       colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            return rep.representation(using: .png, properties: [:])!
+        }()
+    }
+
+    private func makeViewer(nextContent: G74FakeContent) async throws -> ViewerWindowController {
+        let next = NextVolume(content: nextContent, book: .g51Fixture(id: 2, title: "t2"),
+                              state: ResolvedViewerState(spreadEnabled: false, coverOffset: false, lastPage: 0, overrides: [:]))
+        let c = ViewerWindowController(
+            content: PNGContent(), book: .g51Fixture(id: 1, title: "t"), pageCount: 3,
+            options: ViewerOptions(pageDirection: .leftToRight, endOfBookBehavior: .stop),
+            initialState: ResolvedViewerState(spreadEnabled: false, coverOffset: false, lastPage: 0, overrides: [:]),
+            loadNextVolume: { _ in .swap(next) }, loadPrevVolume: { _ in nil },
+            persistState: { _, _, _, _, _ in },
+            persistPageOverride: { _, _, _ in },
+            suppressResumeDialog: true)
+        try await waitUntil { !c.hasPendingDisplay }
+        return c
+    }
+
+    @Test("巻の差し替えで次の巻のページ数が取り消しで終わったら、「0ページ」を出さずに今の巻のまま")
+    func swapPageCountCancelledStaysQuiet() async throws {
+        let content = G74FakeContent(step: .fail(RemoteClientError.cancelled))
+        let c = try await makeViewer(nextContent: content)
+        c.perform(.nextVolume)
+        try await waitUntil { content.entered.value && !c.isSwapping }
+        #expect(c.lastHUDNote == nil, "取り消しは「次の巻を開けません（0ページ）」にしない")
+    }
+
+    @Test("巻の差し替えで次の巻が 0 ページなら、今までどおり「次の巻を開けません（0ページ）」")
+    func swapZeroPagesStillSaysSo() async throws {
+        let content = G74FakeContent(step: .succeed, pages: 0)
+        let c = try await makeViewer(nextContent: content)
+        c.perform(.nextVolume)
+        try await waitUntil { c.lastHUDNote != nil }
+        #expect(c.lastHUDNote == "次の巻を開けません（0ページ）")
     }
 }

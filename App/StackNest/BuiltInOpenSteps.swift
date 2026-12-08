@@ -64,4 +64,31 @@ enum BuiltInOpenSteps {
         if Task.isCancelled { return .cancelled }
         return .ready(pageCount: pageCount, damageNote: damageNote)
     }
+
+    /// EPUB の窓の reader の用意（`makeReaderView` など）の結果。
+    enum ReaderPreparation {
+        case ready(EPUBReaderWindowController.PreparedBook)
+        /// 用意に失敗した（取り消しではない）。呼び手は今までどおり外部ビューアへ。
+        case failed(any Error)
+        /// 取り消された。用意ができた後で取り消されていたら、ここで reader を外してから返す（後から窓を開かない）。
+        case cancelled
+    }
+
+    /// EPUB の窓の reader を用意する。取り消しは `.cancelled` に分ける。
+    @MainActor
+    static func prepareReader(_ prepare: () async throws -> EPUBReaderWindowController.PreparedBook) async
+        -> ReaderPreparation {
+        do {
+            let prepared = try await prepare()
+            // 取り消しに気づかない用意が遅れて終わっても、窓に載せずに外す（後から窓を開かない）。
+            if Task.isCancelled {
+                prepared.reader.tearDown()
+                return .cancelled
+            }
+            return .ready(prepared)
+        } catch {
+            if Cancellation.isCancellation(error) || Task.isCancelled { return .cancelled }
+            return .failed(error)
+        }
+    }
 }

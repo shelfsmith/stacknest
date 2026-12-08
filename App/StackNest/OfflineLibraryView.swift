@@ -320,27 +320,25 @@ struct OfflineLibraryView: View {
                     ViewerWindowRegistry.shared.cancelOpen(identity)
                     Self.logger.debug("openOffline: cancelled while probing the EPUB bookID=\(book.bookID, privacy: .public)")
                     return
-                case .notImageBook, .failed:
+                case .notImageBook:
                     break
+                case .failed(let error):
+                    // G74 Task 4 レビュー: ローカル（AppState.runLocalImageEPUBOpen）と同じく、判定の失敗を記録してから EPUB の窓へ回す。
+                    Self.logger.warning("openOffline: openImageBook failed for bookID=\(book.bookID, privacy: .public) path=\(fileURL.path, privacy: .public): \(String(describing: error), privacy: .public) → falling back to the EPUB reader")
                 }
-                do {
-                    let prepared = try await Self.prepareOfflineEPUBReader(store: self.store, book: book)
-                    // G74: 用意ができた後で取り消されていたら窓を出さない（後から窓が開かない）。
-                    if Task.isCancelled {
-                        prepared.reader.tearDown()
-                        ViewerWindowRegistry.shared.cancelOpen(identity)
-                        Self.logger.debug("openOffline: cancelled after preparing bookID=\(book.bookID, privacy: .public)")
-                        return
-                    }
+                let store = self.store
+                switch await BuiltInOpenSteps.prepareReader({ try await Self.prepareOfflineEPUBReader(store: store, book: book) }) {
+                case .ready(let prepared):
                     let controller = EPUBReaderWindowController(prepared: prepared, suppressResumeDialog: resumeDirect)
                     self.wireOfflineEPUBWindow(controller, serverID: book.serverID, libraryUUID: book.libraryUUID)
                     ViewerWindowRegistry.shared.finishOpen(identity, controller: controller)
                     controller.present()
-                } catch where Cancellation.isCancellation(error) || Task.isCancelled {
-                    // G72 N9 (3) / G74: 取り消しは「開けない本」ではない。外部ビューアへ逃がさず、エラーも出さずにやめる。
+                case .cancelled:
+                    // G72 N9 (3) / G74: 取り消し（用意ができた後の取り消しも含む）は「開けない本」ではない。
+                    // 外部ビューアへ逃がさず、窓もエラーも出さずにやめる。
                     ViewerWindowRegistry.shared.cancelOpen(identity)
                     Self.logger.debug("openOffline: cancelled bookID=\(book.bookID, privacy: .public)")
-                } catch {
+                case .failed(let error):
                     // G54-S2: EPUB の窓を作れなければ外部へ落とす（ローカルと同じ扱い）。
                     Self.logger.warning("openOffline: makeReaderView failed for bookID=\(book.bookID, privacy: .public) path=\(fileURL.path, privacy: .public): \(String(describing: error), privacy: .public) → falling back to external viewer")
                     ViewerWindowRegistry.shared.cancelOpen(identity)
@@ -426,7 +424,8 @@ struct OfflineLibraryView: View {
         }
         let row = offlineBookRow(sib, fileURL: url)
         let kind = await SiblingVolumeKind.probeLocal(path: url.path, reader: EPUBAdapter.reader).kind
-        // G74: 判定の途中で取り消されると、判定は「テキストでない」に倒れうる。`.reopen` で窓を閉じない。
+        // G74: 判定の途中で取り消されると、`probeLocal` は確かめられなかった .epub を `.textEPUB` として返す。
+        // そのまま進めると EPUB の reader を用意し始めるので、取り消しならここでやめる。
         if Task.isCancelled { return .cancelled }
         guard kind == .textEPUB, EPUBAdapter.renderer != nil else { return .reopen(row) }
         do {
@@ -597,9 +596,11 @@ struct OfflineLibraryView: View {
     /// DL 済の連続隣接巻を解決する。該当なし/失敗は nil。
     /// `current` は現在表示中の巻（多段巻送りで毎回更新される）。その series/volume を基点に解決する。
     /// G54-S3c: 次の巻がテキスト EPUB なら `.openInEPUBReader`。画像本 EPUB は判定で開いた handle を使う。
-    private static func resolveOfflineVolume(store: OfflineStore, serverID: UUID, libraryUUID: String,
-                                             current: BookRow,
-                                             direction: OfflineStore.AdjacentDirection) async -> VolumeLoad? {
+    /// G74: 試験のため internal にし、判定に使う EPUB の読み手（既定は `EPUBAdapter.reader`）を差し替えられるようにした。
+    static func resolveOfflineVolume(store: OfflineStore, serverID: UUID, libraryUUID: String,
+                                     current: BookRow,
+                                     direction: OfflineStore.AdjacentDirection,
+                                     reader: (any EPUBReading)? = EPUBAdapter.reader) async -> VolumeLoad? {
         guard let series = current.series, let volume = current.volume else { return nil }
         guard let sib = store.adjacentDownloaded(
             serverID: serverID, libraryUUID: libraryUUID,
@@ -611,7 +612,11 @@ struct OfflineLibraryView: View {
             return .unavailable(note: note)
         }
         let row = offlineBookRow(sib, fileURL: url)
-        let probe = await SiblingVolumeKind.probeLocal(path: url.path, reader: EPUBAdapter.reader)
+        let probe = await SiblingVolumeKind.probeLocal(path: url.path, reader: reader)
+        // G74 Task 4 レビュー: 判定の途中で取り消されると、`probeLocal` は確かめられなかった .epub を
+        // `.textEPUB` として返す。そのまま `.openInEPUBReader` を返すと、画像ビューアを閉じて EPUB の窓を開いてしまう
+        // （取り消しの後に窓が開く）。取り消しなら何もせず今の巻に留まる。
+        if Task.isCancelled { return .cancelled }
         if probe.kind == .textEPUB { return .openInEPUBReader(row) }
         guard let content = try? SiblingVolumeKind.content(
             reusing: probe.imageBook, orMake: { try BookContentFactory.make(for: row) }) else { return nil }
