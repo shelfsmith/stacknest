@@ -101,8 +101,11 @@ struct ExternalViewerHandoff {
         case used(firstUsedAt: Date, viewer: String?)
         /// 待った後もまだ使われていない。
         case notUsed
-        /// 確かめられなかった（照会の失敗・記録が無い・待ちの取り消し）。何も出さない。
+        /// 確かめられなかった（照会の 404 以外の失敗・待ちの取り消し）。何も出さない。
         case unknown
+        /// G74 C3: 鍵の記録が無い（手元の保存先から掃除された・照会が 404）。この先も使われたかは分からないので、
+        /// 何も出さず、確かめ直しもやめる（`.unknown` は一時的な失敗でありうるので確かめ直しを続ける）。
+        case noRecord
     }
 
     /// 渡す前に用意した 1 冊（鍵を出し、参照ファイルの中身を組んだところまで）。書き出しと起動は `deliver` がまとめて行う。
@@ -279,16 +282,7 @@ struct ExternalViewerHandoff {
             expiresAt = reply.expiresAt
             // v2 のサーバは tokenID を返さない。そのときは確認を走らせない（参照ファイルでは渡す＝v2 と同じ振る舞い）。
             if let tokenID = reply.tokenID {
-                readUse = {
-                    // 照会に失敗したら確かめられない（知らせない）。
-                    do {
-                        let status = try await fetchStatus(tokenID)
-                        guard let usedAt = status.firstUsedAt else { return .notUsed }
-                        return .used(firstUsedAt: usedAt, viewer: status.viewer)
-                    } catch {
-                        return .unknown
-                    }
-                }
+                readUse = { await Self.statusOutcome { try await fetchStatus(tokenID) } }
             }
         }
         let reference: StackNestBookReference
@@ -340,9 +334,10 @@ struct ExternalViewerHandoff {
     /// Task 11（2026-12-03 作者の判断）: 最初の確認（`delay` 後）の結果を `report` に渡し、使われていなければ、`interval`
     /// ごとに確かめ直す。使われたと分かったら `report(.used)` して終わる。確かめ直しで「まだ」でも知らせ直さない
     /// （お知らせは最初の確認のものだけ）。終わるのは、渡してから `limit` を過ぎる前の最後の確かめ直しの後（15・5・120 秒なら
-    /// 21 回）、待ちが取り消されたとき、最初の確認が確かめられなかった（`.unknown`。待ちの取り消しを含む）とき、
-    /// `keepsChecking` が false のとき（待ちが明けるたび、読む前に見る）。G72 N11: 確かめ直しの中の `.unknown`
-    /// （照会の一時的な失敗など）では止めず、上限まで続ける（取り消されていれば止める）。経過は待った時間の和で数える
+    /// 21 回）、待ちが取り消されたとき、最初の確認が確かめられなかった（`.unknown`。待ちの取り消しを含む）か記録が
+    /// 無かった（`.noRecord`）とき、`keepsChecking` が false のとき（待ちが明けるたび、読む前に見る）。G72 N11: 確かめ直しの
+    /// 中の `.unknown`（照会の一時的な失敗など）では止めず、上限まで続ける（取り消されていれば止める）。G74 C3: 確かめ直しの
+    /// 中で記録が無い（`.noRecord`。掃除された・照会が 404）と分かったら、そこで止める。経過は待った時間の和で数える
     /// （照会にかかった時間は数えない・試験は待たずに数えられる）。直接つなぐ形で照会の失敗（時間切れ）が続くと、
     /// 実際の経過は `limit`（120 秒）を超えうる（数えるのは待った時間だけ）。
     static func watchUse(delay: Duration, interval: Duration, limit: Duration,
@@ -361,25 +356,42 @@ struct ExternalViewerHandoff {
             switch await read() {
             case .notUsed:
                 continue
+            case .noRecord:
+                // G74 C3: 記録が無い（掃除された・照会が 404）なら、この先も使われたとは分からない。上限まで照会しない。
+                return
             case .used(let firstUsedAt, let viewer):
                 // 照会の最中に利用者が片付けた・窓を閉じたなら知らせない（最終レビュー E）。
                 guard !Task.isCancelled, keepsChecking() else { return }
                 report(.used(firstUsedAt: firstUsedAt, viewer: viewer))
                 return
             case .unknown:
-                // G72 N11: 確かめ直しの中で確かめられなかった（照会の一時的な失敗・記録が見えない）だけなら続ける。
-                // 照会の最中に取り消された・片付けられたなら止める。
+                // G72 N11: 確かめ直しの中で確かめられなかった（照会の一時的な失敗）だけなら続ける。記録が無いと分かった
+                // ときは `.noRecord` で止める（G74 C3）。照会の最中に取り消された・片付けられたなら止める。
                 guard !Task.isCancelled, keepsChecking() else { return }
                 continue
             }
         }
     }
 
-    /// G60 v3: 保存先の記録から確認の結果を作る（ローカルの本・中継の鍵）。記録が無い（掃除された）なら確かめられない。
+    /// G60 v3: 保存先の記録から確認の結果を作る（ローカルの本・中継の鍵）。記録が無い（掃除された）なら `.noRecord`（G74 C3）。
     nonisolated static func outcome(of record: ViewerTokenRecord?) -> UseOutcome {
-        guard let record else { return .unknown }
+        guard let record else { return .noRecord }
         guard let usedAt = record.firstUsedAt else { return .notUsed }
         return .used(firstUsedAt: usedAt, viewer: record.viewer)
+    }
+
+    /// G60 v3: 直接つなぐ形の照会（`GET /viewer-tokens/{tokenID}`）から確認の結果を作る。G74 C3: 404（サーバに鍵の記録が
+    /// 無い）だけを `.noRecord` にし、ほかの失敗（通信・500・取り消しなど）は確かめられない（`.unknown`・知らせない）。
+    nonisolated static func statusOutcome(_ fetch: @Sendable () async throws -> ViewerTokenStatusReply) async -> UseOutcome {
+        do {
+            let status = try await fetch()
+            guard let usedAt = status.firstUsedAt else { return .notUsed }
+            return .used(firstUsedAt: usedAt, viewer: status.viewer)
+        } catch RemoteClientError.notFound {
+            return .noRecord
+        } catch {
+            return .unknown
+        }
     }
 
     private func hand(_ reference: StackNestBookReference, origin: BookReferenceStore.Origin, libraryUUID: String,
@@ -478,7 +490,8 @@ struct ExternalViewerHandoff {
                 case .used(let firstUsedAt, let identification):
                     confirmedViewers.record(appBundleIdentifier: appBundleIdentifier, viewer: identification, at: firstUsedAt)
                     onUsed()
-                case .unknown:
+                case .unknown, .noRecord:
+                    // 確かめられない・記録が無い: 何も出さない。
                     break
                 }
             }

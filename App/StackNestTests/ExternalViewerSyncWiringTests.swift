@@ -1523,7 +1523,7 @@ struct ExternalViewerSyncWiringTests {
 
     @Test func outcomeOfALocalRecord() throws {
         let env = try makeEnv(sync: true); defer { env.cleanup() }
-        #expect(ExternalViewerHandoff.outcome(of: nil) == .unknown)
+        #expect(ExternalViewerHandoff.outcome(of: nil) == .noRecord, "G74 C3: 記録が無い（掃除された）は「分からない」と分ける")
         let issued = env.tokens.issue(libraryUUID: "LIB-1", bookID: 1, issuer: .localEndpoint, lockCredential: nil)
         #expect(ExternalViewerHandoff.outcome(of: env.tokens.record(id: issued.record.id)) == .notUsed)
         let usedAt = Date(timeIntervalSince1970: 1_800_000_000)
@@ -2555,6 +2555,86 @@ struct ExternalViewerSyncWiringTests {
         #expect(reads.count == 1)
         #expect(delays.values == [.seconds(15)])
         #expect(reports == [.unknown])
+    }
+
+    /// G74 C3: 照会が 404（記録が無い）なら `.noRecord`。ほかの失敗（500・通信の失敗・取り消し）は今までどおり `.unknown`。
+    @Test func statusOutcomeTellsANotFoundApartFromOtherFailures() async {
+        let usedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(await ExternalViewerHandoff.statusOutcome { throw RemoteClientError.notFound } == .noRecord)
+        #expect(await ExternalViewerHandoff.statusOutcome { throw RemoteClientError.server(500) } == .unknown)
+        #expect(await ExternalViewerHandoff.statusOutcome { throw RemoteClientError.offline } == .unknown)
+        #expect(await ExternalViewerHandoff.statusOutcome { throw RemoteClientError.timeout } == .unknown)
+        #expect(await ExternalViewerHandoff.statusOutcome { throw RemoteClientError.cancelled } == .unknown)
+        #expect(await ExternalViewerHandoff.statusOutcome { throw CancellationError() } == .unknown)
+        #expect(await ExternalViewerHandoff.statusOutcome { ViewerTokenStatusReply(firstUsedAt: nil, viewer: nil) } == .notUsed)
+        #expect(await ExternalViewerHandoff.statusOutcome { ViewerTokenStatusReply(firstUsedAt: usedAt, viewer: "v") }
+                == .used(firstUsedAt: usedAt, viewer: "v"))
+    }
+
+    /// G74 C3: 1 回目は「まだ」、2 回目の照会で記録が無い（404）と分かったら、確かめ直しをそこで止める（読むのは 2 回）。
+    /// 対: 404 以外の失敗（500）なら今までどおり続け、後で読まれたら知らせる。
+    @Test func recheckStopsOnNoRecord() async {
+        final class Script: @unchecked Sendable {
+            private let lock = NSLock()
+            private var queue: [Result<ViewerTokenStatusReply, RemoteClientError>]
+            private var n = 0
+            init(_ queue: [Result<ViewerTokenStatusReply, RemoteClientError>]) { self.queue = queue }
+            var count: Int { lock.withLock { n } }
+            func next() throws -> ViewerTokenStatusReply {
+                try lock.withLock {
+                    n += 1
+                    return try (queue.isEmpty ? .success(ViewerTokenStatusReply(firstUsedAt: nil, viewer: nil))
+                                              : queue.removeFirst()).get()
+                }
+            }
+        }
+        let notUsed = ViewerTokenStatusReply(firstUsedAt: nil, viewer: nil)
+
+        let missing = Script([.success(notUsed), .failure(.notFound)])
+        let delays = Delays()
+        var reports: [ExternalViewerHandoff.UseOutcome] = []
+        await ExternalViewerHandoff.watchUse(
+            delay: .seconds(15), interval: .seconds(5), limit: .seconds(120),
+            sleep: { delays.append($0) },
+            read: { await ExternalViewerHandoff.statusOutcome { try missing.next() } },
+            keepsChecking: { true },
+            report: { reports.append($0) })
+        #expect(missing.count == 2, "記録が無いと分かったら、上限まで照会し続けない")
+        #expect(delays.values == [.seconds(15), .seconds(5)])
+        #expect(reports == [.notUsed], "記録が無いことは知らせない")
+
+        let usedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let failing = Script([.success(notUsed), .failure(.server(500)),
+                              .success(ViewerTokenStatusReply(firstUsedAt: usedAt, viewer: nil))])
+        var failingReports: [ExternalViewerHandoff.UseOutcome] = []
+        await ExternalViewerHandoff.watchUse(
+            delay: .seconds(15), interval: .seconds(5), limit: .seconds(120),
+            sleep: { _ in },
+            read: { await ExternalViewerHandoff.statusOutcome { try failing.next() } },
+            keepsChecking: { true },
+            report: { failingReports.append($0) })
+        #expect(failing.count == 3, "404 以外の失敗では止めない（G72 N11）")
+        #expect(failingReports == [.notUsed, .used(firstUsedAt: usedAt, viewer: nil)])
+    }
+
+    /// G74 C3: 最初の確認で記録が無ければ、確かめ直さず、何も知らせない（`report` の `.noRecord` は何も出さない）。
+    @Test func firstCheckNoRecordStops() async {
+        final class Reads: @unchecked Sendable {
+            private let lock = NSLock()
+            private var n = 0
+            var count: Int { lock.withLock { n } }
+            func hit() { lock.withLock { n += 1 } }
+        }
+        let reads = Reads()
+        var reports: [ExternalViewerHandoff.UseOutcome] = []
+        await ExternalViewerHandoff.watchUse(
+            delay: .seconds(15), interval: .seconds(5), limit: .seconds(120),
+            sleep: { _ in },
+            read: { reads.hit(); return .noRecord },
+            keepsChecking: { true },
+            report: { reports.append($0) })
+        #expect(reads.count == 1)
+        #expect(reports == [.noRecord])
     }
 
     /// お知らせを閉じた（×）: 載っていた本は確かめ直さず（読みもしない）、後で読まれても何も出し直さない。
