@@ -3,6 +3,7 @@ import Testing
 import Foundation
 import AppCore
 import LibraryServerAPI
+import LibraryStore
 import RemoteClient
 @testable import StackNest
 
@@ -375,6 +376,62 @@ struct RemoteImageOpenCancellationTests {
         task.cancel()
         await task.value
         expectQuietBuiltIn(env)
+    }
+
+    // MARK: - 最終レビュー: ダウンロード済みのコピーで内蔵ビューアを開く途中（runBuiltInOpen の offline）
+
+    private func startBuiltInOffline(_ env: Env, content: G74FakeContent) -> Task<Void, Never> {
+        let state = env.state, identity = env.identity, book = imageBook
+        let row = BookRow.g51Fixture(id: Self.bookID, title: "画像の本")
+        return Task { @MainActor in
+            await state.runBuiltInOpen(book: book, identity: identity, resumeDirect: true,
+                                       handedManifest: nil, downloaded: nil, offline: (row: row, content: content))
+        }
+    }
+
+    /// 別の要求を 1 本通して待つ（それより前に出た要求が記録されているはずの区切り。固定の sleep の代わり）。
+    private func sentinel(_ env: Env) async throws {
+        _ = try? await env.state.client.bookDetail(libraryUUID: env.state.libraryUUID, bookID: 999_999, libraryToken: nil)
+        try await waitUntil("sentinel requested") { G74RemoteImageStub.requested("/books/999999/detail") }
+    }
+
+    @Test("内蔵（手元のコピー）: ページ数を数える途中で取り消すと、位置を書き込まず（/progress なし）窓も出さない")
+    func builtInOfflineCancelDoesNotPostProgress() async throws {
+        let env = try makeEnv(byReference: false)
+        defer { env.cleanup() }
+        let content = G74FakeContent(step: .holdThenSucceed)
+        #expect(ViewerWindowRegistry.shared.beginOpen(env.identity))
+        let task = startBuiltInOffline(env, content: content)
+        try await waitUntil("pageCount entered") { content.entered.value }
+        task.cancel()
+        await task.value
+        try await sentinel(env)
+        #expect(!G74RemoteImageStub.requested("/progress"), "取り消したのに開く位置を書き込んだ")
+        expectQuietBuiltIn(env)
+    }
+
+    @Test("内蔵（手元のコピー）: 取り消した後に 0 ページが返っても「本を開けませんでした（0ページ）」を出さない")
+    func builtInOfflineCancelWithZeroPagesStaysQuiet() async throws {
+        let env = try makeEnv(byReference: false)
+        defer { env.cleanup() }
+        let content = G74FakeContent(step: .holdThenSucceed, pages: 0)
+        #expect(ViewerWindowRegistry.shared.beginOpen(env.identity))
+        let task = startBuiltInOffline(env, content: content)
+        try await waitUntil("pageCount entered") { content.entered.value }
+        task.cancel()
+        await task.value
+        expectQuietBuiltIn(env)
+    }
+
+    @Test("対（内蔵・手元のコピー）: 取り消していなければ 0 ページは今までどおり「本を開けませんでした（0ページ）」")
+    func builtInOfflineZeroPagesStillShowsTheBanner() async throws {
+        let env = try makeEnv(byReference: false)
+        defer { env.cleanup() }
+        #expect(ViewerWindowRegistry.shared.beginOpen(env.identity))
+        await startBuiltInOffline(env, content: G74FakeContent(step: .succeed, pages: 0)).value
+        #expect(env.state.errorText == String(localized: "本を開けませんでした（0ページ）"))
+        #expect(ViewerWindowRegistry.shared.beginOpen(env.identity))
+        ViewerWindowRegistry.shared.cancelOpen(env.identity)
     }
 
     // MARK: - openBookByID（⌘⇧O・巻送りの開き直し）

@@ -54,8 +54,8 @@ final class RemoteLibraryState {
     /// 1 回だけ消費し、該当本を（resume なら続き確認なしで）開く。
     var pendingOpenBookID: (id: Int, resume: Bool)?
 
-    /// Phase 4.2b-2 Task 4: オフライン保存ストア（既定の Application Support ベース）。
-    private let offlineStore = OfflineStore()
+    /// Phase 4.2b-2 Task 4: オフライン保存ストア（既定の Application Support ベース。G74 最終レビュー: 試験は一時フォルダのものを渡す）。
+    private let offlineStore: OfflineStore
 
     /// G54-S3e（spec §2.1-6）: 巻送りの判定で取った次の巻の manifest（本の ID と組・1 回限り）。
     /// `openViewer` はそれが同じ本のものなら取り直さずに使う。
@@ -225,6 +225,9 @@ final class RemoteLibraryState {
     /// G60 テスト用: 内蔵ビューアで開く本体の代わりに呼ぶ（nil なら本物）。
     /// 「内蔵へ倒した」ことを待つ陽性の合図に使い、本物の窓・`LastReadTracker.shared` に触れない。
     @ObservationIgnored var builtInOpenOverride: ((BookListItemDTO, ManifestDTO?) -> Void)?
+    /// G74 最終レビュー 試験用: 巻送りの manifest の取得（`fetchSiblingManifest`）の代わりに呼ぶ（nil なら本物）。
+    /// 取り消しに気づかずに遅れて成功する取得は URLSession では作れない（取り消すと要求も打ち切られる）ので、これで作る。
+    @ObservationIgnored var siblingManifestFetchOverride: ((Int) async throws -> ManifestDTO)?
     /// G74 Task 2: リモートのテキスト EPUB の本体を置くキャッシュ（試験は一時フォルダのものに差し替える。
     /// 既定のままだと実利用のキャッシュに書き、上限を超えた古いものを消してしまう）。
     @ObservationIgnored var remoteEPUBCache = RemoteEPUBCache()
@@ -234,8 +237,10 @@ final class RemoteLibraryState {
     ///   `~/Library/Application Support/StackNest/RemoteCache/` に実データを作ってしまう
     ///   （G25e の Codex レビュー指摘。`RemoteCoverCache(cache: nil, ...)` を渡せば副作用が無い）。
     init(client: RemoteLibraryClient, serverID: UUID, libraryUUID: String, libraryName: String,
-         locked: Bool, libraryToken: String? = nil, coverCache: RemoteCoverCache? = nil) {
+         locked: Bool, libraryToken: String? = nil, coverCache: RemoteCoverCache? = nil,
+         offlineStore: OfflineStore = OfflineStore()) {
         self.client = client
+        self.offlineStore = offlineStore
         self.serverID = serverID
         self.libraryUUID = libraryUUID
         self.libraryName = libraryName
@@ -683,7 +688,7 @@ final class RemoteLibraryState {
             errorText = nil
         } catch {
             // 4.2c-3 (D2a): ×ボタンによる中断はエラー扱いしない（要約に「中断」を出す）。
-            if (cancelToken?.isCancelled ?? false) || error is CancellationError || Task.isCancelled { return }
+            if (cancelToken?.isCancelled ?? false) || Cancellation.isCancellation(error) || Task.isCancelled { return }
             switch error as? RemoteClientError {
             case .offline: errorText = String(localized: "ダウンロードできません（サーバに接続できません）")
             case .timeout: errorText = String(localized: "ダウンロードがタイムアウトしました")
@@ -2100,6 +2105,8 @@ final class RemoteLibraryState {
                                                 holdPersistUntilMoved: m == nil)
                 return
             }
+            // G74 最終レビュー: 判定が取り消しに気づかずに遅れて成功しても、その後は進まない。
+            if self.cancelledOpen(identity, book.id) { return }
             imageBook = handle
         }
         if readingOffline, let offlineContent, let offlineRow {
@@ -2107,6 +2114,7 @@ final class RemoteLibraryState {
             row = offlineRow
             sourceLabel = String(localized: "オフライン")
             damageNote = await offlineContent.damageNote
+            if self.cancelledOpen(identity, book.id) { return }
         } else {
             // G26 Codex Important #3: manifest は **1 回**取り、pageCount / damageNote /
             // override / etag をその 1 レスポンスから束で受け取る（`RemoteBookSnapshot`）。
@@ -2149,6 +2157,8 @@ final class RemoteLibraryState {
             ViewerWindowRegistry.shared.cancelOpen(identity)
             return
         }
+        // G74 最終レビュー: 取り消された読み手は 0 ページを返しうる。「本を開けませんでした（0ページ）」にしない。
+        if self.cancelledOpen(identity, book.id) { return }
         guard pageCount > 0 else {
             self.errorText = String(localized: "本を開けませんでした（0ページ）")
             ViewerWindowRegistry.shared.cancelOpen(identity)
@@ -2158,6 +2168,9 @@ final class RemoteLibraryState {
         // オフライン読み出し時は引かない（offline detail の row.pageDirection と一覧の位置を使う）。
         let serverDetail: BookDetailDTO? = readingOffline ? nil : try? await self.client.bookDetail(
             libraryUUID: self.libraryUUID, bookID: book.id, libraryToken: self.libraryToken)
+        // G74 最終レビュー: 本詳細（`try?`）の間に取り消されたら、位置を書き込まない。手元のコピーで開くときの
+        // 書き込みは待たない別の Task なので、下の確かめより前に見ないと取り消した後にも出てしまう。
+        if self.cancelledOpen(identity, book.id) { return }
         // 4.2c-5: DL済みは offline の lastPage も考慮し max で続きを解決（前進読み前提）。
         // G60（Codex P1）: サーバの位置は引き直した本詳細の値（外部ビューアの書き戻しは一覧に届かない）。
         let resolvedLastPage = resolveResumePage(
@@ -2692,7 +2705,8 @@ final class RemoteLibraryState {
     /// 未ダウンロードで manifest が取れなければ今の本のまま（`SiblingVolumeKind.remoteDecision`）。
     /// トークン失効（`.libraryLocked`）は書庫側の既存の処理（施錠・パスワードを求める）へ送り、今の本のまま。
     /// G54-S3e: 取り込み済みでテキスト以外なら manifest を取らない。開き直すときは取った manifest を引き継ぐ。
-    func resolveRemoteEPUBSibling(after bookID: Int, direction: EPUBReaderWindowController.SiblingDirection)
+    func resolveRemoteEPUBSibling(after bookID: Int, direction: EPUBReaderWindowController.SiblingDirection,
+                                  reader: (any EPUBReading)? = EPUBAdapter.reader)
         async -> EPUBReaderWindowController.SiblingResolution {
         let dto: BookListItemDTO?
         do {
@@ -2728,7 +2742,9 @@ final class RemoteLibraryState {
             .flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
         let localKind: SiblingVolumeKind?
         if let localFile {
-            localKind = await SiblingVolumeKind.probeLocal(path: localFile.path, reader: EPUBAdapter.reader).kind
+            localKind = await SiblingVolumeKind.probeLocal(path: localFile.path, reader: reader).kind
+            // G74 最終レビュー: 取り消された判定は `.textEPUB` に倒れるので、その判定では先へ進まない。
+            if Task.isCancelled { return .cancelled }
         } else {
             localKind = nil
         }
@@ -2837,7 +2853,16 @@ final class RemoteLibraryState {
     /// G54-S3e: 次の巻の manifest を取る（画像ビューアの巻送りと EPUB の窓の巻送りで同じ扱いにする）。
     func fetchSiblingManifest(_ bookID: Int) async -> SiblingManifest {
         do {
-            return .fetched(try await client.manifest(libraryUUID: libraryUUID, bookID: bookID, libraryToken: libraryToken))
+            let m: ManifestDTO
+            if let override = siblingManifestFetchOverride {
+                m = try await override(bookID)
+            } else {
+                m = try await client.manifest(libraryUUID: libraryUUID, bookID: bookID, libraryToken: libraryToken)
+            }
+            // G74 最終レビュー: 取り消された後に遅れて届いた manifest でも巻を替えない・預けない。
+            // （ここは `value(within:)` の内側を通らないので、見ているのは利用者の取り消しだけ。）
+            if Task.isCancelled { return .cancelled }
+            return .fetched(m)
         } catch {
             // G74: 取り消しは `.unavailable`（＝「開けません」）にしない。
             if Cancellation.isCancellation(error) || Task.isCancelled { return .cancelled }
@@ -2878,7 +2903,8 @@ final class RemoteLibraryState {
     /// 本当に次の巻が無いのは、成功した応答の `book: null` だけ（nil）。
     /// G54-S3e smoke fix: 404（サーバが書庫を閉じた/本が無くなった）は「該当なし」ではない
     /// （`siblingFetchOutcome` 参照）。
-    func resolveRemoteVolume(after bookID: Int, direction: String) async -> VolumeLoad? {
+    func resolveRemoteVolume(after bookID: Int, direction: String,
+                             reader: (any EPUBReading)? = EPUBAdapter.reader) async -> VolumeLoad? {
         let forward = direction == "next"
         let dto: BookListItemDTO?
         do {
@@ -2930,7 +2956,9 @@ final class RemoteLibraryState {
         var dlImageBook: (any EPUBImageBookReading)?
         if let dl = offlineEntry {
             let url = offlineStore.fileURL(for: dl)
-            let probe = await SiblingVolumeKind.probeLocal(path: url.path, reader: EPUBAdapter.reader)
+            let probe = await SiblingVolumeKind.probeLocal(path: url.path, reader: reader)
+            // G74 最終レビュー: 取り消された判定は `.textEPUB` に倒れる（画像の窓が閉じて EPUB の窓が開く）ので、先に見る。
+            if Task.isCancelled { return .cancelled }
             if probe.kind == .textEPUB {
                 return .openInEPUBReader(Self.makeBookRow(from: dto))
             }
