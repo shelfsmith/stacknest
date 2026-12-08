@@ -1949,6 +1949,7 @@ paths:
       description: |
         サーバローカルの絶対パスのファイルをライブラリに追加する（in-place。コピーはしない）。
         パッケージ（`.app`・StackNest のライブラリ（`.stacknest`）など）のディレクトリは取り込まず `failed` に入る。
+        失敗した本ごとの理由は `failures`（`path`・`code`・`message`。`message` は `Accept-Language` の言語）に入る（G74）。
         **admin の tier が必要。** 施錠した書庫では書庫の鍵（`X-Library-Token`）が要る。
         1 冊でも追加したら `structureChanged` イベントを出す。
       tags: [Books]

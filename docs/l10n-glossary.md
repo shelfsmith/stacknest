@@ -36,6 +36,7 @@ App の文字列カタログは **1 つの日本語キーに 1 つの英訳**し
 | オフライン | Offline Copy／Available Offline | |
 | 監視フォルダ | Watched Folder | |
 | 取り込み | Import | |
+| パッケージ | Package | macOS のパッケージのディレクトリ（`.app` など）。`add` の失敗の理由 `is_package`（G74）。例 “Packages (such as .app) can't be imported as books.” |
 | 破損チェック | Integrity Check | CLI の `integrity` と揃う。メニューは Integrity Check… |
 | リンク切れ／再リンク | Missing File／Relink | |
 | お知らせ | Notice | |

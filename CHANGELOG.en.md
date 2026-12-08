@@ -19,7 +19,7 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 ### Fixed
 
-- Cancelling while a book was opening or while moving to the next or previous volume (closing the window, opening another book and so on) could show a message such as "Couldn't open the book", open the book in an external viewer or the built-in viewer anyway, or say there was no next volume. This is fixed for local, offline and remote books (image books and EPUB) and for handing a book to an external viewer. A cancelled open now shows nothing, and the same book can be opened again right away. Real failures, such as a lost connection or a broken file, are reported as before.
+- When opening a book or moving to another volume is cancelled, it now stops quietly (nothing cancels an open yet; this prepares for it). For local, offline and remote books (image books and EPUB) and for handing a book to an external viewer, a cancelled open no longer shows a message such as "Couldn't open the book", no longer opens the book in the built-in or an external viewer instead, and no longer treats it as having no next volume. The same book can be opened again right away. Real failures, such as a lost connection or a broken file, are reported as before.
 
 ## [0.18.1] - 2026-12-07 — Small fixes and test reliability (Phase G70–G73)
 
