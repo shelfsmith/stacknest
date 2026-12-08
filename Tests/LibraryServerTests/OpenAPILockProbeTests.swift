@@ -74,6 +74,33 @@ struct OpenAPILockProbeTests {
                 "書庫の道でない操作が 1 つも無い")
     }
 
+    /// `x-stacknest-lock: none` の操作を名指しで固定する。前置きの式（isLockChecked）では、
+    /// `/libraries/{lib}`・`/local/libraries/{uuid}` の外の道から none を消しても下の試験は落ちないので、ここで見る。
+    /// 道を足して none を付ける・外すときは、この表と数を一緒に直す。
+    static let expectedLockNone: Set<String> = [
+        "GET /libraries",
+        "POST /libraries/{lib}/unlock",
+        "GET /viewer-tokens/{tokenID}",
+        "GET /events",
+        "POST /local/libraries/open",
+        "POST /local/libraries/close",
+        "GET /local/libraries/{uuid}/finder-tags",
+        "PUT /local/libraries/{uuid}/finder-tags",
+        "POST /local/libraries/{uuid}/finder-tags/resync",
+    ]
+
+    @Test func lockNoneOperationsAndSplitArePinned() throws {
+        let ops = try OpenAPISpecReader.operations(in: OpenAPISpecReader.specText())
+        let none = Set(ops.filter { $0.fields["x-stacknest-lock"] == "none" }.map(\.key))
+        #expect(none == Self.expectedLockNone,
+                "x-stacknest-lock: none の操作が表と違う。多い: \(none.subtracting(Self.expectedLockNone).sorted())・足りない: \(Self.expectedLockNone.subtracting(none).sorted())")
+        let locked = ops.filter { Self.probe(for: $0) == .locked }.count
+        let notLocked = ops.filter { Self.probe(for: $0) == .notLocked }.count
+        let skipped = ops.count - locked - notLocked
+        #expect((locked, notLocked, skipped) == (63, 20, 2),
+                "施錠が要る・要らない・呼ばないの数が \(locked)・\(notLocked)・\(skipped)（63・20・2 を期待）")
+    }
+
     @Test func documentedLockMatchesTheCode() async throws {
         let fixture = try TestLibraryFixture(name: "G75Locked", bookCount: 3, locked: true, password: Self.password)
         defer { fixture.cleanup() }
@@ -119,6 +146,7 @@ struct OpenAPILockProbeTests {
                             "\(op.key): 文書は施錠を見る（x-stacknest-lock なし）が、鍵なしで \(status.code)・X-Library-Locked=\(lockedValue ?? "なし")（施錠を見ないなら x-stacknest-lock: none）")
                 case .notLocked:
                     calls.hit("probe:notLocked")
+                    // /local 以外の施錠を見ない道は、施錠と関係のない手前の 4xx（本文が空の 400・tier の 403 など）で止まってよい。
                     #expect(!(status == .forbidden && lockedValue != nil),
                             "\(op.key): 文書は施錠を見ない（x-stacknest-lock: none か書庫の道でない）が、鍵なしで施錠の 403")
                     // /local の受け口が無ければ 501 で止まり、施錠を見ないことを確かめたことにならない。
