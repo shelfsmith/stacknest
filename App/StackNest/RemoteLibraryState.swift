@@ -395,14 +395,19 @@ final class RemoteLibraryState {
         let gen = loadGeneration
         do {
             let result = try await fetchChunk(page: page, size: per)
+            // G76: より新しい読み込みが走った（検索欄が変わった）→ 古い応答で一覧を置き換えない。
+            guard gen == loadGeneration else { return }
             books = result.items
             total = result.total
             errorText = nil
         } catch is SearchFallbackRestart {
+            guard gen == loadGeneration else { return }
             await restartFromFirstPage(gen: gen)
         } catch let e as RemoteClientError {
+            guard gen == loadGeneration else { return }
             presentRemoteError(e)
         } catch {
+            guard gen == loadGeneration else { return }
             errorText = String(localized: "読み込みに失敗しました")
         }
     }
@@ -410,6 +415,7 @@ final class RemoteLibraryState {
     /// 先頭から読み直す（query/sort/ascending/mode/per 変更時）。books を置換する。
     func reload(clearFirst: Bool = true) async {
         loadGeneration += 1
+        let gen = loadGeneration
         page = 1
         // clearFirst=false: 一括編集後の再取得などで、旧リストを保持したまま差し替える
         // （books=[] による一瞬の空表示＝smoke A1 インラインを防ぐ）。
@@ -423,13 +429,18 @@ final class RemoteLibraryState {
         }
         do {
             let result = try await fetchChunk(page: 1, size: fetchSize)
-            books = result.items
-            total = result.total
-            errorText = nil
-            // G76: 取れてから先頭へ。壊れた語で最後に通った語の一覧に戻ったときも求める
-            // （page=1 から取り直して無限スクロールの窓が縮むので、位置を残すと空の末尾に取り残される・G16 E）。
-            if clearFirst && regexSearch {
-                listScrollResetVersion += 1
+            // G76: より新しい読み込みが走った（検索欄・棚が変わった）→ 古い応答で一覧・件数を置き換えない
+            // （今の検索のエラーと、最後に通った語の一覧が食い違う）。一覧は新しい読み込みが反映する。
+            // tier の確認と resume 意図の消費は一覧と無関係なので、古い応答でも続ける。
+            if gen == loadGeneration {
+                books = result.items
+                total = result.total
+                errorText = nil
+                // G76: 取れてから先頭へ。壊れた語で最後に通った語の一覧に戻ったときも求める
+                // （page=1 から取り直して無限スクロールの窓が縮むので、位置を残すと空の末尾に取り残される・G16 E）。
+                if clearFirst && regexSearch {
+                    listScrollResetVersion += 1
+                }
             }
             // Phase C-②: 接続トークンの tier（編集/削除可否）は一度だけ確認する。reload は
             // filter/sort/page 変更の度に走るため毎回 /me を叩かない。失敗時は roleResolved を
@@ -455,6 +466,8 @@ final class RemoteLibraryState {
             // URLError.cancelled にしうる。どちらも「より新しい reload/画面破棄に追い越された」だけで
             // 異常ではないため、liveReload と同様に赤字にしない。
             if case .cancelled = e { return }
+            // G76: 古い読み込みの失敗は、今の一覧を空にせず帯も出さない（新しい読み込みが結果を出す）。
+            guard gen == loadGeneration else { return }
             // G76: 正規表現のときは先に空にしていないので、失敗したら空にする（替えた先の棚に前の棚の本を残さない）。
             if clearFirst && regexSearch { books = [] }
             // G12b-3b Task 1: 赤バナー切り分け用（一括編集中の自エコー reload 競合を activeBatchCount で判別）。
@@ -462,6 +475,7 @@ final class RemoteLibraryState {
             presentRemoteError(e)
         } catch {
             if Task.isCancelled { return }
+            guard gen == loadGeneration else { return }
             if clearFirst && regexSearch { books = [] }
             errorText = String(localized: "読み込みに失敗しました")
         }

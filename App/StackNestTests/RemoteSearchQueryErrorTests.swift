@@ -273,6 +273,52 @@ struct RemoteSearchQueryErrorTests {
         await stale.value
         #expect(s.searchError == G76RemoteSearchStub.message(for: "/(/"))
         #expect(s.acceptedSearchQuery == "/ab/")
+        // 一覧も今の語（/ab/ に戻した一覧）のまま。古い /cd/ の本で置き換えない。
+        #expect(s.books.map(\.title) == [title("/ab/")])
+        #expect(s.total == 1)
+    }
+
+    @Test("ページ送りの古い応答も一覧を置き換えない")
+    func staleLoadDoesNotReplaceTheList() async {
+        let s = makeState(failing: ["/(/"])
+        s.query = "/ab/"
+        await s.reload()
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gatedQuery = "/cd/"
+        G76RemoteSearchStub.gate = gate
+        s.query = "/cd/"
+        let stale = Task { await s.load() }
+        await waitForRequests(2)
+        s.query = "/(/"
+        await s.reload()
+        #expect(s.books.map(\.title) == [title("/ab/")])
+        G76RemoteSearchStub.gate = nil
+        gate.signal()
+        await stale.value
+        #expect(s.books.map(\.title) == [title("/ab/")])
+        #expect(s.searchError == G76RemoteSearchStub.message(for: "/(/"))
+    }
+
+    @Test("古い取得の失敗は今の一覧を空にせず、赤い帯も出さない")
+    func staleFailureDoesNotClearTheList() async {
+        let s = makeState()
+        s.query = "/ab/"
+        await s.reload()
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gatedQuery = "/cd/"
+        G76RemoteSearchStub.gate = gate
+        G76RemoteSearchStub.serverErrors = ["/cd/"]
+        s.query = "/cd/"
+        let stale = Task { await s.reload() }
+        await waitForRequests(2)
+        s.query = "/ef/"
+        await s.reload()
+        #expect(s.books.map(\.title) == [title("/ef/")])
+        G76RemoteSearchStub.gate = nil
+        gate.signal()
+        await stale.value
+        #expect(s.books.map(\.title) == [title("/ef/")])
+        #expect(s.errorText == nil)
     }
 
     @Test("エラーの表示中に棚を替えると、その棚を最後に通った検索語で取る（壊れた語は送り直さない）")
