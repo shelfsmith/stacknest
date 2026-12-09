@@ -31,13 +31,6 @@ test("liveReloadAction: 今の画面に検索欄が無ければ（別の画面�
     assert.equal(books.liveReloadAction({ activeElement: null }, () => null), "reload");
 });
 
-test("liveReloadAction: 作り直した欄は前の欄の変換中の印を引き継がない", () => {
-    const oldInput = composingInput();
-    const newInput = { value: "にほん", dataset: {} };
-    // 古い欄は DOM から外れ、今の画面の欄（find が返すもの）は新しい欄。
-    assert.equal(books.liveReloadAction({ activeElement: newInput }, () => newInput), "reload");
-    assert.equal(oldInput.dataset.composing, "1");
-});
 
 test("settledSearchAction: 変換中ならまだ何もしない（未確定の文字で検索しない）", () => {
     assert.equal(books.settledSearchAction({ composing: true, value: "にほn", q: "", reloadPending: true }), "wait");
@@ -73,4 +66,178 @@ test("holdRedrawWhileComposing: 変換中でない・フォーカスが無い・
     assert.equal(books.holdRedrawWhileComposing(docWith(unfocused, {})), false);
     assert.equal(unfocused.dataset.reloadPending, undefined);
     assert.equal(books.holdRedrawWhileComposing(docWith(null, null)), false);
+});
+
+test("holdRedrawWhileComposing: 古い欄に印が残っていても、今の欄に印が無ければ止めず、どちらにも保留を付けない", () => {
+    const oldInput = composingInput();
+    const newInput = { value: "にほん", dataset: {} };
+    // 古い欄は DOM から外れ、querySelector が返すのは作り直した新しい欄。
+    assert.equal(books.holdRedrawWhileComposing(docWith(newInput)), false);
+    assert.equal(newInput.dataset.reloadPending, undefined);
+    assert.equal(oldInput.dataset.reloadPending, undefined);
+});
+
+// --- makeReloadHandler（ライブ同期の onReload） ---
+
+test("makeReloadHandler: 変換中は route を呼ばず、今の欄に保留の印を付ける", () => {
+    const input = composingInput();
+    let routes = 0;
+    books.makeReloadHandler(docWith(input), () => { routes++; })();
+    assert.equal(routes, 0);
+    assert.equal(input.dataset.reloadPending, "1");
+});
+
+test("makeReloadHandler: 変換中でなければ route を 1 回呼ぶ（今のまま）", () => {
+    const input = { value: "abc", dataset: {} };
+    let routes = 0;
+    books.makeReloadHandler(docWith(input), () => { routes++; })();
+    assert.equal(routes, 1);
+    assert.equal(input.dataset.reloadPending, undefined);
+    let routes2 = 0;
+    books.makeReloadHandler(docWith(null, null), () => { routes2++; })();
+    assert.equal(routes2, 1);
+});
+
+// --- runSettledSearch（検索欄のデバウンスが切れたとき） ---
+
+function settledEnv({ value, q, dataset = {}, isConnected = true, hashMoves = true }) {
+    let hash = "#/lib/U?q=old";
+    const calls = { navigate: [], route: 0 };
+    const search = { value, dataset, isConnected };
+    const env = {
+        search, q,
+        getHash: () => hash,
+        navigate: (v) => { calls.navigate.push(v); if (hashMoves) hash = `#/lib/U?q=${v}`; },
+        route: () => { calls.route++; },
+    };
+    return { env, calls, search };
+}
+
+test("runSettledSearch: 文字が変わって hash も変われば navigate だけ（保留があっても route しない）", () => {
+    const { env, calls } = settledEnv({ value: "日本", q: "", dataset: { reloadPending: "1" } });
+    assert.equal(books.runSettledSearch(env), "search");
+    assert.deepEqual(calls.navigate, ["日本"]);
+    assert.equal(calls.route, 0);
+});
+
+test("runSettledSearch: navigate しても hash が同じで保留があれば、印を消して route を 1 回", () => {
+    const { env, calls, search } = settledEnv({
+        value: "日本", q: "", dataset: { reloadPending: "1" }, hashMoves: false });
+    assert.equal(books.runSettledSearch(env), "search");
+    assert.deepEqual(calls.navigate, ["日本"]);
+    assert.equal(calls.route, 1);
+    assert.equal(search.dataset.reloadPending, undefined);
+});
+
+test("runSettledSearch: hash が同じでも保留が無ければ route しない", () => {
+    const { env, calls } = settledEnv({ value: "日本", q: "", hashMoves: false });
+    books.runSettledSearch(env);
+    assert.equal(calls.route, 0);
+});
+
+test("runSettledSearch: 欄が外れていても検索は送る（打った検索を落とさない）", () => {
+    const { env, calls } = settledEnv({ value: "日本", q: "", isConnected: false });
+    assert.equal(books.runSettledSearch(env), "search");
+    assert.deepEqual(calls.navigate, ["日本"]);
+});
+
+test("runSettledSearch: 文字が同じで保留があれば印を消して route を 1 回", () => {
+    const { env, calls, search } = settledEnv({ value: "日本", q: "日本", dataset: { reloadPending: "1" } });
+    assert.equal(books.runSettledSearch(env), "reload");
+    assert.equal(calls.route, 1);
+    assert.equal(calls.navigate.length, 0);
+    assert.equal(search.dataset.reloadPending, undefined);
+});
+
+test("runSettledSearch: reload でも欄が外れていたら何も呼ばない", () => {
+    const { env, calls } = settledEnv({
+        value: "日本", q: "日本", dataset: { reloadPending: "1" }, isConnected: false });
+    books.runSettledSearch(env);
+    assert.equal(calls.route, 0);
+    assert.equal(calls.navigate.length, 0);
+});
+
+test("runSettledSearch: wait（変換中）と none（何も変わらない）では何も呼ばない", () => {
+    const w = settledEnv({ value: "にほn", q: "", dataset: { composing: "1", reloadPending: "1" } });
+    assert.equal(books.runSettledSearch(w.env), "wait");
+    assert.equal(w.calls.route, 0);
+    assert.equal(w.calls.navigate.length, 0);
+    const n = settledEnv({ value: "日本", q: "日本" });
+    assert.equal(books.runSettledSearch(n.env), "none");
+    assert.equal(n.calls.route, 0);
+    assert.equal(n.calls.navigate.length, 0);
+});
+
+// --- attachSearchComposition（検索欄の composition／input／blur） ---
+
+function fakeSearch() {
+    const t = new EventTarget();
+    t.dataset = {};
+    t.value = "";
+    return t;
+}
+const ev = (type, props = {}) => Object.assign(new Event(type), props);
+
+test("attachSearchComposition: input(isComposing) → compositionend の順で、確定後に 1 回だけ検索を組む", () => {
+    const s = fakeSearch();
+    let scheduled = 0;
+    books.attachSearchComposition(s, () => { scheduled++; });
+    s.dispatchEvent(ev("compositionstart"));
+    s.dispatchEvent(ev("input", { isComposing: true }));
+    assert.equal(s.dataset.composing, "1");
+    assert.equal(scheduled, 0);
+    s.dispatchEvent(ev("compositionend"));
+    assert.equal(s.dataset.composing, undefined);
+    assert.equal(scheduled, 1);
+});
+
+test("attachSearchComposition: compositionend → input(isComposing=false) の順でも印は外れ、検索を組む", () => {
+    const s = fakeSearch();
+    let scheduled = 0;
+    books.attachSearchComposition(s, () => { scheduled++; });
+    s.dispatchEvent(ev("compositionstart"));
+    s.dispatchEvent(ev("compositionend"));
+    s.dispatchEvent(ev("input", { isComposing: false }));
+    assert.equal(s.dataset.composing, undefined);
+    assert.ok(scheduled >= 1);
+});
+
+test("attachSearchComposition: 印が残ったまま isComposing=false の input が来たら印を外して検索を組む（保険）", () => {
+    const s = fakeSearch();
+    let scheduled = 0;
+    books.attachSearchComposition(s, () => { scheduled++; });
+    s.dispatchEvent(ev("compositionstart")); // compositionend が来ないまま
+    s.dispatchEvent(ev("input", { isComposing: false }));
+    assert.equal(s.dataset.composing, undefined);
+    assert.equal(scheduled, 1);
+});
+
+test("attachSearchComposition: compositionstart が来なくても isComposing の input で印を付ける", () => {
+    const s = fakeSearch();
+    let scheduled = 0;
+    books.attachSearchComposition(s, () => { scheduled++; });
+    s.dispatchEvent(ev("input", { isComposing: true }));
+    assert.equal(s.dataset.composing, "1");
+    assert.equal(scheduled, 0);
+});
+
+test("attachSearchComposition: 変換中でない普通の input はそのまま検索を組む（今のまま）", () => {
+    const s = fakeSearch();
+    let scheduled = 0;
+    books.attachSearchComposition(s, () => { scheduled++; });
+    s.dispatchEvent(ev("input"));
+    assert.equal(scheduled, 1);
+});
+
+test("attachSearchComposition: 変換中・保留ありで blur したら印を外して検索を組む。何も無い blur は何もしない", () => {
+    const s = fakeSearch();
+    let scheduled = 0;
+    books.attachSearchComposition(s, () => { scheduled++; });
+    s.dispatchEvent(ev("blur"));
+    assert.equal(scheduled, 0);
+    s.dispatchEvent(ev("compositionstart"));
+    s.dataset.reloadPending = "1";
+    s.dispatchEvent(ev("blur"));
+    assert.equal(s.dataset.composing, undefined);
+    assert.equal(scheduled, 1);
 });

@@ -357,6 +357,71 @@ export function holdRedrawWhileComposing(doc) {
     return true;
 }
 
+/// G76 (smoke 4-3): ライブ同期の onReload。今の画面の検索欄が変換中なら描き直さず保留の印を付け、
+/// そうでなければ今までどおり route() を 1 回呼ぶ。
+export function makeReloadHandler(doc, route) {
+    return () => {
+        if (holdRedrawWhileComposing(doc)) return;
+        route();
+    };
+}
+
+/// G76 (smoke 4-3): 検索欄のデバウンス（300ms）が切れたときの処理。settledSearchAction の答えを実行し、
+/// その答えを返す。navigate(value) は検索の hash へ移す関数、getHash は今の hash、route は描き直し。
+export function runSettledSearch({ search, q, getHash, navigate, route }) {
+    const action = settledSearchAction({
+        composing: search.dataset.composing === "1", value: search.value, q,
+        reloadPending: search.dataset.reloadPending === "1",
+    });
+    if (action === "search") {
+        // 描き直しが保留されていても、検索の navigate が最新の取得で画面ごと描き直すので
+        // ここで別に route() しない（二重の描き直しを避ける）。
+        const before = getHash();
+        navigate(search.value);
+        // 描き直しを保留したまま（この欄の q が hash より古い）だと、navigate が今の hash と
+        // 同じになって hashchange が起きないことがある。そのときは保留の分をここで描く。
+        if (getHash() === before && search.dataset.reloadPending === "1") {
+            delete search.dataset.reloadPending;
+            route();
+        }
+    } else if (action === "reload") {
+        // 欄が描き直しで外れていたら（新しい画面が持っている）描き直さない。
+        // "search" の側は今までどおり外れていても navigate する（打った検索を落とさない）。
+        if (search.isConnected === false) return action;
+        delete search.dataset.reloadPending;
+        route();
+    }
+    return action;
+}
+
+/// G76 (smoke 4-3): 検索欄に変換中の印（dataset.composing）を付け外しし、検索のデバウンスを組む。
+/// 印は欄そのものに置く（ライブ同期の onReload が今の画面の欄から読む。liveReloadAction）。
+/// compositionend と最後の input の順はブラウザで違うが、どちらの順でも印は外れ、検索が組まれる。
+export function attachSearchComposition(search, scheduleSearch) {
+    const isComposing = () => search.dataset.composing === "1";
+    search.addEventListener("compositionstart", () => { search.dataset.composing = "1"; });
+    search.addEventListener("compositionend", () => {
+        delete search.dataset.composing;
+        scheduleSearch();
+    });
+    // compositionend が来ないままフォーカスが外れた場合の保険。印を外し、保留があれば解く
+    // （フォーカスが無ければ liveReloadAction はもう保留しないが、すでに保留した分を漏らさない）。
+    search.addEventListener("blur", () => {
+        if (!isComposing() && search.dataset.reloadPending !== "1") return;
+        delete search.dataset.composing;
+        scheduleSearch();
+    });
+    search.addEventListener("input", (ev) => {
+        // 変換中は無視。確定は compositionend で拾う。compositionstart が来ない場合に備え、
+        // isComposing の input でも印を付ける。
+        if (ev.isComposing) { search.dataset.composing = "1"; return; }
+        // 印があるのに変換中でない input が来た＝compositionend を取りこぼした。印を外して進める
+        // （残ったままだと検索もライブ同期の描き直しも止まりっぱなしになる）。
+        if (isComposing()) delete search.dataset.composing;
+        scheduleSearch();
+    });
+}
+
 /// 取得済み items を既存コンテナ（.book-list / .book-grid）へ追記する。
 /// view に応じて listView/gridView でノードを組み、その子要素を container へ移す
 /// （ビルダを丸ごと再利用するため、行/カードの構築ロジックを二重持ちしない）。
@@ -462,9 +527,6 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash) 
     setSort(sort);
     setOrder(order);
 
-    // 描画をやり直すので、前回の無限スクロール observer は必ず切る（リーク防止）。
-    resetInfiniteScroll();
-
     let data;
     // G76: 検索のエラー（正規表現が読めない等）は投げずに文で受け、検索欄の下に出す（一覧は空）。
     let searchError = null;
@@ -475,6 +537,8 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash) 
     } catch (e) {
         // 古い描画のエラーは出さない（新しい描画が画面を持っている）。
         if (isStale()) return;
+        // G76: observer は取得の後で切るようにしたので、描かずに抜けるここでも切る（今までどおり）。
+        resetInfiniteScroll();
         // 404 = 閲覧中に Mac 側でこのライブラリの配信が OFF にされた。
         // （ページャ/検索/ソート操作の再取得でも起こりうる）一覧へフォールバックする。
         if (e && e.status === 404 && typeof deps.onLibraryUnshared === "function") {
@@ -491,16 +555,16 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash) 
     // 変換が途切れる（ライブ同期・リサイズ・前の検索の到着のどれでも）。描かずに保留し、
     // 変換が終わった後に欄の側で解く（settledSearchAction）。
     if (holdRedrawWhileComposing(document)) return;
+    // 描画をやり直すので、前回の無限スクロール observer は必ず切る（リーク防止）。
+    // G76: 描くと決めた後で切る（保留の間は古い画面の無限スクロールを生かしておく）。
+    resetInfiniteScroll();
     // G76: 検索の打ち切りのあとは、同じ重い検索を通知のたびにかけ直さないようライブ同期を止める。
     // 文字を直して検索し直すと、次の描画でまた始まる。
     if (keepsLiveSync(searchErrorCode)) {
         startLiveSync(uuid, {
             // G76 (smoke 4-3): 今の画面の検索欄が IME 変換中なら描き直さず、欄に保留の印を付ける。
             // 印はその欄の compositionend → デバウンスの後（settledSearchAction）で解く。
-            onReload: () => {
-                if (holdRedrawWhileComposing(document)) return;
-                deps.route();
-            },
+            onReload: makeReloadHandler(document, () => deps.route()),
             onAuthLost: () => deps.route(),
         });
     } else {
@@ -541,52 +605,19 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash) 
     // G76 (smoke 4-3): 変換中の印はこの欄の dataset に置く（ライブ同期の onReload が
     // 今の画面の欄から読む。liveReloadAction）。欄が作り直されれば印も一緒に消える。
     let searchTimer = null;
-    const isComposing = () => search.dataset.composing === "1";
     const scheduleSearch = () => {
         if (searchTimer) clearTimeout(searchTimer);
         searchTimer = setTimeout(() => {
             searchTimer = null;
-            const action = settledSearchAction({
-                composing: isComposing(), value: search.value, q,
-                reloadPending: search.dataset.reloadPending === "1",
+            runSettledSearch({
+                search, q,
+                getHash: () => location.hash,
+                navigate: (value) => navigate(uuid, { page: 1, q: value, sort, order, ...selParams }),
+                route: () => deps.route(),
             });
-            if (action === "search") {
-                // 描き直しが保留されていても、検索の navigate が最新の取得で画面ごと描き直すので
-                // ここで別に route() しない（二重の描き直しを避ける）。
-                const before = location.hash;
-                navigate(uuid, { page: 1, q: search.value, sort, order, ...selParams });
-                // 描き直しを保留したまま（この欄の q が hash より古い）だと、navigate が今の hash と
-                // 同じになって hashchange が起きないことがある。そのときは保留の分をここで描く。
-                if (location.hash === before && search.dataset.reloadPending === "1") {
-                    delete search.dataset.reloadPending;
-                    deps.route();
-                }
-            } else if (action === "reload") {
-                // 欄が描き直しで外れていたら（新しい画面が持っている）描き直さない。
-                // "search" の側は今までどおり外れていても navigate する（打った検索を落とさない）。
-                if (search.isConnected === false) return;
-                delete search.dataset.reloadPending;
-                deps.route();
-            }
         }, 300);
     };
-    search.addEventListener("compositionstart", () => { search.dataset.composing = "1"; });
-    search.addEventListener("compositionend", () => {
-        delete search.dataset.composing;
-        scheduleSearch();
-    });
-    // compositionend が来ないままフォーカスが外れた場合の保険。印を外し、保留があれば解く
-    // （フォーカスが無ければ liveReloadAction はもう保留しないが、すでに保留した分を漏らさない）。
-    search.addEventListener("blur", () => {
-        if (!isComposing() && search.dataset.reloadPending !== "1") return;
-        delete search.dataset.composing;
-        scheduleSearch();
-    });
-    search.addEventListener("input", (ev) => {
-        // 変換中は無視。確定は compositionend で拾う。
-        if (isComposing() || ev.isComposing) return;
-        scheduleSearch();
-    });
+    attachSearchComposition(search, scheduleSearch);
 
     const sortSelect = el("select", { class: "books-sort", "aria-label": t("並び替え") },
         SORT_OPTIONS.map((o) =>
