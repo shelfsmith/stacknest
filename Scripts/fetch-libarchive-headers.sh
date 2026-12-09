@@ -15,6 +15,8 @@
 # 安全設計:
 #   - 取得したヘッダの ARCHIVE_VERSION_NUMBER が検出済みの実行時バージョンと
 #     一致することを確認してから配置する（検証前は vendor/ に一切触れない）。
+#   - 版ごとに 2 つのヘッダの sha256 を Scripts/libarchive-headers.sha256 に固定し、取得したヘッダも
+#     既にある vendor/ も表と突き合わせる。表に無い版・値の違いでは止まる（G78）。
 #   - ネットワーク不通・タグ不在・書き込み失敗など、いずれの失敗でも非ゼロで終了し、
 #     既存の vendor/ をそのまま残す（黙って古いヘッダを残置することはしても、
 #     壊れた/不一致のヘッダで上書きすることは絶対にしない）。
@@ -155,6 +157,48 @@ RUNTIME_MINOR=$(((RUNTIME_VERSION / 1000) % 1000))
 RUNTIME_PATCH=$((RUNTIME_VERSION % 1000))
 RUNTIME_TAG="v${RUNTIME_MAJOR}.${RUNTIME_MINOR}.${RUNTIME_PATCH}"
 
+# --- 1.5 この版のヘッダの sha256 を表から引く（G78） ------------------------------
+# ARCHIVE_VERSION_NUMBER の一致だけでは、版の番号を保ったまま書き換えたヘッダを見分けられない
+# （取得元の差し替え・vendor/ の書き換え）。版ごとに 2 つのヘッダの sha256 を表に固定し、
+# 取ったヘッダも既にある vendor/ も表と突き合わせる。表に無い版では取得も「既に一致」も行わずに止まる。
+# 表の 1 行は「<tag> <header> <sha256>」。# で始まる行は注釈。
+HASH_TABLE="${SCRIPT_DIR}/libarchive-headers.sha256"
+if [[ ! -f "${HASH_TABLE}" ]]; then
+    fail "ヘッダの sha256 の表が見つかりません: ${HASH_TABLE} 。vendor/ は変更していません。"
+fi
+PINNED_SHA256=()
+for header in "${HEADERS[@]}"; do
+    if ! PINNED="$(awk -v tag="${RUNTIME_TAG}" -v h="${header}" \
+        '$1 !~ /^#/ && $1 == tag && $2 == h { print $3 }' "${HASH_TABLE}")"; then
+        fail "ヘッダの sha256 の表を読めませんでした: ${HASH_TABLE} 。vendor/ は変更していません。"
+    fi
+    if ! [[ "${PINNED}" =~ ^[0-9a-f]{64}$ ]]; then
+        fail "実行時 libarchive の版 ${RUNTIME_TAG} ( ${RUNTIME_VERSION} ) の ${header} の sha256 が表 ${HASH_TABLE} に無いか、1 行に定まりません。OS の更新で版が上がった場合は、その版のヘッダを公式のタグから取って中身を確かめ、sha256 を表に足してください。vendor/ は変更していません。"
+    fi
+    PINNED_SHA256+=("${PINNED}")
+done
+
+sha256_of() {
+    shasum -a 256 "$1" | awk '{print $1}'
+}
+
+# 引数のディレクトリにある各ヘッダが表と一致するか。一致しないヘッダの名前を 1 つ出力して 1 を返す。
+first_header_not_pinned() {
+    local dir="$1"
+    local i actual
+    for i in "${!HEADERS[@]}"; do
+        if ! actual="$(sha256_of "${dir}/${HEADERS[$i]}")"; then
+            echo "${HEADERS[$i]}"
+            return 1
+        fi
+        if [[ "${actual}" != "${PINNED_SHA256[$i]}" ]]; then
+            echo "${HEADERS[$i]}"
+            return 1
+        fi
+    done
+    return 0
+}
+
 # --- 2. 既に一致していれば何もしない（冪等） -----------------------------------
 # 配置時と同じく**両方のヘッダ**を見る。片方だけ一致している中途半端な vendor/ を
 # 「既に一致」と見なして放置しないため（実効値は archive_entry.h 側が決める）。
@@ -172,6 +216,11 @@ for header in "${HEADERS[@]}"; do
 done
 
 if [[ "$ALL_EXISTING_MATCH" -eq 1 ]]; then
+    # 版の番号が合っていても、中身が表と違う vendor/ は使わせない。自動で取り直さずに止まるのは、
+    # 書き換えられた跡を消さずに人が確かめられるようにするため。
+    if ! BAD_HEADER="$(first_header_not_pinned "${VENDOR_DIR}")"; then
+        fail "vendor/ の ${BAD_HEADER} は版の番号 ${RUNTIME_VERSION} は実行時と一致しますが、中身が表 ${HASH_TABLE} の ${RUNTIME_TAG} の sha256 と違います。vendor/ は変更していません。中身を確かめたうえで ${VENDOR_DIR} を手で退かし、このスクリプトを実行し直してください。"
+    fi
     # ヘッダは変えないが、テストが古い判定のまま失敗している可能性があるので touch する。
     # （これが無いと「テストが失敗 → スクリプト実行 → 『既に一致』 → まだ失敗」で行き詰まる）
     touch_version_test
@@ -211,6 +260,11 @@ for header in "${HEADERS[@]}"; do
         fail "取得した ${header} のバージョン（${FETCHED_VERSION}）が検出した実行時バージョン（${RUNTIME_VERSION}）と一致しません。既存の vendor/ は変更していません。"
     fi
 done
+
+# 版の番号に加えて、中身を表の sha256 と突き合わせる（G78）。
+if ! BAD_HEADER="$(first_header_not_pinned "${STAGING_DIR}")"; then
+    fail "取得した ${BAD_HEADER} の sha256 が表 ${HASH_TABLE} の ${RUNTIME_TAG} の値と違います（取得元のヘッダが変わった可能性があります: ${BASE_URL}/${BAD_HEADER} ）。既存の vendor/ は変更していません。"
+fi
 
 # ここまで来て初めて vendor/ を書き換える。既存 vendor/ を退避してから STAGING_DIR を
 # 一度の mv（= 同一ファイルシステム内なら atomic な rename）で vendor/ に据える。

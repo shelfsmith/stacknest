@@ -9,6 +9,7 @@ check-release-app.sh には試験専用の --allow-adhoc を付ける（付け�
   python3 -m unittest Scripts/tests/test_release_scripts.py
 """
 
+import hashlib
 import os
 import plistlib
 import re
@@ -837,6 +838,196 @@ class FetchSparkleTools(unittest.TestCase):
                 self.assertEqual(left, [], r.stderr)
                 self.assertFalse((self.cache / "Sparkle-2.10.1.tar.xz").exists())
                 self.assertIn("removed", r.stderr)
+
+
+FETCH_LIBARCHIVE = RELEASE.parent / "fetch-libarchive-headers.sh"
+LIBARCHIVE_TABLE = RELEASE.parent / "libarchive-headers.sha256"
+CARCHIVE = RELEASE.parents[1] / "Sources" / "ArchiveAdapter" / "Carchive"
+LIBARCHIVE_VERSION_SWIFT = RELEASE.parents[1] / "Sources" / "ArchiveAdapter" / "LibarchiveVersion.swift"
+LIBARCHIVE_HEADERS = ("archive.h", "archive_entry.h")
+
+# Fakes for fetch-libarchive-headers.sh. cc "builds" a probe that prints the version the test chose;
+# curl serves the file named like the URL's last component from FAKE_SERVED and logs the URL.
+FAKE_LIBARCHIVE = {
+    "cc": r"""
+import sys, os
+argv = sys.argv[1:]
+out = argv[argv.index("-o") + 1]
+open(out, "w").write("#!/bin/sh\necho " + os.environ["FAKE_RUNTIME_VERSION"] + "\n")
+os.chmod(out, 0o755)
+""",
+    "curl": r"""
+import sys, os, shutil
+argv = sys.argv[1:]
+url = [a for a in argv if a.startswith("https://")][0]
+open(os.environ["FAKE_LOG"], "a").write(url + "\n")
+src = os.path.join(os.environ["FAKE_SERVED"], url.rsplit("/", 1)[1])
+if not os.path.exists(src):
+    sys.exit(22)
+shutil.copyfile(src, argv[argv.index("-o") + 1])
+""",
+}
+
+
+def fake_header(version, name, extra=""):
+    return f"/* fake {name} */\n#define\tARCHIVE_VERSION_NUMBER {version}\n{extra}".encode()
+
+
+class FetchLibarchiveHeaders(unittest.TestCase):
+    """fetch-libarchive-headers.sh を一時のツリーで動かす（本物の vendor/ にもネットワークにも触れない）。
+
+    表は試験が一時のツリーに書く架空の版（v9.8.7）のものを使う。CI の release-scripts の job は
+    vendor/ を取らないので、本物のヘッダに頼らない。本物の表は test_repo_table_is_well_formed で見る。
+    """
+
+    VERSION = "9008007"
+    TAG = "v9.8.7"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="fetch-libarchive-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = self.tmp / "repo"
+        scripts = self.root / "Scripts"
+        scripts.mkdir(parents=True)
+        shutil.copy2(FETCH_LIBARCHIVE, scripts / FETCH_LIBARCHIVE.name)
+        self.script = scripts / FETCH_LIBARCHIVE.name
+        self.table = scripts / LIBARCHIVE_TABLE.name
+        self.carchive = self.root / "Sources" / "ArchiveAdapter" / "Carchive"
+        self.carchive.mkdir(parents=True)
+        shutil.copy2(CARCHIVE / "Carchive.h", self.carchive / "Carchive.h")
+        shutil.copy2(LIBARCHIVE_VERSION_SWIFT, self.carchive.parent / "LibarchiveVersion.swift")
+        self.vendor = self.carchive / "vendor"
+        self.vendor.mkdir()
+        for h in LIBARCHIVE_HEADERS:
+            (self.vendor / h).write_bytes(fake_header("9008006", h))
+        self.pinned = {h: fake_header(self.VERSION, h) for h in LIBARCHIVE_HEADERS}
+        self.table.write_text(
+            "# test table\n"
+            + "".join(f"{self.TAG} {h} {hashlib.sha256(b).hexdigest()}\n" for h, b in self.pinned.items()))
+        self.served = self.tmp / "served"
+        self.served.mkdir()
+        self.serve(self.pinned)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        for name, body in FAKE_LIBARCHIVE.items():
+            (self.bin / name).write_text(f"#!{sys.executable}\n" + body)
+            (self.bin / name).chmod(0o755)
+        self.tmpdir = self.tmp / "t"
+        self.tmpdir.mkdir()
+        self.log = self.tmp / "log"
+        self.log.write_text("")
+
+    def serve(self, headers):
+        for h, b in headers.items():
+            (self.served / h).write_bytes(b)
+
+    def vendor_state(self):
+        return {p.name: p.read_bytes() for p in sorted(self.vendor.iterdir())}
+
+    def run_fetch(self, runtime_version=None):
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(self.tmp),
+               "TMPDIR": str(self.tmpdir), "FAKE_LOG": str(self.log), "FAKE_SERVED": str(self.served),
+               "FAKE_RUNTIME_VERSION": runtime_version or self.VERSION}
+        return subprocess.run(["/bin/bash", str(self.script)], capture_output=True, text=True, env=env)
+
+    def urls(self):
+        return self.log.read_text().split()
+
+    def assert_stopped_without_change(self, r, before):
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("エラー:", r.stderr)
+        self.assertEqual(self.vendor_state(), before)
+        left = sorted(p.name for p in self.carchive.iterdir() if p.name.startswith("vendor."))
+        self.assertEqual(left, [])
+
+    def test_matching_hash_installs(self):
+        r = self.run_fetch()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.vendor_state(), self.pinned)
+        self.assertEqual(self.urls(), [
+            f"https://raw.githubusercontent.com/libarchive/libarchive/{self.TAG}/libarchive/{h}"
+            for h in LIBARCHIVE_HEADERS])
+
+    def test_header_hash_mismatch_stops(self):
+        for bad in LIBARCHIVE_HEADERS:
+            with self.subTest(bad=bad):
+                self.setUp()
+                served = dict(self.pinned)
+                # Same ARCHIVE_VERSION_NUMBER, different bytes: only the hash can tell.
+                served[bad] = fake_header(self.VERSION, bad, "int injected;\n")
+                self.serve(served)
+                before = self.vendor_state()
+                r = self.run_fetch()
+                self.assert_stopped_without_change(r, before)
+                self.assertIn(bad, r.stderr)
+
+    def test_unknown_version_stops(self):
+        for label, vendor_version in (("fetch path", "9008006"), ("already-matching path", "9008008")):
+            with self.subTest(label):
+                self.setUp()
+                for h in LIBARCHIVE_HEADERS:
+                    (self.vendor / h).write_bytes(fake_header(vendor_version, h))
+                    (self.served / h).write_bytes(fake_header("9008008", h))
+                before = self.vendor_state()
+                r = self.run_fetch("9008008")
+                self.assert_stopped_without_change(r, before)
+                self.assertIn("v9.8.8", r.stderr)
+                self.assertEqual(self.urls(), [])
+
+    def test_already_matching_vendor_with_wrong_content_stops(self):
+        for bad in LIBARCHIVE_HEADERS:
+            with self.subTest(bad=bad):
+                self.setUp()
+                for h in LIBARCHIVE_HEADERS:
+                    (self.vendor / h).write_bytes(self.pinned[h])
+                (self.vendor / bad).write_bytes(fake_header(self.VERSION, bad, "int injected;\n"))
+                before = self.vendor_state()
+                r = self.run_fetch()
+                self.assert_stopped_without_change(r, before)
+                self.assertIn(bad, r.stderr)
+                self.assertEqual(self.urls(), [])
+
+    def test_already_matching_vendor_with_pinned_content_does_nothing(self):
+        self.serve({h: b"" for h in LIBARCHIVE_HEADERS})
+        for h in LIBARCHIVE_HEADERS:
+            (self.vendor / h).write_bytes(self.pinned[h])
+        r = self.run_fetch()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("既に", r.stdout)
+        self.assertEqual(self.vendor_state(), self.pinned)
+        self.assertEqual(self.urls(), [])
+
+    def test_repo_table_is_well_formed(self):
+        rows = [ln.split() for ln in LIBARCHIVE_TABLE.read_text().splitlines()
+                if ln.strip() and not ln.lstrip().startswith("#")]
+        self.assertTrue(rows)
+        seen = {}
+        for row in rows:
+            with self.subTest(row=row):
+                self.assertEqual(len(row), 3)
+                tag, header, digest = row
+                self.assertRegex(tag, r"^v[0-9]+\.[0-9]+\.[0-9]+$")
+                self.assertIn(header, LIBARCHIVE_HEADERS)
+                self.assertRegex(digest, r"^[0-9a-f]{64}$")
+                self.assertNotIn((tag, header), seen)
+                seen[(tag, header)] = digest
+        for tag in {t for t, _ in seen}:
+            for h in LIBARCHIVE_HEADERS:
+                self.assertIn((tag, h), seen)
+        # Where the real vendor/ exists (a developer's Mac), its headers must be the pinned ones.
+        vendor = CARCHIVE / "vendor"
+        for h in LIBARCHIVE_HEADERS:
+            path = vendor / h
+            if not path.exists():
+                continue
+            m = re.search(rb"^#define\s+ARCHIVE_VERSION_NUMBER\s+([0-9]+)", path.read_bytes(), re.M)
+            if not m:
+                continue
+            v = int(m.group(1))
+            tag = f"v{v // 1000000}.{(v // 1000) % 1000}.{v % 1000}"
+            if (tag, h) in seen:
+                with self.subTest(vendor=h):
+                    self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), seen[(tag, h)])
 
 
 class CurlIsHttpsOnly(unittest.TestCase):
