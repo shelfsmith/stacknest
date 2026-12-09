@@ -19,6 +19,7 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 ### Fixed
 
+- In the Web search field, a change to a book on the Mac or another device no longer redraws the list in the middle of typing Japanese with an input method, which cut the conversion short (it was committed, the caret jumped to the start and the unconverted text was searched). The redraw now happens once, after the conversion ends.
 - When opening a book or moving to another volume is cancelled, it now stops quietly (nothing cancels an open yet; this prepares for it). For local, offline and remote books (image books and EPUB) and for handing a book to an external viewer, a cancelled open no longer shows a message such as "Couldn't open the book", no longer opens the book in the built-in or an external viewer instead, and no longer treats it as having no next volume. The same book can be opened again right away. Real failures, such as a lost connection or a broken file, are reported as before.
 
 ## [0.18.1] - 2026-12-07 — Small fixes and test reliability (Phase G70–G73)

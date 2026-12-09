@@ -320,6 +320,32 @@ export function carrySearchInput(state, input) {
     return changed;
 }
 
+/// G76 (smoke 4-3): ライブ同期の通知で今すぐ画面を描き直してよいか。
+/// 描き直しは検索欄を作り直すため、IME で変換している途中だと変換が確定扱いになり、
+/// キャレットが先頭へ飛び、未確定の文字で検索が走る。今の画面の検索欄（find が返すもの）に
+/// フォーカスがあり、その欄が変換中の印（dataset.composing）を持つときだけ "defer"（保留）。
+/// 印は欄そのものに付けるので、画面を離れた・欄が作り直された・欄が消えたときは
+/// 古い欄の印を見ずに "reload" になり、描き直しが止まりっぱなしにならない。
+export function liveReloadAction(doc, find = () => doc.querySelector(".books-search")) {
+    const input = find();
+    if (input && doc && doc.activeElement === input
+        && input.dataset && input.dataset.composing === "1") return "defer";
+    return "reload";
+}
+
+/// G76 (smoke 4-3): 検索欄のデバウンス（300ms）が切れたときに何をするか。
+/// - "wait": まだ変換中（未確定の文字で検索しない。compositionend がもう一度呼ぶ）。
+/// - "search": 確定した文字が今の検索（q）と違う → 検索する。検索の navigate は画面全体を
+///   最新の取得で描き直すので、保留していたライブ同期の描き直しも兼ねる（二重に描かない）。
+/// - "reload": 文字は q と同じ（変換を取り消した等で hash が変わらず描き直しが起きない）が
+///   保留がある → 保留していた描き直しを 1 回だけ行う。
+/// - "none": 何もしない（今までどおり）。
+export function settledSearchAction({ composing, value, q, reloadPending }) {
+    if (composing) return "wait";
+    if (value !== q) return "search";
+    return reloadPending ? "reload" : "none";
+}
+
 /// 取得済み items を既存コンテナ（.book-list / .book-grid）へ追記する。
 /// view に応じて listView/gridView でノードを組み、その子要素を container へ移す
 /// （ビルダを丸ごと再利用するため、行/カードの構築ロジックを二重持ちしない）。
@@ -454,7 +480,15 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash) 
     // 文字を直して検索し直すと、次の描画でまた始まる。
     if (keepsLiveSync(searchErrorCode)) {
         startLiveSync(uuid, {
-            onReload: () => deps.route(),
+            // G76 (smoke 4-3): 今の画面の検索欄が IME 変換中なら描き直さず、欄に保留の印を付ける。
+            // 印はその欄の compositionend → デバウンスの後（settledSearchAction）で解く。
+            onReload: () => {
+                if (liveReloadAction(document) === "defer") {
+                    const input = document.querySelector(".books-search");
+                    if (input) { input.dataset.reloadPending = "1"; return; }
+                }
+                deps.route();
+            },
             onAuthLost: () => deps.route(),
         });
     } else {
@@ -492,22 +526,45 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash) 
     // navigate() は DOM（検索 input 含む）を作り直すため、IME 変換中に発火すると
     // focus と未確定の変換が破棄され、日本語入力が確定前に中断される。
     // → compositionstart〜compositionend の間は発火させず、確定時に拾う。
+    // G76 (smoke 4-3): 変換中の印はこの欄の dataset に置く（ライブ同期の onReload が
+    // 今の画面の欄から読む。liveReloadAction）。欄が作り直されれば印も一緒に消える。
     let searchTimer = null;
-    let composing = false;
+    const isComposing = () => search.dataset.composing === "1";
     const scheduleSearch = () => {
         if (searchTimer) clearTimeout(searchTimer);
         searchTimer = setTimeout(() => {
-            navigate(uuid, { page: 1, q: search.value, sort, order, ...selParams });
+            searchTimer = null;
+            // 欄が描き直しで外れていたら（新しい画面が持っている）何もしない。
+            if (search.isConnected === false) return;
+            const action = settledSearchAction({
+                composing: isComposing(), value: search.value, q,
+                reloadPending: search.dataset.reloadPending === "1",
+            });
+            if (action === "search") {
+                // 描き直しが保留されていても、検索の navigate が最新の取得で画面ごと描き直すので
+                // ここで別に route() しない（二重の描き直しを避ける）。
+                navigate(uuid, { page: 1, q: search.value, sort, order, ...selParams });
+            } else if (action === "reload") {
+                delete search.dataset.reloadPending;
+                deps.route();
+            }
         }, 300);
     };
-    search.addEventListener("compositionstart", () => { composing = true; });
+    search.addEventListener("compositionstart", () => { search.dataset.composing = "1"; });
     search.addEventListener("compositionend", () => {
-        composing = false;
+        delete search.dataset.composing;
+        scheduleSearch();
+    });
+    // compositionend が来ないままフォーカスが外れた場合の保険。印を外し、保留があれば解く
+    // （フォーカスが無ければ liveReloadAction はもう保留しないが、すでに保留した分を漏らさない）。
+    search.addEventListener("blur", () => {
+        if (!isComposing() && search.dataset.reloadPending !== "1") return;
+        delete search.dataset.composing;
         scheduleSearch();
     });
     search.addEventListener("input", (ev) => {
         // 変換中は無視。確定は compositionend で拾う。
-        if (composing || ev.isComposing) return;
+        if (isComposing() || ev.isComposing) return;
         scheduleSearch();
     });
 
