@@ -179,3 +179,73 @@ test("keepsLiveSync: 検索の打ち切りのときだけライブ同期を止�
     assert.equal(books.keepsLiveSync("invalid_pattern"), true);
     assert.equal(books.keepsLiveSync("search_timed_out"), false);
 });
+
+// --- Codex review of 0.18.2 (P2): 履歴の移動（戻る）で、行き先の検索語を前の語で上書きしない ---
+
+function fakeInput(value) {
+    const input = {
+        value, focused: false, selection: null,
+        focus() { input.focused = true; },
+        setSelectionRange(s, e, d) { input.selection = [s, e, d]; },
+    };
+    return input;
+}
+
+test("captureSearchStart: 描画を始めた時点の検索欄の文字と、その欄の検索語（dataset.q）を控える", () => {
+    const old = { value: "/cd/x", dataset: { q: "/cd/" } };
+    assert.deepEqual(books.captureSearchStart({}, () => old), { value: "/cd/x", q: "/cd/" });
+    assert.equal(books.captureSearchStart({}, () => null), null);
+});
+
+test("searchCarryPlan: 別の検索へ移る描画で、取得の間に打っていなければ行き先の語を採る", () => {
+    // 検索欄にフォーカスしたまま「戻る」で /cd/ → /ab/
+    const plan = books.searchCarryPlan({
+        kept: { value: "/cd/" }, start: { value: "/cd/", q: "/cd/" }, destQ: "/ab/",
+    });
+    assert.equal(plan, "adopt");
+});
+
+test("searchCarryPlan: 別の検索へ移る描画でも、取得の間に打ち足していれば移す", () => {
+    const plan = books.searchCarryPlan({
+        kept: { value: "/cd/x" }, start: { value: "/cd/", q: "/cd/" }, destQ: "/ab/",
+    });
+    assert.equal(plan, "carry");
+});
+
+test("searchCarryPlan: 同じ検索の描き直し（ライブ同期など）は今までどおり欄の文字を移す", () => {
+    // まだ送っていない打ちかけ（abx）を描き直しで落とさない
+    const plan = books.searchCarryPlan({
+        kept: { value: "abx" }, start: { value: "abx", q: "ab" }, destQ: "ab",
+    });
+    assert.equal(plan, "carry");
+});
+
+test("searchCarryPlan: フォーカスが無ければ何もしない・始めに欄が無ければ今までどおり移す", () => {
+    assert.equal(books.searchCarryPlan({ kept: null, start: { value: "a", q: "a" }, destQ: "b" }), "none");
+    assert.equal(books.searchCarryPlan({ kept: { value: "a" }, start: null, destQ: "b" }), "carry");
+});
+
+test("keepSearchInput: adopt は行き先の語を残し、フォーカスを移してキャレットを末尾へ（かけ直さない）", () => {
+    const input = fakeInput("/ab/");
+    const again = books.keepSearchInput("adopt", { value: "/cd/", start: 1, end: 2, direction: "none" }, input);
+    assert.equal(again, false);
+    assert.equal(input.value, "/ab/");
+    assert.equal(input.focused, true);
+    assert.deepEqual(input.selection, [4, 4, "none"]);
+});
+
+test("keepSearchInput: adopt で文字が同じならキャレットの位置を保つ（自分の検索の到着）", () => {
+    const input = fakeInput("abc");
+    const again = books.keepSearchInput("adopt", { value: "abc", start: 1, end: 1, direction: "none" }, input);
+    assert.equal(again, false);
+    assert.deepEqual(input.selection, [1, 1, "none"]);
+});
+
+test("keepSearchInput: carry は文字を移し、変わっていればかけ直す・none は触らない", () => {
+    const input = fakeInput("/ab/");
+    assert.equal(books.keepSearchInput("carry", { value: "/cd/x", start: 5, end: 5, direction: "none" }, input), true);
+    assert.equal(input.value, "/cd/x");
+    const untouched = fakeInput("/ab/");
+    assert.equal(books.keepSearchInput("none", null, untouched), false);
+    assert.equal(untouched.focused, false);
+});

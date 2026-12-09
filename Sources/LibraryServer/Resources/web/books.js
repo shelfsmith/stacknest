@@ -320,6 +320,41 @@ export function carrySearchInput(state, input) {
     return changed;
 }
 
+/// G76: 描画を始めた時点（取得の前）の検索欄の文字と、その欄を描いたときの検索語（dataset.q）を控える。
+/// フォーカスの有無は問わない（取得の間にフォーカスして打つこともある）。欄が無ければ null。
+export function captureSearchStart(doc, find = () => doc.querySelector(".books-search")) {
+    const input = find();
+    if (!input) return null;
+    return { value: input.value, q: input.dataset ? input.dataset.q : undefined };
+}
+
+/// G76: 描き直しで、フォーカス中の検索欄の文字をどう扱うか。
+/// - "none": フォーカスが無い（何もしない）。
+/// - "carry": 欄の文字を新しい欄へ移す（captureSearchInput → carrySearchInput）。同じ検索の描き直し
+///   （ライブ同期・リサイズ・保留の解除）や、取得の間に打ち足したとき。まだ送っていない打ちかけも落とさない。
+/// - "adopt": 別の検索へ移る描画（履歴の「戻る」・自分の検索の到着）で、取得の間に打っていない
+///   → 行き先の URL の語を採る（前の語を移すと、デバウンスがその語へ navigate し直して「戻る」を打ち消す）。
+/// kept は描く直前の captureSearchInput、start は描画を始めた時点の captureSearchStart、destQ は行き先の q。
+export function searchCarryPlan({ kept, start, destQ }) {
+    if (!kept) return "none";
+    if (!start || start.q === destQ) return "carry";
+    return kept.value !== start.value ? "carry" : "adopt";
+}
+
+/// G76: searchCarryPlan の答えを新しい欄に当てる。検索をかけ直すべきなら true。
+/// adopt はフォーカスだけ移し、文字が同じならキャレットの位置を保つ（違えば末尾へ）。
+export function keepSearchInput(plan, kept, input) {
+    if (plan === "carry") return carrySearchInput(kept, input);
+    if (plan !== "adopt" || !kept || !input) return false;
+    if (kept.value === input.value) {
+        carrySearchInput(kept, input);
+        return false;
+    }
+    const end = input.value.length;
+    carrySearchInput({ value: input.value, start: end, end, direction: "none" }, input);
+    return false;
+}
+
 /// G76 (smoke 4-3): ライブ同期の通知で今すぐ画面を描き直してよいか。
 /// 描き直しは検索欄を作り直すため、IME で変換している途中だと変換が確定扱いになり、
 /// キャレットが先頭へ飛び、未確定の文字で検索が走る。今の画面の検索欄（find が返すもの）に
@@ -510,6 +545,8 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash) 
     const { el, render } = deps;
     // G76: 取得の間に hash が動いたら（検索を直した等）、この描画は古いので捨てる。
     const isStale = hashGuard(() => location.hash, routeHash);
+    // G76: 取得の前の検索欄（描き直しで、取得の間に打ったかどうかを見るため。searchCarryPlan）。
+    const searchAtStart = captureSearchStart(document);
 
     // G23 (#9/#10): 表紙 URL は <img> 用にクエリ認証が必要。描画前に短命トークンを用意し、
     // 永続トークンが URL に載らないようにする（coverURL は同期関数なので事前に確保しておく）。
@@ -621,6 +658,8 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash) 
         }, 300);
     };
     attachSearchComposition(search, scheduleSearch);
+    // G76: この欄を描いた検索語（次の描画の searchCarryPlan が「同じ検索の描き直しか」を見る）。
+    search.dataset.q = q;
 
     const sortSelect = el("select", { class: "books-sort", "aria-label": t("並び替え") },
         SORT_OPTIONS.map((o) =>
@@ -714,10 +753,12 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash) 
 
     // G76: render() は検索欄を作り直す。打っている途中（フォーカス中）なら文字・キャレット・
     // フォーカスを新しい欄へ移し、取得の間に打ち足していたら検索をかけ直す。
+    // 別の検索へ移る描画（履歴の「戻る」など）で打っていなければ、行き先の語を採る（searchCarryPlan）。
     const renderKeepingSearch = () => {
         const kept = captureSearchInput(document);
+        const plan = searchCarryPlan({ kept, start: searchAtStart, destQ: q });
         render(t("ライブラリ"), root, { showBack: true });
-        if (carrySearchInput(kept, search)) scheduleSearch();
+        if (keepSearchInput(plan, kept, search)) scheduleSearch();
     };
 
     // --- 狭幅 column: フルスクリーン stepper（1 列ずつ → 結果） ---
