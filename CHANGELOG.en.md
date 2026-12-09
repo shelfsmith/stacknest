@@ -19,6 +19,7 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 ### Fixed
 
+- In a remote library, switching shelves or the sort order in quick succession no longer lets a late reply for an earlier choice replace the list (before, the list and count could show books for something other than the last choice).
 - When a book changes on the Mac or another device while you are converting Japanese text in the Web search field, the list is now redrawn after the conversion ends instead of in the middle of it (before, the conversion could be cut off and the unconverted text searched).
 - When opening a book or moving to another volume is cancelled, it now stops quietly (nothing cancels an open yet; this prepares for it). For local, offline and remote books (image books and EPUB) and for handing a book to an external viewer, a cancelled open no longer shows a message such as "Couldn't open the book", no longer opens the book in the built-in or an external viewer instead, and no longer treats it as having no next volume. The same book can be opened again right away. Real failures, such as a lost connection or a broken file, are reported as before.
 
