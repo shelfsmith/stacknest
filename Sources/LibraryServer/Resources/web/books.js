@@ -346,6 +346,17 @@ export function settledSearchAction({ composing, value, q, reloadPending }) {
     return reloadPending ? "reload" : "none";
 }
 
+/// G76 (smoke 4-3): 今の画面の検索欄が変換中なら、その欄に保留の印（dataset.reloadPending）を
+/// 付けて true（呼び出し側は描き直さない）。印は欄の compositionend → settledSearchAction で解く。
+/// ライブ同期の通知のときと、取得を終えて画面を描く直前（取得の間に変換が始まった場合）の両方で使う。
+export function holdRedrawWhileComposing(doc) {
+    if (liveReloadAction(doc) !== "defer") return false;
+    const input = doc.querySelector(".books-search");
+    if (!input) return false;
+    input.dataset.reloadPending = "1";
+    return true;
+}
+
 /// 取得済み items を既存コンテナ（.book-list / .book-grid）へ追記する。
 /// view に応じて listView/gridView でノードを組み、その子要素を container へ移す
 /// （ビルダを丸ごと再利用するため、行/カードの構築ロジックを二重持ちしない）。
@@ -476,6 +487,10 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash) 
     // onAuthLost はリロードを試み、既存 api() の 401→clearDeviceToken＋#/pair 導線に流す。
     // G76: 古い応答（取得の間に hash が動いた）は描かない。
     if (isStale()) return;
+    // G76 (smoke 4-3): 取得の間に検索欄で変換が始まっていたら、ここで描くと欄が作り直されて
+    // 変換が途切れる（ライブ同期・リサイズ・前の検索の到着のどれでも）。描かずに保留し、
+    // 変換が終わった後に欄の側で解く（settledSearchAction）。
+    if (holdRedrawWhileComposing(document)) return;
     // G76: 検索の打ち切りのあとは、同じ重い検索を通知のたびにかけ直さないようライブ同期を止める。
     // 文字を直して検索し直すと、次の描画でまた始まる。
     if (keepsLiveSync(searchErrorCode)) {
@@ -483,10 +498,7 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash) 
             // G76 (smoke 4-3): 今の画面の検索欄が IME 変換中なら描き直さず、欄に保留の印を付ける。
             // 印はその欄の compositionend → デバウンスの後（settledSearchAction）で解く。
             onReload: () => {
-                if (liveReloadAction(document) === "defer") {
-                    const input = document.querySelector(".books-search");
-                    if (input) { input.dataset.reloadPending = "1"; return; }
-                }
+                if (holdRedrawWhileComposing(document)) return;
                 deps.route();
             },
             onAuthLost: () => deps.route(),
@@ -534,8 +546,6 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash) 
         if (searchTimer) clearTimeout(searchTimer);
         searchTimer = setTimeout(() => {
             searchTimer = null;
-            // 欄が描き直しで外れていたら（新しい画面が持っている）何もしない。
-            if (search.isConnected === false) return;
             const action = settledSearchAction({
                 composing: isComposing(), value: search.value, q,
                 reloadPending: search.dataset.reloadPending === "1",
@@ -543,8 +553,18 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash) 
             if (action === "search") {
                 // 描き直しが保留されていても、検索の navigate が最新の取得で画面ごと描き直すので
                 // ここで別に route() しない（二重の描き直しを避ける）。
+                const before = location.hash;
                 navigate(uuid, { page: 1, q: search.value, sort, order, ...selParams });
+                // 描き直しを保留したまま（この欄の q が hash より古い）だと、navigate が今の hash と
+                // 同じになって hashchange が起きないことがある。そのときは保留の分をここで描く。
+                if (location.hash === before && search.dataset.reloadPending === "1") {
+                    delete search.dataset.reloadPending;
+                    deps.route();
+                }
             } else if (action === "reload") {
+                // 欄が描き直しで外れていたら（新しい画面が持っている）描き直さない。
+                // "search" の側は今までどおり外れていても navigate する（打った検索を落とさない）。
+                if (search.isConnected === false) return;
                 delete search.dataset.reloadPending;
                 deps.route();
             }

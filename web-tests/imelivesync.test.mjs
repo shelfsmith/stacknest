@@ -56,3 +56,21 @@ test("settledSearchAction: 文字が今の検索と同じで保留があれば 1
 test("settledSearchAction: 文字が同じで保留も無ければ何もしない（今のまま）", () => {
     assert.equal(books.settledSearchAction({ composing: false, value: "日本", q: "日本", reloadPending: false }), "none");
 });
+
+const docWith = (input, active = input) => ({ activeElement: active, querySelector: () => input });
+
+test("holdRedrawWhileComposing: 変換中なら今の欄に保留の印を付けて true（描き直さない）", () => {
+    const input = composingInput();
+    assert.equal(books.holdRedrawWhileComposing(docWith(input)), true);
+    assert.equal(input.dataset.reloadPending, "1");
+});
+
+test("holdRedrawWhileComposing: 変換中でない・フォーカスが無い・欄が無いなら false で印を付けない", () => {
+    const idle = { value: "abc", dataset: {} };
+    assert.equal(books.holdRedrawWhileComposing(docWith(idle)), false);
+    assert.equal(idle.dataset.reloadPending, undefined);
+    const unfocused = composingInput();
+    assert.equal(books.holdRedrawWhileComposing(docWith(unfocused, {})), false);
+    assert.equal(unfocused.dataset.reloadPending, undefined);
+    assert.equal(books.holdRedrawWhileComposing(docWith(null, null)), false);
+});
