@@ -23,21 +23,27 @@ _SEARCH_QUERY_ERRORS = {
     "search_timed_out": "The search took too long (limit: 2 seconds per search).",
     "path_not_allowed": "Searching by path isn't allowed on this connection (path: needs the admin tier).",
 }
-# the CLI prefixes the line with its own language's word for "Error" (any prefix up to the first ": ")
-_SEARCH_ERROR_LINE = re.compile(r"^[^:\n]+: (?P<msg>.*) \[(?P<code>[a-z_]+)\]$")
+# The trailing code is read from the end of stderr, not from the last line: an invalid pattern can contain a
+# newline, which the CLI prints verbatim, so the error can span several lines.
+_SEARCH_ERROR_TAIL = re.compile(r" \[(?P<code>[a-z_]+)\]\s*\Z")
+# The CLI's error prefix in either language (`L10n.format("エラー: %@", …)`). The first such line starts the
+# error; lines before it (warnings) are not part of it, and later lines belong to the pattern.
+_SEARCH_ERROR_PREFIX = re.compile(r"^(?:エラー|Error): ", re.MULTILINE)
 
 
 def _english_search_error(stderr: str) -> str:
-    """Rewrite a regex search error line to English using its trailing code; anything else is returned unchanged."""
-    lines = [ln for ln in stderr.splitlines() if ln.strip()]
-    m = _SEARCH_ERROR_LINE.match(lines[-1].strip()) if lines else None
-    if not m or m.group("code") not in _SEARCH_QUERY_ERRORS:
+    """Rewrite a regex search error to English using its trailing code; anything else is returned unchanged."""
+    tail = _SEARCH_ERROR_TAIL.search(stderr)
+    if not tail or tail.group("code") not in _SEARCH_QUERY_ERRORS:
         return stderr
-    code = m.group("code")
+    head = _SEARCH_ERROR_PREFIX.search(stderr, 0, tail.start())
+    if not head:
+        return stderr
+    code = tail.group("code")
     text = _SEARCH_QUERY_ERRORS[code]
     if code in ("invalid_pattern", "unknown_field"):
         # the server message is "<sentence>: <what the user wrote>" in either language
-        _, sep, detail = m.group("msg").partition(": ")
+        _, sep, detail = stderr[head.end():tail.start()].partition(": ")
         text = f"{text}: {detail}" if sep and detail else f"{text}."
     return f"{text} [{code}]"
 

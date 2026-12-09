@@ -725,3 +725,28 @@ def test_error_line_without_code_is_unchanged(monkeypatch):
     with pytest.raises(cli.StacknestError) as e:
         cli.run(["libraries", "--json"])
     assert e.value.stderr == "エラー: サーバに接続できません。\n"
+
+
+# --- Codex review of 0.18.2 (P2): a pattern with a newline splits the error over several lines ---
+
+@pytest.mark.parametrize("stderr, expected", [
+    ("エラー: 正規表現が正しくありません: (a\nb [invalid_pattern]\n",
+     "The regular expression is invalid: (a\nb [invalid_pattern]"),
+    ("Error: The regular expression is invalid: (a\nb [invalid_pattern]\n",
+     "The regular expression is invalid: (a\nb [invalid_pattern]"),
+    # a warning before the error line is not part of the detail
+    ("warn: x\nエラー: 正規表現が正しくありません: (a\nb [invalid_pattern]\n",
+     "The regular expression is invalid: (a\nb [invalid_pattern]"),
+    # the pattern itself contains a line that looks like an error line
+    ("エラー: 正規表現が正しくありません: (a\nエラー: b [invalid_pattern]\n",
+     "The regular expression is invalid: (a\nエラー: b [invalid_pattern]"),
+    ("エラー: 検索できない列名です: x\ny [unknown_field]\n",
+     "Unknown field name: x\ny [unknown_field]"),
+])
+def test_regex_search_error_with_multiline_pattern_is_english(monkeypatch, stderr, expected):
+    _fake_failing_run(monkeypatch, stderr)
+    with pytest.raises(cli.StacknestError) as e:
+        cli.list_books("M", query="/x/")
+    assert e.value.stderr == expected
+    assert "エラー: 正規表現" not in e.value.stderr
+    assert "列名" not in e.value.stderr
