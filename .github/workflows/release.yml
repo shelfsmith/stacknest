@@ -78,6 +78,15 @@ jobs:
           done
           echo "version $version: project.yml and both changelogs agree with $TAG"
 
+      # ビルドの番号（project.yml の CFBundleVersion）が、公開中の appcast の最大の sparkle:version より大きいことを
+      # ビルドの前に確かめる（大きくないと、40 分かけた下書きを publish-release.sh が拒む）。規則は publish-release.sh と
+      # 同じ（試験で確かめる）。0.18.0 から公開しているので、フィードが無い（404）なら止める。
+      - name: Check the build number is above the published one
+        run: |
+          set -euo pipefail
+          build="$(ruby -ryaml -e 'puts YAML.load_file(ARGV[0]).dig("targets", "StackNest", "info", "properties", "CFBundleVersion")' App/project.yml)"
+          Scripts/release/check-build-monotonic.sh "${build}" "https://github.com/shelfsmith/stacknest/releases/latest/download/appcast.xml"
+
       # 版は固定しない（bottle の固定は保守が重い）。代わりに版をログに残し、xcodegen は 2.x だけを許す
       # （project.yml の書式が変わる大きな版の上がりで黙って別物を作らないように）。
       - name: Install dependencies (xcodegen + libarchive)
@@ -139,6 +148,12 @@ jobs:
           cp .build/apple/Products/Release/stacknest-cli "$APP/Contents/Helpers/stacknest-cli"
           lipo -info "$APP/Contents/Helpers/stacknest-cli"   # 期待: x86_64 arm64
 
+      # 同梱の ThirdPartyNotices.txt が、このビルドの依存の checkouts から作り直したものと同じかを確かめる。
+      # Sparkle は -derivedDataPath build の build/SourcePackages/checkouts、ほかはルートの .build/checkouts
+      # （上の helper のビルドで揃う）。証明書の取り込みより前に置く。
+      - name: Check third-party notices against the checkouts
+        run: python3 Scripts/release/generate-third-party-notices.py --check --app-checkouts build/SourcePackages/checkouts
+
       # 署名の証明書は、ビルドがすべて終わってから取り込む（ビルドの道具やスクリプトが identity に触れる時間を短くする）。
       # 取り込みと署名は隣り合わせにする（試験で確かめる）。
       - name: Import signing certificate (self-signed, anonymous)
@@ -152,6 +167,9 @@ jobs:
           security create-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
           security set-keychain-settings -lut 3600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
+          # The p12 is readable only by the runner user, and removed on every exit (also when the import fails).
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/cert.p12"' EXIT
           printf '%s' "$P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
           security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$P12_PASSWORD" -T /usr/bin/codesign -A
           rm -f "$RUNNER_TEMP/cert.p12"

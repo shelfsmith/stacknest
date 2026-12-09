@@ -20,6 +20,8 @@
   generate-third-party-notices.py --check    # 書かずに差分の有無だけを見る（差分があれば 1）
   generate-third-party-notices.py --list     # リンクされるパッケージと製品の一覧を出す
   generate-third-party-notices.py --output PATH
+  generate-third-party-notices.py --app-checkouts DIR   # Sparkle の checkouts の場所（既定 App/build/SourcePackages/checkouts。
+                                                       # release.yml の -derivedDataPath build なら build/SourcePackages/checkouts）
 """
 from __future__ import annotations
 
@@ -378,11 +380,16 @@ def render(entries: list[Entry]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Module-level so checkout_dir, collect_entries and _display_path all see the same folder.
+    global APP_CHECKOUTS
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output", type=Path, default=OUTPUT)
     parser.add_argument("--check", action="store_true", help="report a diff instead of writing")
     parser.add_argument("--list", action="store_true", help="print the linked packages and exit")
+    parser.add_argument("--app-checkouts", type=Path, default=APP_CHECKOUTS,
+                        help="the App's SwiftPM checkouts (where Sparkle is); default: %(default)s")
     args = parser.parse_args(argv)
+    APP_CHECKOUTS = args.app_checkouts.resolve()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
     try:

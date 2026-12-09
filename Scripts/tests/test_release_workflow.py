@@ -102,6 +102,49 @@ class ReleaseWorkflowTests(unittest.TestCase):
                        "swift build"):
             self.assertLess(self.run_index(needle), imp, needle)
 
+    def test_p12_is_removed_even_when_import_fails(self):
+        # The trap is set before the p12 is written, so a failing `security import` (set -e) still removes it.
+        run = self.steps[self.run_index("security import")]["run"]
+        write = run.index('> "$RUNNER_TEMP/cert.p12"')
+        self.assertLess(run.index("umask 077"), write)
+        self.assertLess(run.index("""trap 'rm -f "$RUNNER_TEMP/cert.p12"' EXIT"""), write)
+
+    def test_release_checks_third_party_notices(self):
+        # Sparkle is in build/SourcePackages/checkouts (-derivedDataPath build); the root checkouts exist only
+        # after the helper's swift build. The check runs before the identity enters the runner.
+        notices = self.run_index(
+            "generate-third-party-notices.py --check --app-checkouts build/SourcePackages/checkouts")
+        self.assertLess(self.run_index("swift build"), notices)
+        self.assertLess(notices, self.run_index("security import"))
+        self.assertEqual(self.steps[self.run_index("swift build")].get("name"), "Build & embed universal helper")
+        self.assertEqual(self.steps[self.run_index("security import")].get("name"),
+                         "Import signing certificate (self-signed, anonymous)")
+
+    def monotonic_index(self):
+        return self.run_index("Scripts/release/check-build-monotonic.sh")
+
+    def test_release_checks_build_is_monotonic_before_build(self):
+        mono = self.monotonic_index()
+        self.assertNotEqual(mono, self.version_check_index())
+        self.assertLess(mono, self.run_index("-configuration Release"))
+        self.assertLess(mono, self.run_index("security import"))
+        self.assertNotIn("${{", self.steps[mono]["run"])
+
+    def test_monotonic_step_passes_project_build_and_feed(self):
+        # Run the step against a fake check script: it gets project.yml's CFBundleVersion and the feed URL.
+        tree = self.check_tree("0.18.3", "## [0.18.3] - d", "## [0.18.3] - d")
+        rel = tree / "Scripts" / "release"
+        rel.mkdir(parents=True)
+        fake = rel / "check-build-monotonic.sh"
+        fake.write_text('#!/bin/bash\nprintf \'%s\\n\' "$@" > "$(dirname "$0")/args"\n')
+        fake.chmod(0o755)
+        r = self.run_step(self.monotonic_index(), {}, tree)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((rel / "args").read_text().splitlines(),
+                         ["19", "https://github.com/shelfsmith/stacknest/releases/latest/download/appcast.xml"])
+        fake.write_text("#!/bin/bash\nexit 1\n")
+        self.assertNotEqual(self.run_step(self.monotonic_index(), {}, tree).returncode, 0)
+
     def test_libarchive_headers_match_the_runtime_library(self):
         # Same as ci.yml: without vendor/ the build compiles against Homebrew's headers.
         fetch = self.run_index("./Scripts/fetch-libarchive-headers.sh")
@@ -285,6 +328,18 @@ class AllWorkflowsTests(unittest.TestCase):
         self.assertIn("python3 -m unittest Scripts/tests/test_update_smoke_builds.py", text)
         self.assertIn("python3 -m unittest Scripts/tests/test_publish_release.py", text)
         self.assertIn("python3 -m unittest Scripts/tests/test_package_resolved.py", text)
+
+    def test_ci_checks_third_party_notices(self):
+        # build-app uses the default DerivedData (no -derivedDataPath): the step asks xcodebuild where it is.
+        steps = load(CI)["jobs"]["build-app"]["steps"]
+        found = [s for s in steps
+                 if "generate-third-party-notices.py --check --app-checkouts" in s.get("run", "")]
+        self.assertEqual(len(found), 1)
+        run = found[0]["run"]
+        self.assertIn("SourcePackages/checkouts", run)
+        self.assertIn("BUILD_DIR", run)
+        # The root checkouts are not there in this job (no swift build): resolve them first.
+        self.assertIn("swift package resolve --only-use-versions-from-resolved-file", run)
 
     def test_ci_uses_only_the_resolved_versions(self):
         # G70: every SwiftPM resolve/build/test and every xcodebuild action uses only the pinned versions.

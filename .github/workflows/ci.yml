@@ -182,3 +182,16 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             build
+
+      # The bundled ThirdPartyNotices.txt must equal a regeneration from this build's checkouts (release.yml runs
+      # the same check). This job uses the default DerivedData (no -derivedDataPath): BUILD_DIR is
+      # <DerivedData>/Build/Products, and Sparkle is in <DerivedData>/SourcePackages/checkouts. The root
+      # packages are not checked out in this job (no swift build), so resolve them first.
+      - name: Third-party notices match the checkouts
+        run: |
+          set -euo pipefail
+          swift package resolve --only-use-versions-from-resolved-file
+          BUILD_DIR="$(xcodebuild -project App/StackNest.xcodeproj -scheme StackNest -configuration Debug -showBuildSettings 2>/dev/null | awk -F' = ' '/^ *BUILD_DIR = /{print $2; exit}')"
+          [ -n "${BUILD_DIR}" ] || { echo "notices: no BUILD_DIR from xcodebuild"; exit 1; }
+          APP_CHECKOUTS="$(dirname "$(dirname "${BUILD_DIR}")")/SourcePackages/checkouts"
+          python3 Scripts/release/generate-third-party-notices.py --check --app-checkouts "${APP_CHECKOUTS}"

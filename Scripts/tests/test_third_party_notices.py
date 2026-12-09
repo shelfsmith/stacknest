@@ -13,7 +13,9 @@ checkouts が要らず、CI の release-scripts ジョブでも走る。
 
 import importlib.util
 import re
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -106,6 +108,44 @@ class PinnedVersionsTests(unittest.TestCase):
         problems = self.gen.pinned_version_mismatches(self.text, pins, self.sparkle)
         self.assertEqual(len(problems), 1)
         self.assertIn("Washi", problems[0])
+
+
+class AppCheckoutsOptionTests(unittest.TestCase):
+    """--app-checkouts で Sparkle の checkouts の場所を差し替えられる（release.yml は build/SourcePackages）。
+
+    ルートの checkouts の要らない形にするため、パッケージのグラフは空に差し替える。
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="notices-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.gen = load_generator()
+        self.gen.linked_graph = lambda: ({}, {})
+        self.gen.load_resolved = lambda: {}
+        sparkle = self.tmp / "checkouts" / "Sparkle"
+        sparkle.mkdir(parents=True)
+        (sparkle / "LICENSE").write_text("UNIQUE-SPARKLE-LICENSE-TEXT\n")
+
+    def test_sparkle_license_is_read_from_the_given_folder(self):
+        out = self.tmp / "notices.txt"
+        code = self.gen.main(["--app-checkouts", str(self.tmp / "checkouts"), "--output", str(out)])
+        self.assertEqual(code, 0)
+        text = out.read_text(encoding="utf-8")
+        self.assertIn("UNIQUE-SPARKLE-LICENSE-TEXT", text)
+        self.assertIn("--- LICENSE ---", text)       # shown relative to the checkout, not as a machine path
+        self.assertNotIn(str(self.tmp), text)
+
+    def test_check_with_app_checkouts(self):
+        out = self.tmp / "notices.txt"
+        args = ["--app-checkouts", str(self.tmp / "checkouts"), "--output", str(out)]
+        self.assertEqual(self.gen.main(args), 0)
+        self.assertEqual(self.gen.main(["--check"] + args), 0)
+        out.write_text("stale\n")
+        self.assertEqual(self.gen.main(["--check"] + args), 1)
+
+    def test_missing_sparkle_in_the_given_folder_fails(self):
+        self.assertEqual(self.gen.main(["--check", "--app-checkouts", str(self.tmp / "nowhere"),
+                                        "--output", str(self.tmp / "n.txt")]), 2)
 
 
 if __name__ == "__main__":

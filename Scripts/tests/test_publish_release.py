@@ -1094,5 +1094,115 @@ class PublishReleaseTests(unittest.TestCase):
         self.assertEqual(len(self.calls("check-release-app")), 1)
 
 
+MONOTONIC = SCRIPT.parent / "check-build-monotonic.sh"
+
+
+class CheckBuildMonotonicTests(unittest.TestCase):
+    """Scripts/release/check-build-monotonic.sh（release.yml がビルドの前に使う）。偽の curl と偽の appcast で動かす。
+
+    publish-release.sh の appcast_info と同じ規則で、公開中の最大の sparkle:version より大きいときだけ 0。
+    0.18.0 は公開済みなので、404 は常に 1（publish-release.sh は 0.18.0 だけ 404 を許すが、もう要らない）。
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="check-build-monotonic-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.state = self.tmp / "state"
+        self.state.mkdir()
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        curl = self.bin / "curl"
+        curl.write_text(f"#!{PY}\n" + FAKE_CURL)
+        curl.chmod(0o755)
+        (self.state / "scenario.json").write_text(json.dumps({"feed": FEED}))
+
+    def serve(self, text):
+        served = self.state / "served-appcast.xml"
+        if text is None:
+            if served.exists():
+                served.unlink()
+        else:
+            served.write_text(text)
+
+    def run_check(self, build, feed=FEED, **scenario):
+        if scenario:
+            (self.state / "scenario.json").write_text(json.dumps({"feed": FEED, **scenario}))
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "FAKE_STATE": str(self.state),
+               "TMPDIR": str(self.tmp), "LANG": "en_US.UTF-8"}
+        return subprocess.run(["/bin/bash", str(MONOTONIC), build, feed], capture_output=True, text=True,
+                              env=env, cwd=str(self.tmp))
+
+    def test_script_exists_and_is_executable(self):
+        self.assertTrue(MONOTONIC.exists(), MONOTONIC)
+        self.assertTrue(os.access(MONOTONIC, os.X_OK))
+
+    def test_build_must_be_above_the_published_maximum(self):
+        self.serve(appcast(((21, "0.18.2"), (20, "0.18.1"))))
+        for build, want in (("22", 0), ("21", 1), ("20", 1), ("010", 1), ("022", 0)):
+            with self.subTest(build=build):
+                r = self.run_check(build)
+                self.assertEqual(r.returncode, want, r.stdout + r.stderr)
+
+    def test_leading_zero_is_decimal(self):
+        # "010" is ten (not octal eight); "08" must not be a bash error.
+        for build, prev, want in (("010", 9, 0), ("010", 10, 1), ("08", 7, 0)):
+            with self.subTest(build=build, prev=prev):
+                self.serve(appcast(((prev, "0.17.1"),)))
+                r = self.run_check(build)
+                self.assertEqual(r.returncode, want, r.stdout + r.stderr)
+                self.assertNotIn("value too great", r.stderr)
+
+    def test_maximum_is_over_all_items_not_the_top(self):
+        self.serve(appcast(((20, "0.18.1"), (21, "0.18.2"))))
+        self.assertEqual(self.run_check("21").returncode, 1)
+        self.assertEqual(self.run_check("22").returncode, 0)
+
+    def test_missing_feed_is_refused(self):
+        self.serve(None)
+        r = self.run_check("22")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("404", r.stderr)
+
+    def test_unreachable_feed_is_refused(self):
+        self.serve(appcast(((21, "0.18.2"),)))
+        self.assertEqual(self.run_check("22", feed_network_error=True).returncode, 1)
+
+    def test_broken_or_odd_feeds_are_refused(self):
+        good = appcast(((21, "0.18.2"),))
+        for label, text in (
+                ("not xml", "<rss><channel><item>"),
+                ("non-numeric version", good.replace("<sparkle:version>21<", "<sparkle:version>21a<")),
+                ("doctype", good.replace("<?xml version=\"1.0\" standalone=\"yes\"?>\n",
+                                         "<?xml version=\"1.0\"?>\n<!DOCTYPE rss [<!ENTITY x \"1\">]>\n"))):
+            with self.subTest(label=label):
+                self.serve(text)
+                self.assertEqual(self.run_check("22").returncode, 1)
+
+    def test_bad_build_argument_is_refused(self):
+        self.serve(appcast(((21, "0.18.2"),)))
+        for build in ("", "22a", "-1", "2 2"):
+            with self.subTest(build=build):
+                self.assertNotEqual(self.run_check(build).returncode, 0)
+
+    def test_agrees_with_publish_release(self):
+        # The same appcast and build number: publish-release.sh passes its build check exactly when this does.
+        good = appcast(((21, "0.18.2"), (20, "0.18.1")))
+        cases = [(good, "22"), (good, "21"), (good, "20"), (appcast(((9, "0.17.1"),)), "010"),
+                 (appcast(((10, "0.17.1"),)), "010"), ("<rss><channel><item>", "22"),
+                 (good.replace("<sparkle:version>21<", "<sparkle:version>x<"), "22")]
+        for feed, build in cases:
+            with self.subTest(build=build, feed=feed[:60]):
+                self.serve(feed)
+                mine = self.run_check(build).returncode == 0
+                pub = PublishReleaseTests("test_script_exists_and_is_executable")
+                pub.setUp()
+                self.addCleanup(shutil.rmtree, pub.tmp, True)
+                pub.scenario(build=build, prev=((1, "0.0.1"),))
+                (pub.state / "served-appcast.xml").write_text(feed)
+                r = pub.run_script()
+                theirs = f"CFBundleVersion {build} > 公開中の" in r.stderr
+                self.assertEqual(mine, theirs, r.stderr[-800:])
+
+
 if __name__ == "__main__":
     unittest.main()

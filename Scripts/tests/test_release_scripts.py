@@ -25,6 +25,7 @@ sys.dont_write_bytecode = True
 RELEASE = Path(__file__).resolve().parents[1] / "release"
 SIGN = RELEASE / "sign-app.sh"
 CHECK = RELEASE / "check-release-app.sh"
+MONOTONIC = RELEASE / "check-build-monotonic.sh"
 KEY_FILE = RELEASE / "sparkle-public-key.txt"
 DR_FILE = RELEASE / "designated-requirement.txt"
 ENT_FILE = RELEASE / "StackNest.entitlements"
@@ -184,7 +185,7 @@ class Base(unittest.TestCase):
 
 class SignAndCheck(Base):
     def test_scripts_are_executable(self):
-        for script in (SIGN, CHECK):
+        for script in (SIGN, CHECK, MONOTONIC):
             self.assertTrue(os.access(script, os.X_OK), script)
 
     def test_dr_file_holds_the_release_requirement(self):
