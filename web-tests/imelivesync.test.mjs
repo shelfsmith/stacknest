@@ -241,3 +241,13 @@ test("attachSearchComposition: 変換中・保留ありで blur したら印を�
     assert.equal(s.dataset.composing, undefined);
     assert.equal(scheduled, 1);
 });
+
+test("attachSearchComposition: isComposing を持たないブラウザ（undefined）では、印があれば input を無視する", () => {
+    const s = fakeSearch();
+    let scheduled = 0;
+    books.attachSearchComposition(s, () => { scheduled++; });
+    s.dispatchEvent(ev("compositionstart"));
+    s.dispatchEvent(ev("input")); // isComposing が無い（古い Safari）
+    assert.equal(s.dataset.composing, "1");
+    assert.equal(scheduled, 0);
+});

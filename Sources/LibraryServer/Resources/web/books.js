@@ -417,7 +417,10 @@ export function attachSearchComposition(search, scheduleSearch) {
         if (ev.isComposing) { search.dataset.composing = "1"; return; }
         // 印があるのに変換中でない input が来た＝compositionend を取りこぼした。印を外して進める
         // （残ったままだと検索もライブ同期の描き直しも止まりっぱなしになる）。
-        if (isComposing()) delete search.dataset.composing;
+        // isComposing を持たないブラウザ（古い Safari。undefined）では変換中の input でも
+        // 外してしまうので、明示的に false のときだけ外す。undefined なら今までどおり印があれば無視。
+        if (ev.isComposing === false && isComposing()) delete search.dataset.composing;
+        if (isComposing()) return;
         scheduleSearch();
     });
 }
