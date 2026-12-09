@@ -172,6 +172,10 @@ final class RemoteLibraryState {
 
     /// reload()/load() のたびにインクリメントし、in-flight な loadMore を無効化するカウンタ。
     private var loadGeneration = 0
+    /// G76: 利用者の操作による読み込み（reload()/load()）だけで進む世代。正規表現の reload が古くなったとき、
+    /// 追い越したのがライブ同期（位置を保つ）だけなら先頭へのスクロールを求め、利用者の新しい読み込みなら
+    /// 求めない（速く届いた一覧をスクロール中に、遅れた応答で先頭へ飛ばさないため）。
+    private var userLoadGeneration = 0
 
     /// Phase 4.2c-3: 検索欄のライブフィルタ用デバウンス Task。連続入力中は最後の 1 回のみ reload。
     private var searchDebounce: Task<Void, Never>?
@@ -392,6 +396,7 @@ final class RemoteLibraryState {
     /// paged のページ送り。現在の page を per サイズで取得し books を置換する。
     func load() async {
         loadGeneration += 1
+        userLoadGeneration += 1
         let gen = loadGeneration
         do {
             let result = try await fetchChunk(page: page, size: per)
@@ -415,7 +420,9 @@ final class RemoteLibraryState {
     /// 先頭から読み直す（query/sort/ascending/mode/per 変更時）。books を置換する。
     func reload(clearFirst: Bool = true) async {
         loadGeneration += 1
+        userLoadGeneration += 1
         let gen = loadGeneration
+        let userGen = userLoadGeneration
         page = 1
         // clearFirst=false: 一括編集後の再取得などで、旧リストを保持したまま差し替える
         // （books=[] による一瞬の空表示＝smoke A1 インラインを防ぐ）。
@@ -440,7 +447,8 @@ final class RemoteLibraryState {
             // G76: 取れてから先頭へ。壊れた語で最後に通った語の一覧に戻ったときも求める
             // （page=1 から取り直して無限スクロールの窓が縮むので、位置を残すと空の末尾に取り残される・G16 E）。
             // 利用者の操作の結果なので、位置を保つ取り直し（liveReload）に追い越されたときも求める。
-            if clearFirst && regexSearch {
+            // 利用者の新しい読み込み（reload/load）に追い越されたときは求めない（そちらが位置を決める）。
+            if clearFirst && regexSearch && userGen == userLoadGeneration {
                 listScrollResetVersion += 1
             }
             // Phase C-②: 接続トークンの tier（編集/削除可否）は一度だけ確認する。reload は

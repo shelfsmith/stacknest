@@ -320,6 +320,45 @@ struct RemoteSearchQueryErrorTests {
         #expect(s.listScrollResetVersion == v0 + 1)
     }
 
+    @Test("正規表現の検索が利用者の新しい読み込みに追い越されたら、遅れた応答で先頭へ飛ばさない")
+    func regexReloadOvertakenByNewerReloadDoesNotResetScroll() async {
+        let s = makeState()
+        s.query = "/ab/"
+        await s.reload()
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gate = gate
+        s.query = "/cd/"
+        let overtaken = Task { await s.reload() }
+        await waitForRequests(2)
+        // 利用者が打ち直し、新しい読み込みが先に届く（ここで先頭へ 1 回）。
+        G76RemoteSearchStub.gate = nil
+        s.query = "/ef/"
+        await s.reload()
+        let v = s.listScrollResetVersion
+        gate.signal()
+        await overtaken.value
+        #expect(s.books.map(\.title) == [title("/ef/")])
+        #expect(s.listScrollResetVersion == v)
+    }
+
+    @Test("正規表現の検索がページ送りに追い越されても、遅れた応答で先頭へ飛ばさない")
+    func regexReloadOvertakenByLoadDoesNotResetScroll() async {
+        let s = makeState()
+        s.query = "/ab/"
+        await s.reload()
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gate = gate
+        s.query = "/cd/"
+        let overtaken = Task { await s.reload() }
+        await waitForRequests(2)
+        G76RemoteSearchStub.gate = nil
+        await s.load()
+        let v = s.listScrollResetVersion
+        gate.signal()
+        await overtaken.value
+        #expect(s.listScrollResetVersion == v)
+    }
+
     @Test("古い取得の失敗は今の一覧を空にせず、赤い帯も出さない")
     func staleFailureDoesNotClearTheList() async {
         let s = makeState()
