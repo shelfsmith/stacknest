@@ -276,3 +276,66 @@ test("facetErrorText: 検索以外の失敗は今までどおり「読み込み�
     const { t } = await import("../Sources/LibraryServer/Resources/web/i18n.js");
     assert.equal(books.facetErrorText(e, null), t("読み込み失敗"));
 });
+
+// --- 配線: 描画の前後で検索欄をどう引き継ぐか・列の失敗をどう出すか ---
+
+function fakeEl(tag, attrs = {}) {
+    return { tag, ...attrs, dataset: {} };
+}
+
+test("buildSearchInput: 欄にその描画の検索語（dataset.q）を残す", () => {
+    const input = books.buildSearchInput(fakeEl, "/ab/");
+    assert.equal(input.value, "/ab/");
+    assert.equal(input.class, "books-search");
+    assert.equal(input.dataset.q, "/ab/");
+});
+
+/// 古い欄にフォーカスがある画面。render() が呼ばれると新しい欄に差し替わる。
+function screenWith(oldInput) {
+    const doc = { activeElement: oldInput, current: oldInput };
+    doc.querySelector = () => doc.current;
+    return doc;
+}
+
+test("renderKeepingSearchInput: 「戻る」で打っていなければ行き先の語を残し、かけ直さない", () => {
+    const old = { value: "/cd/", selectionStart: 4, selectionEnd: 4, selectionDirection: "none", dataset: { q: "/cd/" } };
+    const doc = screenWith(old);
+    const start = books.captureSearchStart(doc);
+    const input = Object.assign(fakeInput("/ab/"), { dataset: { q: "/ab/" } });
+    let rendered = 0;
+    let scheduled = 0;
+    books.renderKeepingSearchInput({
+        doc, start, destQ: "/ab/", input,
+        render: () => { rendered += 1; doc.current = input; doc.activeElement = null; },
+        schedule: () => { scheduled += 1; },
+    });
+    assert.equal(rendered, 1);
+    assert.equal(input.value, "/ab/");
+    assert.equal(input.focused, true);
+    assert.equal(scheduled, 0);
+});
+
+test("renderKeepingSearchInput: 同じ検索の描き直しは送る前の打ちかけを移してかけ直す", () => {
+    const old = { value: "abx", selectionStart: 3, selectionEnd: 3, selectionDirection: "none", dataset: { q: "ab" } };
+    const doc = screenWith(old);
+    const start = books.captureSearchStart(doc);
+    const input = Object.assign(fakeInput("ab"), { dataset: { q: "ab" } });
+    let scheduled = 0;
+    books.renderKeepingSearchInput({
+        doc, start, destQ: "ab", input,
+        render: () => { doc.current = input; },
+        schedule: () => { scheduled += 1; },
+    });
+    assert.equal(input.value, "abx");
+    assert.equal(scheduled, 1);
+});
+
+test("showFacetError: 列の文を出す・同じ文が検索欄の下にあれば待ちの印を外すだけ", () => {
+    let removed = false;
+    const loading = { textContent: "…", remove: () => { removed = true; } };
+    books.showFacetError(loading, searchErr("検索に時間がかかりすぎました"), null);
+    assert.equal(loading.textContent, "検索に時間がかかりすぎました");
+    assert.equal(removed, false);
+    books.showFacetError(loading, searchErr("同じ文"), "同じ文");
+    assert.equal(removed, true);
+});

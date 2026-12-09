@@ -288,6 +288,13 @@ export function facetErrorText(e, shownSearchError) {
     return e.message;
 }
 
+/// G76: ファセットの列の取得の失敗を列に出す（facetErrorText が null なら待ちの印を外すだけ）。
+export function showFacetError(loading, e, shownSearchError) {
+    const text = facetErrorText(e, shownSearchError);
+    if (text === null) { loading.remove(); return; }
+    loading.textContent = text;
+}
+
 /// G76: 描画を始めた時点の hash を控え、「その後 hash が動いたか」を返す関数を作る。
 /// 取得に時間がかかる間（正規表現の打ち切りは約 2 秒）に利用者が検索を直すと、新しい描画が
 /// 先に終わり、古い応答が後から届く。古い応答で描き直さないよう、取得の後でこれを確かめて捨てる。
@@ -363,6 +370,27 @@ export function keepSearchInput(plan, kept, input) {
     const end = input.value.length;
     carrySearchInput({ value: input.value, start: end, end, direction: "none" }, input);
     return false;
+}
+
+/// G76: 本の画面の検索欄を作る。この欄を描いた検索語を dataset.q に残す
+/// （次の描画の searchCarryPlan が「同じ検索の描き直しか」を見る）。
+export function buildSearchInput(el, q) {
+    const search = el("input", {
+        type: "search", class: "books-search", placeholder: t("タイトル・シリーズ・著者で検索"),
+        value: q, autocomplete: "off", autocapitalize: "off",
+        autocorrect: "off", spellcheck: "false", "aria-label": t("検索"),
+    });
+    search.dataset.q = q;
+    return search;
+}
+
+/// G76: 画面を描き、フォーカス中の検索欄の文字を新しい欄（input）へどう引き継ぐかを searchCarryPlan で決めて当てる。
+/// start は描画を始めた時点の captureSearchStart、destQ は行き先の q。打ち足した文字を移したら schedule()（検索のかけ直し）。
+export function renderKeepingSearchInput({ doc, start, destQ, input, render, schedule }) {
+    const kept = captureSearchInput(doc);
+    const plan = searchCarryPlan({ kept, start, destQ });
+    render();
+    if (keepSearchInput(plan, kept, input)) schedule();
 }
 
 /// G76 (smoke 4-3): ライブ同期の通知で今すぐ画面を描き直してよいか。
@@ -643,11 +671,7 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash) 
     const root = el("div", { class: "books-screen" });
 
     // --- ツールバー（検索・ソート・表示切替） ---
-    const search = el("input", {
-        type: "search", class: "books-search", placeholder: t("タイトル・シリーズ・著者で検索"),
-        value: q, autocomplete: "off", autocapitalize: "off",
-        autocorrect: "off", spellcheck: "false", "aria-label": t("検索"),
-    });
+    const search = buildSearchInput(el, q);
     // 300ms デバウンス。検索でページを 1 にリセット。
     // navigate() は DOM（検索 input 含む）を作り直すため、IME 変換中に発火すると
     // focus と未確定の変換が破棄され、日本語入力が確定前に中断される。
@@ -668,8 +692,6 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash) 
         }, 300);
     };
     attachSearchComposition(search, scheduleSearch);
-    // G76: この欄を描いた検索語（次の描画の searchCarryPlan が「同じ検索の描き直しか」を見る）。
-    search.dataset.q = q;
 
     const sortSelect = el("select", { class: "books-sort", "aria-label": t("並び替え") },
         SORT_OPTIONS.map((o) =>
@@ -764,12 +786,11 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash) 
     // G76: render() は検索欄を作り直す。打っている途中（フォーカス中）なら文字・キャレット・
     // フォーカスを新しい欄へ移し、取得の間に打ち足していたら検索をかけ直す。
     // 別の検索へ移る描画（履歴の「戻る」など）で打っていなければ、行き先の語を採る（searchCarryPlan）。
-    const renderKeepingSearch = () => {
-        const kept = captureSearchInput(document);
-        const plan = searchCarryPlan({ kept, start: searchAtStart, destQ: q });
-        render(t("ライブラリ"), root, { showBack: true });
-        if (keepSearchInput(plan, kept, search)) scheduleSearch();
-    };
+    const renderKeepingSearch = () => renderKeepingSearchInput({
+        doc: document, start: searchAtStart, destQ: q, input: search,
+        render: () => render(t("ライブラリ"), root, { showBack: true }),
+        schedule: scheduleSearch,
+    });
 
     // --- 狭幅 column: フルスクリーン stepper（1 列ずつ → 結果） ---
     if (narrowColumn && step < 3) {
@@ -1087,9 +1108,7 @@ function buildFacetColumn(uuid, columnIdx, { sel, q, deps, onPick, searchError =
         .catch((e) => {
             // G76: 検索のエラーは、同じ文が検索欄の下に出ていれば列には出さない。一覧は取れて
             // 列だけ失敗した（上の列の選択だけで広く探して時間切れ等）ときは列にサーバの文を出す。
-            const text = facetErrorText(e, searchError);
-            if (text === null) { loading.remove(); return; }
-            loading.textContent = text;
+            showFacetError(loading, e, searchError);
         });
 
     return el("div", { class: "col" }, [header, listEl]);
