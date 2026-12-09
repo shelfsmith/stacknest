@@ -28,7 +28,7 @@ _SEARCH_QUERY_ERRORS = {
 _SEARCH_ERROR_TAIL = re.compile(r" \[(?P<code>[a-z_]+)\]\s*\Z")
 # The CLI's error prefix in either language (`L10n.format("エラー: %@", …)`). The first such line starts the
 # error; lines before it (warnings) are not part of it, and later lines belong to the pattern.
-_SEARCH_ERROR_PREFIX = re.compile(r"^(?:エラー|Error): ", re.MULTILINE)
+_SEARCH_ERROR_PREFIX = re.compile(r"^(?:エラー|Error): ", re.MULTILINE)  # l10n:ignore parses the CLI's Japanese error prefix; never shown
 
 
 def _english_search_error(stderr: str) -> str:
