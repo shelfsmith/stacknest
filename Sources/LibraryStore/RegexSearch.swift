@@ -167,10 +167,15 @@ enum RegexSQLFunctions {
         })
     }
 
-    private static func evaluate(_ values: [DatabaseValue], context: RegexSearchContext,
-                                 transform: (String) -> String) throws -> Bool {
+    static func evaluate(_ values: [DatabaseValue], context: RegexSearchContext,
+                         transform: (String) -> String) throws -> Bool {
         guard let pattern = String.fromDatabaseValue(values[0]),
-              let value = String.fromDatabaseValue(values[1]) else { return false }
+              let value = String.fromDatabaseValue(values[1]) else {
+            // NULL は照合しないが、締め切りは見る（ほとんど空の列 memo を列名付きで探すと、
+            // 照合を 1 度も通らずに上限を越えて走り続けるため）。
+            _ = try context.deadlineOrThrowIfTimedOut()
+            return false
+        }
         return try matches(pattern: pattern, in: transform(value), context: context)
     }
 
@@ -266,16 +271,20 @@ final class RegexSearchContext: @unchecked Sendable {
     }
 
     /// `q.read` の閉包の中で 1 回の検索を包む。失敗したときに旗が立っていれば `.timedOut` に写し、
-    /// 旗が無ければ元のエラーをそのまま上げる。
+    /// 旗が無ければ元のエラーをそのまま上げる。成功しても締め切りを過ぎていれば `.timedOut`
+    /// （最後の照合の後に残った行の読み出しで上限を越えた検索を、成功として返さない）。
     func run<T>(_ body: () throws -> T) throws -> T {
         begin()
         defer { end() }
+        let result: T
         do {
-            return try body()
+            result = try body()
         } catch {
             if timedOut { throw SearchQueryError.timedOut }
             throw error
         }
+        _ = try deadlineOrThrowIfTimedOut()
+        return result
     }
 }
 

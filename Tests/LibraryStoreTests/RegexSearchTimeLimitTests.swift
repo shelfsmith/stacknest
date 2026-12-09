@@ -164,4 +164,46 @@ struct RegexSearchTimeLimitTests {
             }
         }
     }
+
+    // MARK: - Codex review of 0.18.2 (P2): NULL values and a fetch that finishes after the deadline
+
+    /// A NULL value is skipped without matching, but must still honour the deadline: a field-qualified
+    /// search over a mostly empty column (memo) would otherwise run past the limit unchecked.
+    @Test func nullValueChecksTheDeadline() throws {
+        let context = RegexSearchContext()
+        context.timeLimit = 0
+        context.begin()
+        defer { context.end() }
+        #expect(throws: SearchQueryError.timedOut) {
+            _ = try RegexSQLFunctions.evaluate(["a".databaseValue, .null], context: context, transform: { $0 })
+        }
+        #expect(context.timedOut)
+    }
+
+    /// A body that returns normally after the deadline is a timeout, not a success.
+    @Test func runRejectsASuccessPastTheDeadline() {
+        let context = RegexSearchContext()
+        context.timeLimit = 0
+        #expect(throws: SearchQueryError.timedOut) {
+            _ = try context.run { () throws -> Int in 1 }
+        }
+    }
+
+    @Test func runAcceptsASuccessWithinTheDeadline() throws {
+        let context = RegexSearchContext()
+        #expect(try context.run { () throws -> Int in 1 } == 1)
+    }
+
+    /// End to end: every memo is NULL, so no value is ever matched; a zero limit must still time out.
+    @Test func fieldSearchOverNullColumnStopsAtTheLimit() throws {
+        let db = try Database.openInMemory()
+        try db.migrate()
+        for id in 1...50 { try db.insertBook(book(id: id, title: "t\(id)")) }
+        db.regexSearchTimeLimit = 0
+        #expect(throws: SearchQueryError.timedOut) {
+            _ = try db.searchBooks(query: "memo:/x/", sidebarScope: .library)
+        }
+        db.regexSearchTimeLimit = 2.0
+        #expect(try db.searchBooks(query: "memo:/x/", sidebarScope: .library).isEmpty)
+    }
 }
