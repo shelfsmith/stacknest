@@ -340,6 +340,38 @@ class AllWorkflowsTests(unittest.TestCase):
         self.assertIn("BUILD_DIR", run)
         # The root checkouts are not there in this job (no swift build): resolve them first.
         self.assertIn("swift package resolve --only-use-versions-from-resolved-file", run)
+        # Under pipefail, a reader that stops early (awk's exit, grep -q) makes the writer die of SIGPIPE.
+        self.assertNotRegex(run, r"\|\s*awk[^\n]*\bexit\b", "awk exits early while reading a pipe")
+        self.assertNotRegex(run, r"\|\s*grep\s+-q", "grep -q reads a pipe")
+
+    def test_ci_notices_step_derives_the_checkouts_from_build_dir(self):
+        # Run the step with fakes: xcodebuild prints a long settings list (enough to fill a pipe), swift and
+        # python3 record their arguments. The checkouts must be <DerivedData>/SourcePackages/checkouts.
+        steps = load(CI)["jobs"]["build-app"]["steps"]
+        (step,) = [s for s in steps if "generate-third-party-notices.py --check" in s.get("run", "")]
+        tmp = Path(tempfile.mkdtemp(prefix="ci-notices-test-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        fake = tmp / "bin"
+        fake.mkdir()
+        dd = "/fake/DerivedData/StackNest-abc"
+        filler = "".join(f"    SETTING_{i} = {'x' * 60}\\n" for i in range(3000))
+        scripts = {
+            "xcodebuild": f"#!/bin/bash\nprintf 'Build settings for action build:\\n'\n"
+                          f"printf '    ARCHS = arm64\\n    BUILD_DIR = {dd}/Build/Products\\n'\n"
+                          f"printf '{filler}'\nprintf '    BUILD_DIR = /second/Build/Products\\n'\n",
+            "swift": f'#!/bin/bash\nprintf \'%s\\n\' "$@" > "{tmp}/swift.args"\n',
+            "python3": f'#!/bin/bash\nprintf \'%s\\n\' "$@" > "{tmp}/python3.args"\n',
+        }
+        for name, body in scripts.items():
+            (fake / name).write_text(body)
+            (fake / name).chmod(0o755)
+        r = subprocess.run(["/bin/bash", "-e", "-c", step["run"]], capture_output=True, text=True, cwd=str(tmp),
+                           env={"PATH": f"{fake}:/usr/bin:/bin", "LANG": "en_US.UTF-8"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((tmp / "python3.args").read_text().splitlines(),
+                         ["Scripts/release/generate-third-party-notices.py", "--check", "--app-checkouts",
+                          f"{dd}/SourcePackages/checkouts"])
+        self.assertIn("--only-use-versions-from-resolved-file", (tmp / "swift.args").read_text())
 
     def test_ci_uses_only_the_resolved_versions(self):
         # G70: every SwiftPM resolve/build/test and every xcodebuild action uses only the pinned versions.

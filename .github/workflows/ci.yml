@@ -191,7 +191,10 @@ jobs:
         run: |
           set -euo pipefail
           swift package resolve --only-use-versions-from-resolved-file
-          BUILD_DIR="$(xcodebuild -project App/StackNest.xcodeproj -scheme StackNest -configuration Debug -showBuildSettings 2>/dev/null | awk -F' = ' '/^ *BUILD_DIR = /{print $2; exit}')"
+          # Capture the settings first and let awk read to the end (an early exit under pipefail kills the
+          # writer with SIGPIPE and fails the step).
+          SETTINGS="$(xcodebuild -project App/StackNest.xcodeproj -scheme StackNest -configuration Debug -showBuildSettings 2>/dev/null)"
+          BUILD_DIR="$(printf '%s\n' "${SETTINGS}" | awk -F' = ' '/^ *BUILD_DIR = / && !f {print $2; f = 1}')"
           [ -n "${BUILD_DIR}" ] || { echo "notices: no BUILD_DIR from xcodebuild"; exit 1; }
           APP_CHECKOUTS="$(dirname "$(dirname "${BUILD_DIR}")")/SourcePackages/checkouts"
           python3 Scripts/release/generate-third-party-notices.py --check --app-checkouts "${APP_CHECKOUTS}"
