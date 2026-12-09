@@ -278,6 +278,16 @@ export async function loadBooksPage(uuid, params) {
     }
 }
 
+/// G76: ファセットの列の取得に失敗したとき、列に出す文（出さないなら null）。
+/// 列は上の列の選択だけで探すので、一覧（全部の選択）は取れても列だけ検索のエラー（時間切れ等）に
+/// なることがある。検索のエラーはサーバの文を出す。ただし同じ文が検索欄の下に出ていれば（shownSearchError）
+/// 二重に出さない。検索以外の失敗は今までどおり「読み込み失敗」。
+export function facetErrorText(e, shownSearchError) {
+    if (!isSearchError(e)) return t("読み込み失敗");
+    if (shownSearchError && e.message === shownSearchError) return null;
+    return e.message;
+}
+
 /// G76: 描画を始めた時点の hash を控え、「その後 hash が動いたか」を返す関数を作る。
 /// 取得に時間がかかる間（正規表現の打ち切りは約 2 秒）に利用者が検索を直すと、新しい描画が
 /// 先に終わり、古い応答が後から届く。古い応答で描き直さないよう、取得の後でこれを確かめて捨てる。
@@ -772,7 +782,7 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash) 
         };
         root.append(renderStepperBar(uuid, { sel, step, q, sort, order, deps }));
         root.append(el("div", { class: "columns stepper" }, [
-            buildFacetColumn(uuid, step, { sel, q, deps, onPick: onPickNarrow }),
+            buildFacetColumn(uuid, step, { sel, q, deps, onPick: onPickNarrow, searchError }),
         ]));
         renderKeepingSearch();
         return;
@@ -784,7 +794,7 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash) 
         root.append(stepBackBar(uuid, { ...selParams, page: 1, q, sort, order, step: 2 }, deps));
     } else if (view === "column") {
         // wide（iPad/PC）: Task 3 の横並び 3 列。
-        root.append(renderColumns(uuid, { sel, q, deps }));
+        root.append(renderColumns(uuid, { sel, q, deps, searchError }));
     }
 
     // 無限スクロール時は本体（list/grid）を結果として扱い、ページャは出さない。
@@ -1034,7 +1044,7 @@ function selParamsWithLevel(sel, columnIdx, value) {
 /// columnIdx: BROWSE_LEVELS のインデックス。sel: 現在選択。q: 検索語。
 /// onPick(value): 値選択時の遷移ハンドラ（""=すべて）。
 /// 返り値はすぐ返る列要素。候補は非同期に fetch して差し込む。
-function buildFacetColumn(uuid, columnIdx, { sel, q, deps, onPick }) {
+function buildFacetColumn(uuid, columnIdx, { sel, q, deps, onPick, searchError = null }) {
     const { el } = deps;
     const lv = BROWSE_LEVELS[columnIdx];
     const selectedValue = sel[lv.column] || "";
@@ -1075,16 +1085,18 @@ function buildFacetColumn(uuid, columnIdx, { sel, q, deps, onPick }) {
             }
         })
         .catch((e) => {
-            // G76: 検索のエラーは一覧の側（検索欄の下）に出すので、列は空のまま何も出さない。
-            if (isSearchError(e)) { loading.remove(); return; }
-            loading.textContent = t("読み込み失敗");
+            // G76: 検索のエラーは、同じ文が検索欄の下に出ていれば列には出さない。一覧は取れて
+            // 列だけ失敗した（上の列の選択だけで広く探して時間切れ等）ときは列にサーバの文を出す。
+            const text = facetErrorText(e, searchError);
+            if (text === null) { loading.remove(); return; }
+            loading.textContent = text;
         });
 
     return el("div", { class: "col" }, [header, listEl]);
 }
 
 /// wide のカラム エリア全体（横並び 3 列）を構築する。
-function renderColumns(uuid, { sel, q, deps }) {
+function renderColumns(uuid, { sel, q, deps, searchError = null }) {
     const { el } = deps;
     // 値選択 → navigate（最新が勝つ）。レベル設定で下位をクリア、ページは 1 に戻す。
     // navigate で hash の g/a/s が変わる（=hashchange→route 再描画）。検索/ソートと同様、
@@ -1094,7 +1106,7 @@ function renderColumns(uuid, { sel, q, deps }) {
         navigate(uuid, { page: 1, q, sort: getSort(), order: getOrder(getSort()), ...sp });
     };
     const cols = BROWSE_LEVELS.map((_lv, idx) =>
-        buildFacetColumn(uuid, idx, { sel, q, deps, onPick }));
+        buildFacetColumn(uuid, idx, { sel, q, deps, onPick, searchError }));
     return el("div", { class: "columns" }, cols);
 }
 

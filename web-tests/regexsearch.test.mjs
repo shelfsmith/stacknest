@@ -249,3 +249,30 @@ test("keepSearchInput: carry は文字を移し、変わっていればかけ直
     assert.equal(books.keepSearchInput("none", null, untouched), false);
     assert.equal(untouched.focused, false);
 });
+
+// --- Codex review of 0.18.2 (P2): 一覧が取れて列だけ検索のエラー（時間切れ等）になったら列に文を出す ---
+
+function searchErr(message, code = "search_timed_out") {
+    return Object.assign(new Error(message), { status: 400, code });
+}
+
+test("facetErrorText: 一覧は取れて列だけ時間切れ → 列にサーバの文を出す", () => {
+    const e = searchErr("検索に時間がかかりすぎました");
+    assert.equal(books.facetErrorText(e, null), "検索に時間がかかりすぎました");
+});
+
+test("facetErrorText: 同じ文が検索欄の下に出ていれば列には出さない（null）", () => {
+    const e = searchErr("正規表現が正しくありません: (", "invalid_pattern");
+    assert.equal(books.facetErrorText(e, "正規表現が正しくありません: ("), null);
+});
+
+test("facetErrorText: 検索欄の下に別の文が出ていれば、列の文は出す", () => {
+    const e = searchErr("検索に時間がかかりすぎました");
+    assert.equal(books.facetErrorText(e, "別の文"), "検索に時間がかかりすぎました");
+});
+
+test("facetErrorText: 検索以外の失敗は今までどおり「読み込み失敗」", async () => {
+    const e = Object.assign(new Error("HTTP 500"), { status: 500 });
+    const { t } = await import("../Sources/LibraryServer/Resources/web/i18n.js");
+    assert.equal(books.facetErrorText(e, null), t("読み込み失敗"));
+});
