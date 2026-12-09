@@ -339,3 +339,54 @@ test("showFacetError: 列の文を出す・同じ文が検索欄の下にあれ�
     books.showFacetError(loading, searchErr("同じ文"), "同じ文");
     assert.equal(removed, true);
 });
+
+// --- Fable review: 検索欄は route が画面を解いた時点（スケルトン・per=1 の待ちの前）で控える ---
+
+test("openLibraryRoute: 待ちの前に検索欄を控え、待ちの間に打った文字は描き直しで移す", async () => {
+    const old = { value: "a", selectionStart: 1, selectionEnd: 1, selectionDirection: "none", dataset: { q: "" } };
+    const doc = screenWith(old);
+    let skeleton = 0;
+    let passed = null;
+    await books.openLibraryRoute("U", { q: "a" }, {
+        doc, getHash: () => "#/lib/U?q=a",
+        isFreshEntry: () => false,
+        showSkeleton: () => { skeleton += 1; },
+        // 鍵の確かめ（per=1）の待ちの間に「b」を打つ
+        probe: async () => { old.value = "ab"; old.selectionStart = old.selectionEnd = 2; return { ok: true, status: 200 }; },
+        onLocked: () => assert.fail("not locked"),
+        onUnshared: () => assert.fail("not unshared"),
+        renderBooks: (uuid, query, routeHash, searchStart) => { passed = { uuid, routeHash, searchStart }; },
+    });
+    assert.equal(skeleton, 0);
+    assert.deepEqual(passed, { uuid: "U", routeHash: "#/lib/U?q=a", searchStart: { value: "a", q: "" } });
+    // 描き直しで、待ちの間に打った「ab」は消えない（かけ直す）
+    const input = Object.assign(fakeInput("a"), { dataset: { q: "a" } });
+    let scheduled = 0;
+    books.renderKeepingSearchInput({
+        doc, start: passed.searchStart, destQ: "a", input,
+        render: () => { doc.current = input; },
+        schedule: () => { scheduled += 1; },
+    });
+    assert.equal(input.value, "ab");
+    assert.equal(scheduled, 1);
+});
+
+test("openLibraryRoute: 新しく入るときはスケルトンを出す・403 は解錠・404 は配信停止・ほかは投げる", async () => {
+    const doc = screenWith(null);
+    const base = {
+        doc, getHash: () => "#/lib/U", isFreshEntry: () => true,
+        renderBooks: () => assert.fail("must not render"),
+    };
+    let skeleton = 0;
+    let locked = 0;
+    await books.openLibraryRoute("U", {}, { ...base, showSkeleton: () => { skeleton += 1; },
+        probe: async () => ({ ok: false, status: 403 }), onLocked: () => { locked += 1; }, onUnshared: () => {} });
+    assert.equal(skeleton, 1);
+    assert.equal(locked, 1);
+    let unshared = 0;
+    await books.openLibraryRoute("U", {}, { ...base, showSkeleton: () => {},
+        probe: async () => ({ ok: false, status: 404 }), onLocked: () => {}, onUnshared: () => { unshared += 1; } });
+    assert.equal(unshared, 1);
+    await assert.rejects(books.openLibraryRoute("U", {}, { ...base, showSkeleton: () => {},
+        probe: async () => ({ ok: false, status: 500 }), onLocked: () => {}, onUnshared: () => {} }), /HTTP 500/);
+});

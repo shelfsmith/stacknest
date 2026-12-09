@@ -6,7 +6,7 @@ import {
     api, apiJSON, hasDeviceToken, saveDeviceToken, clearDeviceToken,
     listLibraries, unlockLibrary, UnauthorizedError, NetworkError,
 } from "./api.js";
-import { renderBooks, buildBooksSkeleton } from "./books.js";
+import { renderBooks, buildBooksSkeleton, openLibraryRoute } from "./books.js";
 import { renderReader, resolveBackHash } from "./reader.js";
 import { stopLiveSync } from "./livesync.js";
 import { spring } from "./anim.js";
@@ -380,25 +380,23 @@ const booksDeps = { el, render, toast, route, appEl, onLibraryUnshared: handleLi
 const readerDeps = { el, render, toast, appEl, onLibraryUnshared: handleLibraryUnshared, cancelActiveTransition };
 
 async function renderLib(uuid, query) {
-    // G76: route がこの画面を解いた時点の hash。renderBooks が取得の後で比べ、古い応答を捨てる。
-    const routeHash = location.hash;
+    // G76: route がこの画面を解いた時点の hash と検索欄を、スケルトンと鍵の確かめの待ちより前に控える
+    // （renderBooks が取得の後で hash を比べて古い応答を捨て、待ちの間に打った文字を描き直しで残す）。
     // 画面そのものへの新規エントリ（フィルタ/ページ/ソート変更ではなく画面遷移）のときだけ、
     // データ到着前に最終レイアウト準拠のスケルトンを即時表示する（G17 Pack B）。
     // 同一画面内の再描画（route() の再呼び出し）では表示しない（毎回ちらつくのを避ける）。
-    if (isFreshEntry(screenKeyFor({ name: "lib", uuid }))) {
-        render(t("ライブラリ"), buildBooksSkeleton({ el }), { showBack: true });
-    }
-    // ロック庫はトークン未保持だと books 取得が 403 になる。先に軽く叩いて判定する。
-    const res = await api(`/libraries/${encodeURIComponent(uuid)}/books?per=1`, { libraryUUID: uuid });
-    if (res.status === 403) {
-        return promptUnlock(uuid);
-    }
+    // ロック庫はトークン未保持だと books 取得が 403 になる。先に軽く叩いて判定する（per=1）。
     // 404 = このライブラリの配信が（閲覧中に）OFF にされた。一覧へフォールバックする。
-    if (res.status === 404) {
-        return handleLibraryUnshared();
-    }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return renderBooks(uuid, query, booksDeps, routeHash);
+    return openLibraryRoute(uuid, query, {
+        doc: document,
+        getHash: () => location.hash,
+        isFreshEntry: () => isFreshEntry(screenKeyFor({ name: "lib", uuid })),
+        showSkeleton: () => render(t("ライブラリ"), buildBooksSkeleton({ el }), { showBack: true }),
+        probe: () => api(`/libraries/${encodeURIComponent(uuid)}/books?per=1`, { libraryUUID: uuid }),
+        onLocked: () => promptUnlock(uuid),
+        onUnshared: () => handleLibraryUnshared(),
+        renderBooks: (u, q, routeHash, searchStart) => renderBooks(u, q, booksDeps, routeHash, searchStart),
+    });
 }
 
 /// 閲覧中のライブラリが配信停止されたとき（books 取得 404）の共通フォールバック。

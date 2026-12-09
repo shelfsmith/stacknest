@@ -337,6 +337,23 @@ export function carrySearchInput(state, input) {
     return changed;
 }
 
+/// ライブラリの画面への route（app.js の renderLib）。route がこの画面を解いた時点の hash と検索欄を
+/// **最初に**控える（スケルトンの描画・鍵の確かめ（per=1）の待ちより前。その待ちの間に打った文字を
+/// 「取得の間に打った」と数え、描き直しで消さないため。searchCarryPlan）。新しく入るときはスケルトンを出し、
+/// 403 は解錠（onLocked）、404 は配信停止（onUnshared）、ほかの失敗は投げる。
+/// deps: { doc, getHash, isFreshEntry, showSkeleton, probe, onLocked, onUnshared, renderBooks }。
+/// renderBooks(uuid, query, routeHash, searchStart) を呼ぶ。
+export async function openLibraryRoute(uuid, query, deps) {
+    const routeHash = deps.getHash();
+    const searchStart = captureSearchStart(deps.doc);
+    if (deps.isFreshEntry()) deps.showSkeleton();
+    const res = await deps.probe();
+    if (res.status === 403) return deps.onLocked();
+    if (res.status === 404) return deps.onUnshared();
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return deps.renderBooks(uuid, query, routeHash, searchStart);
+}
+
 /// G76: 描画を始めた時点（取得の前）の検索欄の文字と、その欄を描いたときの検索語（dataset.q）を控える。
 /// フォーカスの有無は問わない（取得の間にフォーカスして打つこともある）。欄が無ければ null。
 export function captureSearchStart(doc, find = () => doc.querySelector(".books-search")) {
@@ -579,12 +596,11 @@ export function buildBooksSkeleton(deps) {
 /// books 画面を描画する。
 /// deps: { el, render, toast, route } — app.js から DOM/描画ヘルパを受け取る。
 /// query: parseRoute() の query（page/q/sort）。
-export async function renderBooks(uuid, query, deps, routeHash = location.hash) {
+export async function renderBooks(uuid, query, deps, routeHash = location.hash,
+                                  searchAtStart = captureSearchStart(document)) {
     const { el, render } = deps;
     // G76: 取得の間に hash が動いたら（検索を直した等）、この描画は古いので捨てる。
     const isStale = hashGuard(() => location.hash, routeHash);
-    // G76: 取得の前の検索欄（描き直しで、取得の間に打ったかどうかを見るため。searchCarryPlan）。
-    const searchAtStart = captureSearchStart(document);
 
     // G23 (#9/#10): 表紙 URL は <img> 用にクエリ認証が必要。描画前に短命トークンを用意し、
     // 永続トークンが URL に載らないようにする（coverURL は同期関数なので事前に確保しておく）。
