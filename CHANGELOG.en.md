@@ -9,6 +9,8 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 ## [Unreleased]
 
+## [0.18.2] - 2026-12-09 — Regular expression search and groundwork for cancelling (Phase G74–G76)
+
 ### Added
 
 - Books can now be found with regular expressions. In the search field (the app, the remote app and the Web), the HTTP API's `q`, the CLI and MCP, write `/pattern/` or `field:/pattern/` terms (`title`, `author`, `genre`, `series`, `keywordA`–`keywordC`, `neta`, `memo`, `filename`, `path`) separated by spaces to show the books that match every term. Matching is case-insensitive. `path:` (the full path) works only in the local app and on connections with Admin permission. Limits are 256 characters per term, 1,024 in total and 2 seconds per search; mistakes and stopped searches are reported as a message (HTTP returns 400 with a `code`). Regex search needs the server to be 0.18.2 or later.
