@@ -586,6 +586,56 @@ class CheckRejects(Base):
     def test_coverage_on_x86_64_only(self):
         self.assert_rejected_with_coverage_on("x86_64", "arm64")
 
+    def assert_runtime_missing_on(self, bare_arch, runtime_arch):
+        # Placed after sign-app.sh (which would re-sign everything). `lipo -create` copies each slice with
+        # its own signature, so only one slice lacks the runtime flag; the check must look at every arch.
+        helper = self.app / "Contents" / "Helpers" / "stacknest-cli"
+        parts = []
+        for arch, opts in ((bare_arch, []), (runtime_arch, ["--options", "runtime"])):
+            thin = self.tmp / f"thin-{arch}"
+            compile_exe(self.tmp / "main.c", thin, archs=["-arch", arch])
+            subprocess.run(["codesign", "--force", *opts, "--sign", "-", str(thin)], check=True, capture_output=True)
+            parts.append(str(thin))
+        subprocess.run(["lipo", "-create", *parts, "-output", str(helper)], check=True, capture_output=True)
+        self.assert_rejected(f"hardened runtime flag (runtime) missing ({bare_arch})")
+
+    def test_runtime_missing_on_arm64_slice_only(self):
+        self.assert_runtime_missing_on("arm64", "x86_64")
+
+    def test_runtime_missing_on_x86_64_slice_only(self):
+        self.assert_runtime_missing_on("x86_64", "arm64")
+
+    def check_with_fake(self, name, script):
+        """PATH の先頭に偽の道具 name（bash の script）を置いて check-release-app.sh を走らせる。"""
+        fake_bin = self.tmp / "fake-bin"
+        fake_bin.mkdir(exist_ok=True)
+        (fake_bin / name).write_text("#!/bin/bash\n" + script)
+        (fake_bin / name).chmod(0o755)
+        env = dict(os.environ, PATH=f"{fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}")
+        return self.run_script(CHECK, self.app, "--allow-adhoc", env=env)
+
+    def test_entitlements_read_failure_is_ng(self):
+        code, out = self.check_with_fake("codesign", (
+            'has_d=0; has_ent=0\n'
+            'for a in "$@"; do\n'
+            '    [[ "$a" == "-d" ]] && has_d=1\n'
+            '    [[ "$a" == "--entitlements" ]] && has_ent=1\n'
+            'done\n'
+            '[[ $has_d -eq 1 && $has_ent -eq 1 ]] && exit 1\n'
+            'exec /usr/bin/codesign "$@"\n'))
+        self.assertEqual(code, 1, out)
+        self.assertIn("cannot read entitlements", out)
+
+    def test_otool_failure_is_ng(self):
+        code, out = self.check_with_fake("otool", "exit 1\n")
+        self.assertEqual(code, 1, out)
+        self.assertIn("cannot inspect for coverage instrumentation", out)
+
+    def test_nm_failure_is_ng(self):
+        code, out = self.check_with_fake("nm", "exit 1\n")
+        self.assertEqual(code, 1, out)
+        self.assertIn("cannot inspect for coverage instrumentation", out)
+
     def test_feed_url_changed(self):
         self.edit_info(self.app, SUFeedURL="http://127.0.0.1:8000/appcast.xml")
         self.sign(self.app)

@@ -15,6 +15,8 @@
 #   3. それらの flags に runtime（Hardened Runtime）がある
 #   4. entitlements: app は Scripts/release/StackNest.entitlements と同じもの（disable-library-validation
 #      = true の 1 つだけ。get-task-allow もほかのキーも無い）。ほかの部品と Mach-O は entitlements なし
+#   2〜4 は arch の slice ごとに確かめる（Universal の署名は slice ごとにあり、-a なしでは手元の arch の
+#      slice しか見えない）。フォルダの部品は主実行ファイルの arch、ファイルの部品はそのファイルの arch
 #   5. Sparkle の XPCServices が無い
 #   6. Info.plist の Sparkle のキーが決めた値（spec §4.2）。SUPublicEDKey は
 #      Scripts/release/sparkle-public-key.txt と一致。--allow-test-feed のときだけ
@@ -32,6 +34,8 @@
 #   9. Contents の下のどの Mach-O にも、どの arch にも、カバレッジの計装が無い（`__llvm_prf` の節も
 #      `__profc_` の記号も。strip されて記号が無くても節で見つける）。Apple が署名したものも例外にしない
 #      （xcodebuild の自動のスキームは Release でも CLANG_COVERAGE_MAPPING=YES を合成する。G70）
+#
+# 道具の失敗は NG にする（codesign -d・otool・nm・lipo が失敗したら「何も無い」とみなさず理由を出す）。
 #
 # --allow-adhoc は Scripts/tests/test_release_scripts.py 専用（本物の証明書の無い試験で
 # ad-hoc 署名を Authority の代わりに認め、8 を飛ばす）。リリースや dist の確認では付けない。
@@ -107,36 +111,54 @@ if [[ $ALLOW_ADHOC -eq 0 ]]; then
     [[ -n "$LEAF_REQ" ]] || fail "no 'certificate leaf = H\"…\"' clause in $DR_FILE"
 fi
 
-# 2-4. Signature of each part.
+# 2-4. Signature of each part, read slice by slice: a universal binary carries one signature per arch, and
+# without -a codesign shows only the host's slice. A folder part (app, framework, Updater.app) takes the
+# archs of its main executable (codesign's Executable=), a file part its own. A failing `codesign -d` is
+# NG, not "nothing to report": a part without entitlements still exits 0 with empty output.
 check_code() {
-    local part="$1" info ents
+    local part="$1" info exe archs arch ents
     if ! info="$(codesign -dvvv "$part" 2>&1)"; then
         fail "not signed: $part ($info)"
         return
     fi
-    if ! grep -Fxq "Authority=$AUTHORITY" <<<"$info"; then
-        if [[ $ALLOW_ADHOC -eq 1 ]] && grep -Fxq "Signature=adhoc" <<<"$info"; then
-            :
-        else
-            fail "not signed by Authority=$AUTHORITY: $part"
-        fi
-    fi
     if [[ -n "$LEAF_REQ" ]] && ! codesign --verify "-R=$LEAF_REQ" "$part" >/dev/null 2>&1; then
         fail "$part does not satisfy $LEAF_REQ"
     fi
-    if ! grep -E '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)' <<<"$info" >/dev/null; then
-        fail "hardened runtime flag (runtime) missing: $part"
+    exe="$(sed -n 's/^Executable=//p' <<<"$info" | head -1)"
+    [[ -n "$exe" ]] || exe="$part"
+    if ! archs="$(lipo -archs "$exe" 2>/dev/null)" || [[ -z "$archs" ]]; then
+        fail "lipo failed: $exe"
+        return
     fi
-    ents="$(codesign -d --entitlements - --xml "$part" 2>/dev/null || true)"
-    if grep -Fq "com.apple.security.get-task-allow" <<<"$ents"; then
-        fail "com.apple.security.get-task-allow is present: $part"
-    fi
-    if [[ "$part" == "$APP" ]]; then
-        [[ "$(ents_json "$ents")" == "$WANT_APP_ENTS" ]] \
-            || fail "entitlements of the app must be exactly $WANT_APP_ENTS, got $(ents_json "$ents"): $part"
-    elif [[ -n "$ents" ]]; then
-        fail "unexpected entitlements (only the app may have them) $(ents_json "$ents"): $part"
-    fi
+    for arch in $archs; do
+        if ! info="$(codesign -d --verbose=4 -a "$arch" "$part" 2>&1)"; then
+            fail "cannot read signature ($arch): $part ($info)"
+            continue
+        fi
+        if ! grep -Fxq "Authority=$AUTHORITY" <<<"$info"; then
+            if [[ $ALLOW_ADHOC -eq 1 ]] && grep -Fxq "Signature=adhoc" <<<"$info"; then
+                :
+            else
+                fail "not signed by Authority=$AUTHORITY ($arch): $part"
+            fi
+        fi
+        if ! grep -E '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)' <<<"$info" >/dev/null; then
+            fail "hardened runtime flag (runtime) missing ($arch): $part"
+        fi
+        if ! ents="$(codesign -d --entitlements - --xml -a "$arch" "$part" 2>/dev/null)"; then
+            fail "cannot read entitlements ($arch): $part"
+            continue
+        fi
+        if grep -Fq "com.apple.security.get-task-allow" <<<"$ents"; then
+            fail "com.apple.security.get-task-allow is present ($arch): $part"
+        fi
+        if [[ "$part" == "$APP" ]]; then
+            [[ "$(ents_json "$ents")" == "$WANT_APP_ENTS" ]] \
+                || fail "entitlements of the app must be exactly $WANT_APP_ENTS, got $(ents_json "$ents") ($arch): $part"
+        elif [[ -n "$ents" ]]; then
+            fail "unexpected entitlements (only the app may have them) $(ents_json "$ents") ($arch): $part"
+        fi
+    done
 }
 
 PARTS=("$APP" "$HELPER" "$SPARKLE" "$SPARKLE_B/Autoupdate" "$SPARKLE_B/Updater.app")
@@ -172,13 +194,22 @@ done < <(find "$CONTENTS" -type f -print0 | xargs -0 file -N -F '|' --)
 
 # 9. No coverage instrumentation in any Mach-O under Contents (any arch), Apple-signed ones included.
 # The section catches stripped binaries. No `grep -q`: with pipefail an early exit SIGPIPEs otool/nm into a miss.
+# A failing otool/nm is NG (a tool that cannot read the file proves nothing). The output is piped, not kept in
+# a variable (nm -a of the main binary is large); PIPESTATUS gives the tool's and grep's exit codes.
 while IFS= read -r line; do
     path="${line%%|*}"
     case "$path" in *" (for architecture "*) continue ;; esac
     case "${line#*|}" in
         *Mach-O*)
-            if otool -arch all -l "$path" 2>/dev/null | grep 'sectname __llvm_prf' >/dev/null \
-                || nm -arch all -a "$path" 2>/dev/null | grep '__profc_' >/dev/null; then
+            otool -arch all -l "$path" 2>/dev/null | grep 'sectname __llvm_prf' >/dev/null
+            otool_st=("${PIPESTATUS[@]}")
+            nm -arch all -a "$path" 2>/dev/null | grep '__profc_' >/dev/null
+            nm_st=("${PIPESTATUS[@]}")
+            if [[ ${otool_st[0]} -ne 0 ]]; then
+                fail "cannot inspect for coverage instrumentation (otool failed): $path"
+            elif [[ ${nm_st[0]} -ne 0 ]]; then
+                fail "cannot inspect for coverage instrumentation (nm failed): $path"
+            elif [[ ${otool_st[1]} -eq 0 || ${nm_st[1]} -eq 0 ]]; then
                 fail "coverage instrumentation in $path"
             fi
             ;;
@@ -236,7 +267,10 @@ check_archs() {
         fail "missing: $bin"
         return
     fi
-    archs="$(lipo -archs "$bin" 2>/dev/null || true)"
+    if ! archs="$(lipo -archs "$bin" 2>/dev/null)"; then
+        fail "lipo failed: $bin"
+        return
+    fi
     for a in x86_64 arm64; do
         [[ " $archs " == *" $a "* ]] || fail "$bin lacks $a (has: ${archs:-none})"
     done
