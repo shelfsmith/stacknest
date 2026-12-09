@@ -299,6 +299,27 @@ struct RemoteSearchQueryErrorTests {
         #expect(s.searchError == G76RemoteSearchStub.message(for: "/(/"))
     }
 
+    @Test("正規表現の検索がライブ同期に追い越されても、先頭へのスクロールは求める")
+    func regexReloadOvertakenByLiveReloadStillResetsScroll() async {
+        let s = makeState()
+        s.query = "/ab/"
+        await s.reload()
+        let v0 = s.listScrollResetVersion
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gate = gate
+        s.query = "/cd/"
+        let overtaken = Task { await s.reload() }
+        await waitForRequests(2)
+        // ライブ同期の取り直しは止めずに先に終わらせる。
+        G76RemoteSearchStub.gate = nil
+        await s.liveReload()
+        #expect(s.books.map(\.title) == [title("/cd/")])
+        gate.signal()
+        await overtaken.value
+        #expect(s.books.map(\.title) == [title("/cd/")])
+        #expect(s.listScrollResetVersion == v0 + 1)
+    }
+
     @Test("古い取得の失敗は今の一覧を空にせず、赤い帯も出さない")
     func staleFailureDoesNotClearTheList() async {
         let s = makeState()

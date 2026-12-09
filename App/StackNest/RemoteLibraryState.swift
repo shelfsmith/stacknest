@@ -436,11 +436,12 @@ final class RemoteLibraryState {
                 books = result.items
                 total = result.total
                 errorText = nil
-                // G76: 取れてから先頭へ。壊れた語で最後に通った語の一覧に戻ったときも求める
-                // （page=1 から取り直して無限スクロールの窓が縮むので、位置を残すと空の末尾に取り残される・G16 E）。
-                if clearFirst && regexSearch {
-                    listScrollResetVersion += 1
-                }
+            }
+            // G76: 取れてから先頭へ。壊れた語で最後に通った語の一覧に戻ったときも求める
+            // （page=1 から取り直して無限スクロールの窓が縮むので、位置を残すと空の末尾に取り残される・G16 E）。
+            // 利用者の操作の結果なので、位置を保つ取り直し（liveReload）に追い越されたときも求める。
+            if clearFirst && regexSearch {
+                listScrollResetVersion += 1
             }
             // Phase C-②: 接続トークンの tier（編集/削除可否）は一度だけ確認する。reload は
             // filter/sort/page 変更の度に走るため毎回 /me を叩かない。失敗時は roleResolved を
