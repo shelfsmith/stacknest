@@ -52,8 +52,8 @@ struct UserExtensionServerTests {
     @Test("標準の cbt と足した tgz: format は archive・ページ・表紙候補")
     func tarBooks() async throws {
         let fixture = try TestLibraryFixture(name: "G64T", bookCount: 0); defer { fixture.cleanup() }
-        let cbt = fixture.bundleURL.appendingPathComponent("a.cbt"); try makeTar(cbt, gzip: false)
-        let tgz = fixture.bundleURL.appendingPathComponent("b.tgz"); try makeTar(tgz, gzip: true)
+        let cbt = fixture.outsideDirectory.appendingPathComponent("a.cbt"); try makeTar(cbt, gzip: false)
+        let tgz = fixture.outsideDirectory.appendingPathComponent("b.tgz"); try makeTar(tgz, gzip: true)
         let cbtID = try addBook(fixture, cbt)
         let tgzID = try addBook(fixture, tgz)
         let uuid = fixture.servedLibrary().uuid
@@ -85,7 +85,7 @@ struct UserExtensionServerTests {
     @Test("足した画像の format は image（語彙は増えない）")
     func addedImageFormat() async throws {
         let fixture = try TestLibraryFixture(name: "G64I", bookCount: 0); defer { fixture.cleanup() }
-        let url = fixture.bundleURL.appendingPathComponent("a.foo")
+        let url = fixture.outsideDirectory.appendingPathComponent("a.foo")
         try Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC")!.write(to: url)
         let id = try addBook(fixture, url)
         try await app(fixture).test(.router) { client in
@@ -106,10 +106,10 @@ struct UserExtensionServerTests {
         let fixture = try TestLibraryFixture(name: "G64E", bookCount: 0); defer { fixture.cleanup() }
         let video = try fixture.addUnsupportedFormatBook(extension: "mp4")
         let docx = try fixture.addUnsupportedFormatBook(extension: "docx")
-        let junk = fixture.bundleURL.appendingPathComponent("junk.tgz"); try Data("not an archive at all".utf8).write(to: junk)
+        let junk = fixture.outsideDirectory.appendingPathComponent("junk.tgz"); try Data("not an archive at all".utf8).write(to: junk)
         let junkID = try addBook(fixture, junk)
         // 比べる相手: 標準の拡張子（cbt）の壊れた本。今のエラーと同じになること。
-        let badCBT = fixture.bundleURL.appendingPathComponent("junk.cbt"); try Data("not an archive at all".utf8).write(to: badCBT)
+        let badCBT = fixture.outsideDirectory.appendingPathComponent("junk.cbt"); try Data("not an archive at all".utf8).write(to: badCBT)
         let badCBTID = try addBook(fixture, badCBT)
         let uuid = fixture.servedLibrary().uuid
         try await app(fixture).test(.router) { client in

@@ -55,7 +55,7 @@ struct ManifestPageNamesTests {
         let fixture = try TestLibraryFixture(name: "PN", bookCount: 0)
         defer { fixture.cleanup() }
         let zip = try Self.makeZip(entries: ["ch2/001.png", "ch1/010.png", "ch1/002.png", "cover.jpg"],
-                                   in: fixture.bundleURL, named: "nested.zip")
+                                   in: fixture.outsideDirectory, named: "nested.zip")
         let bookID = try fixture.db.insertBookReturningID(BookRecord(id: 0, title: "Nested", path: zip.path, dateAdded: Date()))
         let lib = fixture.servedLibrary()
         let app = app(lib)
@@ -148,7 +148,7 @@ struct ManifestPageNamesTests {
         let fixture = try TestLibraryFixture(name: "PN4", bookCount: 0)
         defer { fixture.cleanup() }
         let zip = try Self.makeZip(entries: ["a/001.png", "a/002.png", "b/001.png"],
-                                   in: fixture.bundleURL, named: "both.zip")
+                                   in: fixture.outsideDirectory, named: "both.zip")
         let bookID = try fixture.db.insertBookReturningID(BookRecord(id: 0, title: "Both", path: zip.path, dateAdded: Date()))
         let lib = fixture.servedLibrary()
         let (dto, object) = try await manifest(app(lib), "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/manifest?pageNames=1")

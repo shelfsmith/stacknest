@@ -466,7 +466,7 @@ struct ContentEndpointTests {
             guard let twoSrc = Bundle.module.url(
                 forResource: "two_pages", withExtension: "zip", subdirectory: "Fixtures"
             ) else { throw CocoaError(.fileNoSuchFile) }
-            let dst = fixture.bundleURL.appendingPathComponent("relinked.zip")
+            let dst = fixture.outsideDirectory.appendingPathComponent("relinked.zip")
             try FileManager.default.copyItem(at: twoSrc, to: dst)
             try fixture.db.relinkBook(id: bookID, newPath: dst.path)
 

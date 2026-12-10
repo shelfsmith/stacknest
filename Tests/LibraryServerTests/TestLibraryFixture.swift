@@ -122,21 +122,13 @@ final class TestLibraryFixture: @unchecked Sendable {
         return ServedLibrary(uuid: uuid, name: name, bundleURL: bundleURL, db: db, isLocked: locked)
     }
 
-    /// 本テスト target の zip fixture をバンドル一時領域へコピーし、その URL を返す。
-    /// バンドル配下なので relink の許可ルート検証も通る（G26 relink ゲートのテストで使う）。
+    /// 本テスト target の zip fixture を、バンドルの外の一時ディレクトリ（`outsideDirectory`）へコピーし、その URL を返す。
     @discardableResult
     func copyFixtureZip(named name: String, as fileName: String? = nil) throws -> URL {
-        guard let src = Bundle.module.url(
-            forResource: name, withExtension: "zip", subdirectory: "Fixtures") else {
-            throw CocoaError(.fileNoSuchFile)
-        }
-        let dst = bundleURL.appendingPathComponent(fileName ?? "\(name).zip")
-        try? FileManager.default.removeItem(at: dst)
-        try FileManager.default.copyItem(at: src, to: dst)
-        return dst
+        try copyFixtureZipOutside(named: name, as: fileName)
     }
 
-    /// 本テスト target の zip fixture をバンドル一時領域へコピーし、
+    /// 本テスト target の zip fixture をバンドルの外の一時ディレクトリへコピーし、
     /// その path を持つ本を実 insert API（`insertBookReturningID(_: BookRecord)`）で登録して id を返す。
     func addRealBook(zipFixtureNamed name: String) throws -> Int {
         let dst = try copyFixtureZip(named: name)
@@ -151,7 +143,7 @@ final class TestLibraryFixture: @unchecked Sendable {
     /// G48-3: 中身を読まない経路（manifest のフォールバック・/file の content-type）用に、
     /// 拡張子だけ本物のダミーファイルを本として登録する。
     func addDummyFileBook(named filename: String) throws -> Int {
-        let url = bundleURL.appendingPathComponent(filename)
+        let url = outsideDirectory.appendingPathComponent(filename)
         try Data("not a real book".utf8).write(to: url)
         return try db.insertBookReturningID(BookRecord(
             id: 0, title: filename, path: url.path, dateAdded: Date()
@@ -159,14 +151,14 @@ final class TestLibraryFixture: @unchecked Sendable {
     }
 
     /// G21 followup Important #2: 単独 PDF 本（アーカイブに包まれていない .pdf そのもの）を
-    /// バンドルへコピーして登録する。`regenerateThumbnail` の PDF 分岐（`PDFBookContent.coverJPEG`）
+    /// バンドルの外へコピーして登録する。`regenerateThumbnail` の PDF 分岐（`PDFBookContent.coverJPEG`）
     /// を単独ファイル経路で検証するためのヘルパ。
     func addPDFBook(pdfFixtureNamed name: String = "1page") throws -> Int {
         guard let src = Bundle.module.url(
             forResource: name, withExtension: "pdf", subdirectory: "Fixtures") else {
             throw CocoaError(.fileNoSuchFile)
         }
-        let dst = bundleURL.appendingPathComponent("\(name).pdf")
+        let dst = outsideDirectory.appendingPathComponent("\(name).pdf")
         try FileManager.default.copyItem(at: src, to: dst)
         return try db.insertBookReturningID(BookRecord(
             id: 0, title: name, path: dst.path, dateAdded: Date()
@@ -191,7 +183,7 @@ final class TestLibraryFixture: @unchecked Sendable {
         ) else { throw CocoaError(.fileWriteUnknown) }
         CGImageDestinationAddImage(imgDest, cgImage, nil)
         guard CGImageDestinationFinalize(imgDest) else { throw CocoaError(.fileWriteUnknown) }
-        let dst = bundleURL.appendingPathComponent("standalone-\(UUID().uuidString).jpg")
+        let dst = outsideDirectory.appendingPathComponent("standalone-\(UUID().uuidString).jpg")
         try (dest as Data).write(to: dst)
         return try db.insertBookReturningID(BookRecord(
             id: 0, title: "image book", path: dst.path, dateAdded: Date()
@@ -201,19 +193,19 @@ final class TestLibraryFixture: @unchecked Sendable {
     /// G21 followup Important #2: 表紙を作りようがない形式（動画・epub・txt 等）を模す最小ファイル。
     /// 拡張子だけで判定されるため中身はダミーで良い。
     func addUnsupportedFormatBook(extension ext: String = "txt") throws -> Int {
-        let dst = bundleURL.appendingPathComponent("unsupported-\(UUID().uuidString).\(ext)")
+        let dst = outsideDirectory.appendingPathComponent("unsupported-\(UUID().uuidString).\(ext)")
         try Data("dummy".utf8).write(to: dst)
         return try db.insertBookReturningID(BookRecord(
             id: 0, title: "unsupported", path: dst.path, dateAdded: Date()
         ))
     }
 
-    /// G9b archive モードのフォルダ本を模す: バンドル内にディレクトリを作り、ダミー画像を
+    /// G9b archive モードのフォルダ本を模す: バンドルの外にディレクトリを作り、ダミー画像を
     /// `imageCount` 枚直下に置いて、その path を持つ本を insert する（file_mtime/file_size は
     /// dedup スキャンを経ないので import 直後どおり両方 NULL のまま）。
     /// フォルダ本 ETag/BookContentCache の凍結バグ再現テスト用（実機 smoke id=19 相当）。
     func addFolderBook(imageCount: Int) throws -> (id: Int, dirURL: URL) {
-        let dir = bundleURL.appendingPathComponent("folder-book-\(UUID().uuidString)")
+        let dir = outsideDirectory.appendingPathComponent("folder-book-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for i in 0..<imageCount {
             try Data("page\(i)".utf8).write(to: dir.appendingPathComponent("page\(i).jpg"))
