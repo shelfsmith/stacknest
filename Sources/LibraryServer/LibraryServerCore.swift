@@ -1384,12 +1384,11 @@ public struct LibraryServerCore: Sendable {
             } catch is NIOTooManyBytesError {
                 throw HTTPError(.contentTooLarge)   // 30MB 超 → 413
             }
+            // 寸法にかかわらず JPEG に書き直したものだけを保存する。書き直せない（空・画像として読めない）なら 400。
             guard !imageData.isEmpty,
-                  let src = CGImageSourceCreateWithData(imageData as CFData, nil),
-                  CGImageSourceGetCount(src) > 0 else {
+                  let resized = CoverJPEG.fromImageData(imageData, maxPixelSize: 1200) else {
                 throw HTTPError(.badRequest)
             }
-            let resized = CoverImageResizer.resizeJPEG(imageData, maxPixelSize: 1200)
             let thumbURL = coverURL(bundleURL: lib.bundleURL, bookID: row.id)
             try FileManager.default.createDirectory(
                 at: thumbURL.deletingLastPathComponent(), withIntermediateDirectories: true)

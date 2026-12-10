@@ -2,6 +2,7 @@
 import Testing
 import Foundation
 import AppKit
+import ImageIO
 import Hummingbird
 import HummingbirdTesting
 import LibraryServerAPI
@@ -127,5 +128,99 @@ struct CoverImageEndpointTests {
                 #expect(resp.status == .badRequest)
             }
         }
+    }
+
+    /// 64x64 の単色画像を ImageIO で指定の形式（`public.png`・`public.jpeg`）に書き出す。
+    private func encodedImage(type: String, width: Int = 64, height: Int = 64) -> Data {
+        let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = ctx.makeImage()!
+        let out = NSMutableData()
+        let dest = CGImageDestinationCreateWithData(out, type as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, image, nil)
+        #expect(CGImageDestinationFinalize(dest))
+        return out as Data
+    }
+
+    /// PNG の署名と IHDR・IEND だけ（画素のデータが無い）。ImageIO は開けるが画像を作れない。
+    private func headerOnlyPNG() -> Data {
+        func crc32(_ bytes: [UInt8]) -> UInt32 {
+            var c: UInt32 = 0xFFFF_FFFF
+            for b in bytes {
+                c ^= UInt32(b)
+                for _ in 0..<8 { c = (c & 1) != 0 ? (c >> 1) ^ 0xEDB8_8320 : c >> 1 }
+            }
+            return ~c
+        }
+        func be32(_ v: UInt32) -> [UInt8] { [UInt8(v >> 24), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)] }
+        func chunk(_ type: String, _ body: [UInt8]) -> [UInt8] {
+            let typed = Array(type.utf8) + body
+            return be32(UInt32(body.count)) + typed + be32(crc32(typed))
+        }
+        var bytes: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        bytes += chunk("IHDR", be32(64) + be32(64) + [8, 2, 0, 0, 0])
+        bytes += chunk("IEND", [])
+        return Data(bytes)
+    }
+
+    /// PUT して状態コードを返す。
+    private func putCover(_ app: some ApplicationProtocol, lib: ServedLibrary, bookID: Int, body: Data) async throws -> HTTPResponse.Status {
+        try await app.test(.router) { client in
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/cover-image",
+                method: .put,
+                headers: [.authorization: "Bearer W", .contentType: "application/octet-stream"],
+                body: .init(bytes: Array(body))
+            ) { resp in
+                resp.status
+            }
+        }
+    }
+
+    private func storedCover(_ lib: ServedLibrary, bookID: Int) throws -> Data {
+        try Data(contentsOf: lib.bundleURL
+            .appendingPathComponent("Thumbnails/\(bookID)")
+            .appendingPathComponent("thumbnail.jpg"))
+    }
+
+    /// 小さな PNG でも JPEG に書き直して保存する。
+    @Test func smallPNGCoverIsStoredAsJPEG() async throws {
+        let fixture = try TestLibraryFixture(name: "CoverImgPNG", bookCount: 1)
+        defer { fixture.cleanup() }
+        let lib = fixture.servedLibrary()
+        let status = try await putCover(makeApp(lib), lib: lib, bookID: 1, body: encodedImage(type: "public.png"))
+        #expect(status == .ok)
+        let stored = try storedCover(lib, bookID: 1)
+        #expect(Array(stored.prefix(3)) == [0xFF, 0xD8, 0xFF])
+    }
+
+    /// 小さな画像の後ろに余分なバイトが付いていても、保存するのは書き直した画像だけ。
+    @Test func paddedSmallImageIsShrunk() async throws {
+        let fixture = try TestLibraryFixture(name: "CoverImgPad", bookCount: 1)
+        defer { fixture.cleanup() }
+        let lib = fixture.servedLibrary()
+        var body = encodedImage(type: "public.jpeg")
+        body.append(Data(repeating: 0x41, count: 1024 * 1024))
+        let status = try await putCover(makeApp(lib), lib: lib, bookID: 1, body: body)
+        #expect(status == .ok)
+        let stored = try storedCover(lib, bookID: 1)
+        #expect(stored.count < 100 * 1024)
+        #expect(Array(stored.prefix(3)) == [0xFF, 0xD8, 0xFF])
+    }
+
+    /// 開けても画像を作れない本文は 400 で、表紙は変わらない。
+    @Test func undecodableCoverIsRejected() async throws {
+        let fixture = try TestLibraryFixture(name: "CoverImgUndec", bookCount: 1)
+        defer { fixture.cleanup() }
+        let lib = fixture.servedLibrary()
+        let before = try fixture.db.fetchBook(id: 1)?.coverImageName
+        let status = try await putCover(makeApp(lib), lib: lib, bookID: 1, body: headerOnlyPNG())
+        #expect(status == .badRequest)
+        let thumb = lib.bundleURL.appendingPathComponent("Thumbnails/1").appendingPathComponent("thumbnail.jpg")
+        #expect(!FileManager.default.fileExists(atPath: thumb.path))
+        #expect(try fixture.db.fetchBook(id: 1)?.coverImageName == before)
     }
 }
