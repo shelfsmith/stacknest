@@ -6,7 +6,7 @@ import {
     api, apiJSON, hasDeviceToken,
     listLibraries, unlockLibrary, libToken, UnauthorizedError, NetworkError,
 } from "./api.js";
-import { renderBooks, buildBooksSkeleton, openLibraryRoute } from "./books.js";
+import { renderBooks, buildBooksSkeleton, openLibraryRoute, cancelCoverLoads } from "./books.js";
 import { renderReader, resolveBackHash } from "./reader.js";
 import { stopLiveSync } from "./livesync.js";
 import { migrateUnmarkedCacheOnce, purgeLockedPages } from "./idb.js";
@@ -286,7 +286,10 @@ function route() { return pairingGate.route(); }
 
 async function routeNow() {
     const r = parseRoute();
-    if (r.name !== "lib") stopLiveSync();
+    if (r.name !== "lib") {
+        stopLiveSync();
+        cancelCoverLoads();
+    }
     // 未ペアリングなら（pair 画面以外は）ペアリングへ誘導。
     if (!hasDeviceToken() && r.name !== "pair") {
         location.hash = "#/pair";

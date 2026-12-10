@@ -423,6 +423,57 @@ test("CoverLoader: keep の依頼は cancelAll で止まらず、cancelAll({ all
     assert.equal(f.calls[0].signal.aborted, true);
 });
 
+test("CoverLoader: cancelAll で進行中を止め、まだ近づいていない依頼の観察もやめる", async () => {
+    const { obs, f, loader } = makeLoader();
+    const near = Array.from({ length: 5 }, () => fakeImg());
+    const far = Array.from({ length: 3 }, () => fakeImg());
+    near.forEach((img, i) => { loader.attach(img, { uuid: "A", bookId: i + 1, maxw: 320, version: "v" }); obs.near(img); });
+    far.forEach((img, i) => loader.attach(img, { uuid: "A", bookId: 100 + i, maxw: 320, version: "v" }));
+    await flush();
+    assert.equal(f.inFlight, 4);
+    loader.cancelAll();
+    await flush();
+    assert.equal(f.inFlight, 0);
+    assert.ok(f.calls.every((c) => c.signal.aborted));
+    assert.equal(obs.watchers.size, 0, "no img stays observed");
+    assert.equal(loader.live.size, 0, "no request keeps a detached img");
+    assert.equal(f.calls.length, 4, "queued request was not started");
+});
+
+test("CoverLoader: detach で keep の依頼も止め、観察をやめて空いた枠を使う", async () => {
+    const { obs, f, loader } = makeLoader();
+    const detail = fakeImg();
+    loader.attach(detail, { uuid: "A", bookId: 1, maxw: 320, version: "v", keep: true });
+    obs.near(detail);
+    const others = Array.from({ length: 4 }, () => fakeImg());
+    others.forEach((img, i) => { loader.attach(img, { uuid: "A", bookId: i + 2, maxw: 320, version: "v" }); obs.near(img); });
+    await flush();
+    assert.equal(f.calls.length, 4);
+    loader.detach(detail);
+    await flush();
+    assert.equal(f.calls[0].signal.aborted, true);
+    assert.equal(obs.watchers.has(detail), false);
+    assert.equal(f.calls.length, 5, "freed slot starts the next queued cover");
+    f.calls[0].resolve({ blob: fakeBlob("late"), noStore: false });
+    await flush();
+    assert.equal(detail.src, "");
+    loader.detach(fakeImg()); // unknown img: no-op
+});
+
+test("books.js: 書庫の画面を離れるときに表紙の取得を止める関数を app.js が呼ぶ", async () => {
+    const books = await readFile(new URL("books.js", WEB), "utf8");
+    assert.match(books, /export function cancelCoverLoads\(\)\s*\{\s*coverLoader\.cancelAll\(\);?\s*\}/);
+    const app = await readFile(new URL("app.js", WEB), "utf8");
+    assert.match(app, /if \(r\.name !== "lib"\) \{\s*stopLiveSync\(\);\s*cancelCoverLoads\(\);\s*\}/);
+});
+
+test("books.js: 詳細を閉じるときに表紙の依頼を外す", async () => {
+    const books = await readFile(new URL("books.js", WEB), "utf8");
+    const close = books.match(/function close\(\) \{[^}]*\}/);
+    assert.ok(close);
+    assert.match(close[0], /coverLoader\.detach\(coverEl\)/);
+});
+
 // ---- books.js が永続の鍵を読まない ------------------------------------------
 
 test("books.js は deviceToken を import しない", async () => {

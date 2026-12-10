@@ -170,9 +170,6 @@ function progressLabel(book) {
     return `${book.lastPage + 1} / ${book.pages}`;
 }
 
-/// 表紙 URL。coverVersion が無ければ null（プレースホルダ表示）。
-/// `<img>` はカスタムヘッダを送れないため、認証は `?token=` クエリで渡す
-/// （ロック庫はライブラリトークンも `?lt=` で付与）。token は再生成可能・LAN 用。
 // ---- SVG 生成ヘルパ（el は HTML 名前空間専用なので SVG 用に分ける） ----------
 // XSS 回避のため innerHTML は使わず、SVG 要素も DOM API（createElementNS）で組む。
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -244,6 +241,9 @@ registerResetHook(() => {
     coverLoader.cancelAll({ all: true });
     coverCache.clear();
 });
+
+/// 書庫の画面を離れるとき（リーダー・書庫の一覧へ）に表紙の取得を止める（キャッシュは残す）。
+export function cancelCoverLoads() { coverLoader.cancelAll(); }
 
 /// 表紙の <img> を作る（版が無ければ null＝呼び出し側がプレースホルダを出す）。
 /// src は画面の近くに来てから（キャッシュにあればすぐ）入り、入った後に materializeCover で出す。
@@ -1237,6 +1237,7 @@ function openDetail(uuid, book, deps) {
     // 背景タップ / 閉じるボタン / hashchange（戻りスワイプ等）いずれでも overlay を確実に除去する。
     function onHashChange() { close(); }
     function close() {
+        coverLoader.detach(coverEl);
         overlay.remove();
         window.removeEventListener("hashchange", onHashChange);
     }

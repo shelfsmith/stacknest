@@ -147,6 +147,14 @@ export class CoverLoader {
         this.pump();
     }
 
+    /// img の依頼を外す（取得中なら止め、観察もやめる）。keep の依頼にも効く。依頼の無い img は何もしない。
+    detach(img) {
+        const req = this.byImg.get(img);
+        if (!req) return;
+        this.drop(req);
+        this.pump();
+    }
+
     enqueue(req) {
         if (req.state !== "waiting") return;
         req.state = "queued";
