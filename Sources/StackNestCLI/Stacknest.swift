@@ -115,7 +115,7 @@ extension ParsableCommand {
 /// G76: 正規表現の検索のエラーの標準エラーの 1 行。サーバの文の後に ` [<code>]` を付ける
 /// （MCP がこの末尾の code を読んで英文に写す。spec §4.7）。
 func searchQueryErrorLine(code: String, message: String) -> String {
-    L10n.format("エラー: %@", message) + " [\(code)]\n"
+    L10n.format("エラー: %@", terminalSafe(message)) + " [\(terminalSafe(code))]\n"
 }
 
 // MARK: - 接続解決ヘルパ
@@ -164,14 +164,14 @@ extension ParsableCommand {
         guard let arg = libArg else {
             if libs.count == 1 { return libs[0] }
             fputs(L10n.text("エラー: ライブラリが複数あります。--library で指定してください:\n"), stderr)
-            for lib in libs { fputs("  \(lib.id)  \(lib.name)\n", stderr) }
+            for lib in libs { fputs("  \(terminalSafe(lib.id))  \(terminalSafe(lib.name))\n", stderr) }
             throw ExitCode(2)
         }
         let matches = libs.filter { $0.id == arg || $0.name == arg }
         if matches.count == 1 { return matches[0] }
         if matches.count > 1 {
             fputs(L10n.format("エラー: 名前「%@」が複数のライブラリに一致します。UUID で指定してください:\n", arg), stderr)
-            for lib in matches { fputs("  \(lib.id)  \(lib.name)\n", stderr) }
+            for lib in matches { fputs("  \(terminalSafe(lib.id))  \(terminalSafe(lib.name))\n", stderr) }
             throw ExitCode(2)
         }
         fputs(L10n.format("エラー: ライブラリ「%@」が見つかりません。\n", arg), stderr)
@@ -203,7 +203,7 @@ struct Libraries: ParsableCommand {
             for lib in libs {
                 let count = L10n.plural("%lld 冊", count: lib.bookCount, lib.bookCount)
                 let lockSuffix = lib.locked ? L10n.text(" [ロック]") : ""
-                print("\(lib.id)  \(lib.name)  (\(count))\(lockSuffix)")
+                print("\(terminalSafe(lib.id))  \(terminalSafe(lib.name))  (\(count))\(lockSuffix)")
             }
         }
     }
@@ -252,14 +252,20 @@ struct List: ParsableCommand {
                 print(String(data: data, encoding: .utf8) ?? "")
                 return
             }
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            let page = try decoder.decode(BookPageDTO.self, from: data)
-            for book in page.items {
-                print("\(book.id)\t\(book.title)\t\(book.author ?? "")")
-            }
-            print(L10n.format("--- 表示 %lld / 計 %lld 冊 ---", page.items.count, page.total))
+            for line in try Self.humanLines(from: data) { print(line) }
         }
+    }
+
+    /// 人向けの行（本ごとに 1 行と、件数の行）。サーバの文字列は制御文字を落とす。
+    static func humanLines(from data: Data) throws -> [String] {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let page = try decoder.decode(BookPageDTO.self, from: data)
+        var lines = page.items.map { book in
+            "\(book.id)\t\(terminalSafe(book.title))\t\(terminalSafe(book.author ?? ""))"
+        }
+        lines.append(L10n.format("--- 表示 %lld / 計 %lld 冊 ---", page.items.count, page.total))
+        return lines
     }
 }
 
@@ -295,7 +301,7 @@ struct Add: ParsableCommand {
                 let ids = reply.addedIDs.map(String.init).joined(separator: ",")
                 print(L10n.plural("追加: %lld 冊 (IDs: %@)", count: reply.addedIDs.count, reply.addedIDs.count, ids))
                 if !reply.alreadyPresent.isEmpty {
-                    print(L10n.format("既存: %@", reply.alreadyPresent.joined(separator: ", ")))
+                    print(L10n.format("既存: %@", terminalSafe(reply.alreadyPresent.joined(separator: ", "))))
                 }
                 fputs(addFailureLines(reply), stderr)
             }
@@ -308,10 +314,12 @@ struct Add: ParsableCommand {
 /// 返さない古いサーバなら今までの「失敗: <パス>, …」の 1 行。失敗が無ければ空。
 func addFailureLines(_ reply: AddBooksReplyDTO) -> String {
     if !reply.failures.isEmpty {
-        return reply.failures.map { "\($0.path): \($0.message) [\($0.code)]\n" }.joined()
+        return reply.failures.map {
+            "\(terminalSafe($0.path)): \(terminalSafe($0.message)) [\(terminalSafe($0.code))]\n"
+        }.joined()
     }
     if !reply.failed.isEmpty {
-        return L10n.format("失敗: %@\n", reply.failed.joined(separator: ", "))
+        return L10n.format("失敗: %@\n", terminalSafe(reply.failed.joined(separator: ", ")))
     }
     return ""
 }
@@ -344,7 +352,7 @@ struct Rm: ParsableCommand {
                         print(L10n.format("削除しました (id=%lld)", id))
                     }
                 } catch {
-                    fputs(L10n.format("エラー (id=%lld): %@\n", id, "\(error)"), stderr)
+                    fputs(L10n.format("エラー (id=%lld): %@\n", id, terminalSafe("\(error)")), stderr)
                     failedIDs.append(id)
                 }
             }
@@ -449,26 +457,33 @@ struct Detail: ParsableCommand {
                 print(String(data: data, encoding: .utf8) ?? "")
                 return
             }
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            let book = try decoder.decode(BookDetailDTO.self, from: data)
-            print("id:       \(book.id)")
-            print("title:    \(book.title)")
-            if let v = book.author   { print("author:   \(v)") }
-            if let v = book.series   { print("series:   \(v)") }
-            if let v = book.volume   { print("volume:   \(v)") }
-            if let v = book.genre    { print("genre:    \(v)") }
-            if let v = book.neta     { print("neta:     \(v)") }
-            if let v = book.memo     { print("memo:     \(v)") }
-            if let v = book.keywordA { print("keywordA: \(v)") }
-            if let v = book.keywordB { print("keywordB: \(v)") }
-            print("rating:   \(book.rating)")
-            print("unseen:   \(book.unseen)")
-            print("bookType: \(book.bookType)")
-            if let v = book.pages    { print("pages:    \(v)") }
-            if let v = book.lastPage { print("lastPage: \(v)") }
-            if let v = book.pageDirection { print("direction:\(v)") }
+            for line in try Self.humanLines(from: data) { print(line) }
         }
+    }
+
+    /// 人向けの行。サーバの文字列は制御文字を落とす（メモだけ改行を残す）。
+    static func humanLines(from data: Data) throws -> [String] {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let book = try decoder.decode(BookDetailDTO.self, from: data)
+        var lines: [String] = []
+        lines.append("id:       \(book.id)")
+        lines.append("title:    \(terminalSafe(book.title))")
+        if let v = book.author   { lines.append("author:   \(terminalSafe(v))") }
+        if let v = book.series   { lines.append("series:   \(terminalSafe(v))") }
+        if let v = book.volume   { lines.append("volume:   \(v)") }
+        if let v = book.genre    { lines.append("genre:    \(terminalSafe(v))") }
+        if let v = book.neta     { lines.append("neta:     \(terminalSafe(v))") }
+        if let v = book.memo     { lines.append("memo:     \(terminalSafe(v, multiline: true))") }
+        if let v = book.keywordA { lines.append("keywordA: \(terminalSafe(v))") }
+        if let v = book.keywordB { lines.append("keywordB: \(terminalSafe(v))") }
+        lines.append("rating:   \(book.rating)")
+        lines.append("unseen:   \(book.unseen)")
+        lines.append("bookType: \(book.bookType)")
+        if let v = book.pages    { lines.append("pages:    \(v)") }
+        if let v = book.lastPage { lines.append("lastPage: \(v)") }
+        if let v = book.pageDirection { lines.append("direction:\(terminalSafe(v))") }
+        return lines
     }
 }
 
@@ -497,11 +512,11 @@ struct Facets: ParsableCommand {
             }
             let decoder = JSONDecoder()
             if let values = try? decoder.decode([String].self, from: data) {
-                for v in values { print(v) }
+                for v in values { print(terminalSafe(v)) }
                 print(L10n.plural("--- %lld 件 ---", count: values.count, values.count))
             } else {
                 // デコード失敗時は生データを表示
-                print(String(data: data, encoding: .utf8) ?? "")
+                print(terminalSafe(String(data: data, encoding: .utf8) ?? "", multiline: true))
             }
         }
     }
@@ -535,7 +550,7 @@ struct Shelves: ParsableCommand {
     /// 人向けの 1 行。お気に入り棚は画面と同じく訳す（`--json` は保存値のまま）。
     static func humanLine(_ shelf: ShelfDTO) -> String {
         let kind = shelf.isSmart ? "smart" : "user"
-        return "\(shelf.id)\t\(L10nSeed.shelfTitle(shelf.title, kind: shelf.kind))\t[\(kind)]"
+        return "\(shelf.id)\t\(terminalSafe(L10nSeed.shelfTitle(shelf.title, kind: shelf.kind)))\t[\(kind)]"
     }
 }
 
@@ -558,7 +573,7 @@ struct Me: ParsableCommand {
             let scopeStr: String
             switch me.scope {
             case .all: scopeStr = L10n.text("all（全ライブラリ）")
-            case .libraries(let ids): scopeStr = L10n.plural("%lld ライブラリ: %@", count: ids.count, ids.count, ids.joined(separator: ", "))
+            case .libraries(let ids): scopeStr = L10n.plural("%lld ライブラリ: %@", count: ids.count, ids.count, terminalSafe(ids.joined(separator: ", ")))
             }
             print("role: \(me.role.rawValue)\ntier: \(me.tier.rawValue)\nscope: \(scopeStr)")
         }
@@ -895,7 +910,7 @@ struct Unlock: ParsableCommand {
         if common.json { print(String(data: data, encoding: .utf8) ?? ""); return }
         let reply = try JSONDecoder().decode(UnlockReply.self, from: data)
         // トークンのみ stdout（`STACKNEST_LIBRARY_TOKEN=$(... unlock ...)` で受けられるよう余計な装飾を出さない）
-        print(reply.libraryToken)
+        print(terminalSafe(reply.libraryToken))
     } }
 }
 
@@ -1063,7 +1078,7 @@ struct LibraryOpen: ParsableCommand {
             let decoder = JSONDecoder()
             let reply = try decoder.decode(OpenLibraryReply.self, from: data)
             // uuid のみ出力（`STACKNEST_UUID=$(stacknest-cli library open ...)` のように受けられる）。
-            print(reply.uuid)
+            print(terminalSafe(reply.uuid))
         }
     }
 }
@@ -1137,7 +1152,7 @@ struct GrantList: ParsableCommand {
         case .all: scopeStr = "all"
         case .libraries(let ids): scopeStr = ids.joined(separator: ",")
         }
-        return "\(g.id)\t\(g.tier.rawValue)\t\(L10nSeed.grantLabel(g.label))\t[\(scopeStr)]"
+        return "\(terminalSafe(g.id))\t\(g.tier.rawValue)\t\(terminalSafe(L10nSeed.grantLabel(g.label)))\t[\(terminalSafe(scopeStr))]"
     }
 }
 struct GrantCreate: ParsableCommand {
@@ -1303,7 +1318,7 @@ struct FinderTagsStatus: ParsableCommand {
                 return
             }
             let reply = try JSONDecoder().decode(FinderTagSyncStatusReply.self, from: data)
-            print(L10n.format("項目: %@", reply.field ?? L10n.text("（同期しない）")))
+            print(L10n.format("項目: %@", terminalSafe(reply.field ?? L10n.text("（同期しない）"))))
             print(L10n.format("走行中: %@", reply.running ? L10n.text("はい") : L10n.text("いいえ")))
             print(L10n.format("施錠中: %@", reply.locked ? L10n.text("はい") : L10n.text("いいえ")))
         }
@@ -1338,19 +1353,19 @@ struct FinderTagsResync: ParsableCommand {
             case "noLibrary":
                 print(L10n.text("庫が開いていません"))
             default:
-                print(reply.status)
+                print(terminalSafe(reply.status))
             }
             if !reply.skippedTags.isEmpty {
-                print(L10n.format("同期できなかったタグ: %@", reply.skippedTags.joined(separator: " / ")))
+                print(L10n.format("同期できなかったタグ: %@", terminalSafe(reply.skippedTags.joined(separator: " / "))))
             }
             if !reply.skippedBooks.isEmpty {
                 print(L10n.plural("タグを読めなかった本: %lld 冊", count: reply.skippedBooks.count, reply.skippedBooks.count))
             }
             if !reply.indexingDisabledVolumes.isEmpty {
-                print(L10n.format("Spotlight 索引が無効: %@", reply.indexingDisabledVolumes.joined(separator: L10n.text("・"))))
+                print(L10n.format("Spotlight 索引が無効: %@", terminalSafe(reply.indexingDisabledVolumes.joined(separator: L10n.text("・")))))
             }
             if let failure = reply.failure {
-                print(L10n.format("失敗: %@", failure))
+                print(L10n.format("失敗: %@", terminalSafe(failure)))
             }
         }
     }
@@ -1376,7 +1391,7 @@ struct FinderTagsSet: ParsableCommand {
                 return
             }
             let reply = try JSONDecoder().decode(FinderTagSyncStatusReply.self, from: data)
-            print(L10n.format("項目: %@", reply.field ?? L10n.text("（同期しない）")))
+            print(L10n.format("項目: %@", terminalSafe(reply.field ?? L10n.text("（同期しない）"))))
         }
     }
 }
@@ -1419,11 +1434,11 @@ struct RenameFiles: ParsableCommand {
                     // status が "ok" のまま failure に理由が入る。failure を見ずに
                     // status だけで分岐すると、失敗した行にも成功の矢印が出てしまう。
                     if let failure = row.failure {
-                        print(L10n.format("× %@ → %@（失敗: %@）", row.oldName, row.newName, failure))
+                        print(L10n.format("× %@ → %@（失敗: %@）", terminalSafe(row.oldName), terminalSafe(row.newName), terminalSafe(failure)))
                     } else if row.status == "ok" {
-                        print("→ \(row.oldName) → \(row.newName)")
+                        print("→ \(terminalSafe(row.oldName)) → \(terminalSafe(row.newName))")
                     } else {
-                        print(L10n.format("× %@ → %@（%@）", row.oldName, row.newName, row.status))
+                        print(L10n.format("× %@ → %@（%@）", terminalSafe(row.oldName), terminalSafe(row.newName), terminalSafe(row.status)))
                     }
                 }
                 if reply.applied {
@@ -1438,11 +1453,11 @@ struct RenameFiles: ParsableCommand {
             case "badFormat":
                 print(L10n.text("書式が不正です"))
             case "failed":
-                print(L10n.format("失敗しました: %@", reply.failure ?? L10n.text("理由不明")))
+                print(L10n.format("失敗しました: %@", terminalSafe(reply.failure ?? L10n.text("理由不明"))))
             case "noLibrary":
                 print(L10n.text("庫が開いていません"))
             default:
-                print(reply.status)
+                print(terminalSafe(reply.status))
             }
         }
     }
