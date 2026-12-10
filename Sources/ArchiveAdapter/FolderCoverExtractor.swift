@@ -69,23 +69,75 @@ public struct FolderCoverExtractor: CoverImageExtractor {
         try listImageFiles(at: url).count
     }
 
+    /// `url` を実体に解いた場所（`realpath(3)`）。解けなければ nil。
+    package static func resolvedLocation(_ url: URL) -> URL? {
+        guard let pointer = realpath(url.path, nil) else { return nil }
+        defer { free(pointer) }
+        return URL(fileURLWithPath: String(cString: pointer))
+    }
+
+    /// 項目 `entry` を実体に解いた場所が、解いたフォルダ `folderResolved` の真に下にあり、通常のファイルなら true。
+    /// 解けない項目（壊れたリンクなど）は false。比べるのはパスの構成要素。
+    static func isContained(_ entry: URL, in folderResolved: URL) -> Bool {
+        containedTarget(entry, in: folderResolved) != nil
+    }
+
+    /// `isContained` の本体。通るときは解いた実体を返す。
+    private static func containedTarget(_ entry: URL, in folderResolved: URL) -> URL? {
+        guard let target = resolvedLocation(entry) else { return nil }
+        let folderComponents = folderResolved.standardizedFileURL.pathComponents
+        let targetComponents = target.standardizedFileURL.pathComponents
+        guard targetComponents.count > folderComponents.count,
+              Array(targetComponents.prefix(folderComponents.count)) == folderComponents,
+              (try? target.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
+        return target
+    }
+
+    /// フォルダ本の項目 `name` を読む。読む直前に、項目がフォルダの中の通常のファイルを指していることを確かめ直し、
+    /// 解いた実体をリンクを辿らずに開く。確かめに通らなければ `archiveUnreadable` を投げる。
+    package static func readEntry(named name: String, in folder: URL) throws -> Data {
+        guard !name.isEmpty, !name.contains("/"), name != ".", name != "..",
+              let folderResolved = resolvedLocation(folder),
+              let target = containedTarget(folder.appendingPathComponent(name), in: folderResolved) else {
+            throw ArchiveAdapterError.archiveUnreadable(folder, reason: "entry is not inside the folder")
+        }
+        let fd = open(target.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else {
+            throw ArchiveAdapterError.archiveUnreadable(folder, reason: "entry could not be opened")
+        }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            throw ArchiveAdapterError.archiveUnreadable(folder, reason: "entry is not a regular file")
+        }
+        return try handle.readToEnd() ?? Data()
+    }
+
     private static func listImageFiles(at url: URL) throws -> [String] {
         let fm = FileManager.default
         var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue,
+              let folderResolved = resolvedLocation(url) else {
             throw ArchiveAdapterError.archiveUnreadable(url, reason: "not a directory")
         }
         let names = try fm.contentsOfDirectory(atPath: url.path)
-        return names.filter { name in
+        var skipped = 0
+        let kept = names.filter { name in
             let ext = (name as NSString).pathExtension.lowercased()
             guard imageExtensions.contains(ext) else { return false }
-            // Exclude subdirectories
-            var entryIsDir: ObjCBool = false
-            let entryPath = url.appendingPathComponent(name).path
-            guard fm.fileExists(atPath: entryPath, isDirectory: &entryIsDir),
-                  !entryIsDir.boolValue else { return false }
-            return true
+            // Keep only regular files whose resolved location is inside the resolved folder
+            // (this also excludes subdirectories and links to them).
+            let entry = url.appendingPathComponent(name)
+            if isContained(entry, in: folderResolved) { return true }
+            if (try? entry.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
+                skipped += 1
+            }
+            return false
         }
+        if skipped > 0 {
+            logger.info("listImageFiles: skipped \(skipped, privacy: .public) linked entries outside \(url.path, privacy: .private)")
+        }
+        return kept
     }
 
     private static func extract(from url: URL, preferredName: String?) throws -> Data {
@@ -98,8 +150,7 @@ public struct FolderCoverExtractor: CoverImageExtractor {
         } else {
             target = sorted[0]
         }
-        let fileURL = url.appendingPathComponent(target)
-        let data = try Data(contentsOf: fileURL)
+        let data = try readEntry(named: target, in: url)
         if !data.isEmpty { return data }
         throw ArchiveAdapterError.noImageEntry(url)
     }

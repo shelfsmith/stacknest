@@ -147,3 +147,83 @@ struct FolderCoverExtractorTests {
         #expect(result.truncated == false)
     }
 }
+
+@Suite("FolderCoverExtractor entry links")
+struct FolderCoverExtractorEntryLinkTests {
+    private let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+
+    /// A temporary base holding `book/` (with `page01.png`) and `other/outside.png`.
+    private func makeLayout() throws -> (base: URL, book: URL, outside: URL) {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("folder_links_\(UUID().uuidString)")
+        let book = base.appendingPathComponent("book")
+        let other = base.appendingPathComponent("other")
+        try fm.createDirectory(at: book, withIntermediateDirectories: true)
+        try fm.createDirectory(at: other, withIntermediateDirectories: true)
+        try png.write(to: book.appendingPathComponent("page01.png"))
+        let outside = other.appendingPathComponent("outside.png")
+        try Data([0x42, 0x42]).write(to: outside)
+        return (base, book, outside)
+    }
+
+    @Test
+    func symlinkOutsideFolderIsSkipped() async throws {
+        let (base, book, outside) = try makeLayout()
+        defer { try? FileManager.default.removeItem(at: base) }
+        try FileManager.default.createSymbolicLink(
+            at: book.appendingPathComponent("page02.png"), withDestinationURL: outside)
+
+        let extractor = FolderCoverExtractor()
+        let listing = try await extractor.listImageEntries(in: book)
+        #expect(listing.names == ["page01.png"])
+        let count = try await extractor.countImageEntries(in: book)
+        #expect(count.count == 1)
+        // Asking for the outside entry by name falls back to the first contained entry.
+        let data = try await extractor.extractCoverImage(from: book, preferredName: "page02.png")
+        #expect(data == png)
+    }
+
+    @Test
+    func symlinkInsideFolderIsKept() async throws {
+        let (base, book, _) = try makeLayout()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let sub = book.appendingPathComponent("sub")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try Data([0x43]).write(to: sub.appendingPathComponent("inner.png"))
+        try FileManager.default.createSymbolicLink(
+            atPath: book.appendingPathComponent("page02.png").path, withDestinationPath: "sub/inner.png")
+
+        let extractor = FolderCoverExtractor()
+        let listing = try await extractor.listImageEntries(in: book)
+        #expect(listing.names == ["page01.png", "page02.png"])
+        let data = try await extractor.extractCoverImage(from: book, preferredName: "page02.png")
+        #expect(data == Data([0x43]))
+    }
+
+    @Test
+    func folderBookReachedThroughSymlinkStillLists() async throws {
+        let (base, book, _) = try makeLayout()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let alias = base.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: book)
+
+        let extractor = FolderCoverExtractor()
+        let listing = try await extractor.listImageEntries(in: alias)
+        #expect(listing.names == ["page01.png"])
+        let data = try await extractor.extractCoverImage(from: alias)
+        #expect(data == png)
+    }
+
+    @Test
+    func entryContainmentFollowsResolvedLocation() throws {
+        let (base, book, outside) = try makeLayout()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let link = book.appendingPathComponent("page02.png")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+        let resolvedBook = try #require(FolderCoverExtractor.resolvedLocation(book))
+
+        #expect(FolderCoverExtractor.isContained(book.appendingPathComponent("page01.png"), in: resolvedBook))
+        #expect(!FolderCoverExtractor.isContained(link, in: resolvedBook))
+        #expect(!FolderCoverExtractor.isContained(book.appendingPathComponent("missing.png"), in: resolvedBook))
+    }
+}

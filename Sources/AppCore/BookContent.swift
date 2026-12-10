@@ -268,8 +268,8 @@ public actor FolderBookContent: BookContent {
         guard page >= 0, page < names.count else {
             throw BookContentError.pageOutOfRange(page)
         }
-        let fileURL = url.appendingPathComponent(names[page])
-        return try Data(contentsOf: fileURL)
+        // Re-check the entry right before reading: it may have changed since the listing was cached.
+        return try FolderCoverExtractor.readEntry(named: names[page], in: url)
     }
 }
 
