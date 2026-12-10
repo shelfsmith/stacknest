@@ -824,6 +824,16 @@
         }
       }
     },
+    "このサーバでは、監視フォルダの追加と変更が許可されていません（サーバの共有の設定）。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This server doesn't allow adding or changing watch folders (shared server settings)."
+          }
+        }
+      }
+    },
     "トークンを発行できませんでした" : {
       "localizations" : {
         "en" : {
@@ -850,6 +860,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "the Local Control endpoint (127.0.0.1) isn't running"
+          }
+        }
+      }
+    },
+    "共有サーバから、ファイルの場所を指定する操作を許可する" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow operations that specify file locations from the shared server"
           }
         }
       }
@@ -930,6 +950,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "couldn't read the book's page count"
+          }
+        }
+      }
+    },
+    "本の追加・再リンク・監視フォルダの追加と変更を、共有サーバの鍵で行えるようにします。オンにすると、admin の鍵を持つ人が、この Mac のファイルを読んだりゴミ箱に移したりでき、書庫を限った鍵でもその限定が効きません。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lets keys for the shared server add books, relink books, and add or change watch folders. When on, anyone with an admin key can read files on this Mac or move them to the Trash, and keys limited to certain libraries are no longer limited."
           }
         }
       }

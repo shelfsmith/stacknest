@@ -138,7 +138,7 @@ public struct RemoteLibraryClient: Sendable {
                 if let e = Self.searchQueryError(from: data) { throw e }
                 throw RemoteClientError.badRequest(Self.errorMessage(from: data))
             case 401: throw RemoteClientError.unauthorized
-            case 403: throw RemoteClientError.forbidden(headers: Self.headerMap(http))
+            case 403: throw RemoteClientError.forbidden(headers: Self.headerMap(http), body: data)
             case 404: throw RemoteClientError.notFound
             default: throw RemoteClientError.server(http.statusCode)
             }

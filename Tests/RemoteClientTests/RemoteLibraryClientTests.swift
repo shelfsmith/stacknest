@@ -166,6 +166,15 @@ struct StubBackedRemoteClientTests {
             }
         }
 
+        @Test func codedForbiddenBodyReachesTheCaller() async throws {
+            StubURLProtocol.stub = .init(status: 403, headers: ["Content-Type": "application/json"],
+                                         body: Data(#"{"error":{"message":"not allowed","code":"path_operations_disabled"}}"#.utf8))
+            let client = makeClient()
+            await #expect(throws: RemoteClientError.forbiddenWithReason(code: "path_operations_disabled", message: "not allowed")) {
+                _ = try await client.putWatchConfig(WatchConfigDTO(enabled: true, folders: []), libraryUUID: "u1", libraryToken: nil)
+            }
+        }
+
         @Test func libraryTokenHeaderSentWhenProvided() async throws {
             StubURLProtocol.stub = .init(status: 200, headers: [:], body: try enc().encode(BookPageDTO(items: [], total: 0, page: 1, perPage: 100)))
             let client = makeClient()

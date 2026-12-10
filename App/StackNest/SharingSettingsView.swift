@@ -28,6 +28,9 @@ struct SharingSettingsView: View {
     /// 起動時に共有を自動開始するか（ServerPreferences と同一キー）。
     @AppStorage(ServerPreferences.autoStartSharingKey) private var autoStartSharing = false
 
+    /// 共有サーバから、ファイルの場所を指定する操作を許すか（ServerPreferences と同一キー。サーバは要求のたびに読む）。
+    @AppStorage(ServerPreferences.allowsRemotePathOperationsKey) private var allowsRemotePathOperations = false
+
     /// startError の portInUse 変化を検出するためのトークン。
     private var portInUseToken: String {
         if case .portInUse(let p) = server.startError { return "inuse-\(p)" }
@@ -148,6 +151,12 @@ struct SharingSettingsView: View {
                 }
             ))
             Text("⚠ 有効にすると、次回以降のアプリ起動時に自動でネットワーク共有を開始します。ライブラリを外部に見せる意味を理解した上で有効にしてください。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            // 既定はオフ。サーバの再起動なしに効く（`ServerController.makeConfig` の allowsPathOperations）。
+            Toggle("共有サーバから、ファイルの場所を指定する操作を許可する", isOn: $allowsRemotePathOperations)
+            Text("本の追加・再リンク・監視フォルダの追加と変更を、共有サーバの鍵で行えるようにします。オンにすると、admin の鍵を持つ人が、この Mac のファイルを読んだりゴミ箱に移したりでき、書庫を限った鍵でもその限定が効きません。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

@@ -37,6 +37,7 @@ final class RemoteLibraryState {
             if case .badRequest = e { return "badRequest" }
             // G76: 文は利用者のパターンを含みうるので出さない（code だけ）。
             if case .searchQuery(let code, _) = e { return "searchQuery(\(code))" }
+            if case .forbiddenWithReason(let code, _) = e { return "forbiddenWithReason(\(code))" }
             return String(describing: e)
         }
         let ns = error as NSError
@@ -1419,6 +1420,8 @@ final class RemoteLibraryState {
                 // 複数追加時にどのパスが不正かを提示できるよう、その文言をそのまま出す（A3 smoke 修正）。
                 errorText = msg ?? String(localized: "監視フォルダのパスが無効です（ホストに存在しないか、フォルダではありません）")
             case .forbidden: errorText = String(localized: "編集権限がありません")
+            // ファイルの場所を指定する操作が閉じた口（サーバの共有の設定）。サーバの文をそのまま出す。
+            case .forbiddenWithReason(_, let message): errorText = message
             default: errorText = String(localized: "監視設定の保存に失敗しました")
             }
             return nil
@@ -3074,7 +3077,7 @@ final class RemoteLibraryState {
                     // G25d: ライブラリトークンが失効した。捨てて解錠フォームを出し直す。
                     invalidateLibraryToken()
                     return                               // 再接続しない（解錠後に張り直す）
-                case .unauthorized, .forbidden:
+                case .unauthorized, .forbidden, .forbiddenWithReason:
                     errorText = Self.message(for: e)     // 認証失効を提示（unlock 導線は locked/unlock UI が担う）
                     return                               // 再接続しない
                 default:
@@ -3189,6 +3192,7 @@ final class RemoteLibraryState {
         case .timeout: return String(localized: "接続がタイムアウトしました")
         case .unauthorized: return String(localized: "トークンが無効です")
         case .forbidden: return String(localized: "アクセスが拒否されました")
+        case .forbiddenWithReason(_, let message): return message   // サーバが Accept-Language で訳した文
         case .libraryLocked: return String(localized: "ライブラリのパスワードが変更されました。解錠し直してください。")
         case .notFound: return String(localized: "見つかりませんでした")
         case .badRequest(let msg): return msg ?? String(localized: "リクエストが不正です")

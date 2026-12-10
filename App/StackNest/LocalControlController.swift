@@ -148,7 +148,8 @@ final class LocalControlController {
     /// 手元の口の `LibraryServerConfig` を組む（`makeServer` が使う。試験は受け口のつなぎを確かめる）。
     static func makeConfig(port usedPort: Int, mode: LocalEndpointMode,
                            viewerRelay: ViewerRelayConfig) -> LibraryServerConfig {
-        LibraryServerConfig(
+        let allowsPathOperations = mode.enablesLocalLibraryControl
+        return LibraryServerConfig(
             host: "127.0.0.1",
             port: usedPort,
             token: UUID().uuidString,                          // 使い捨て read（誰も使わない）
@@ -214,7 +215,10 @@ final class LocalControlController {
             viewerTokenIssuer: .localEndpoint,
             acceptsPrincipalTokens: mode.acceptsPrincipalTokens,
             // G60 v3（spec §5.8・試用）: リモートの本を中継する（本専用トークンだけの形でも、全権の形でも）。
-            viewerRelay: viewerRelay
+            viewerRelay: viewerRelay,
+            // ファイルの場所を指定する操作（本の追加・再リンク・監視フォルダの追加と変更）は、全権の形でだけ許す
+            // （この口の admin は Mac の持ち主と同じ）。本専用トークンだけの形では許さない。
+            allowsPathOperations: { allowsPathOperations }
         )
     }
 

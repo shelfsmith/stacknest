@@ -675,16 +675,26 @@ struct RemoteLibrarySettingsSheet: View {
                                 Divider()
                             }
                         }
+                        // サーバの共有の設定でファイルの場所を指定する操作が許されていなければ、追加を使えなくし理由を出す
+                        // （nil＝古いサーバは今までどおり）。オン・オフ・プリセット・サブフォルダ・外すことは使える。
+                        let addingAllowed = watchConfig?.pathOperationsAllowed != false
                         HStack {
                             TextField("追加する監視フォルダのホスト絶対パス（例: /Users/you/Watch）", text: $newFolderPath)
                                 .textFieldStyle(.roundedBorder)
                             Button("フォルダを追加") { addWatchFolderRow() }
                                 .disabled(newFolderPath.trimmingCharacters(in: .whitespaces).isEmpty)
                         }
+                        .disabled(!addingAllowed)
                         Toggle("既存ファイルも取り込む（ローカル同様。OFF で以降の新規のみ）", isOn: $importExistingOnAdd)
                             .font(.caption)
-                        Text("パスはホスト（サーバ機）の絶対パスです。保存時に存在を検証します。")
-                            .font(.caption2).foregroundStyle(.secondary)
+                            .disabled(!addingAllowed)
+                        if addingAllowed {
+                            Text("パスはホスト（サーバ機）の絶対パスです。保存時に存在を検証します。")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        } else {
+                            Text("このサーバでは、監視フォルダの追加と変更が許可されていません（サーバの共有の設定）。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     .disabled(!watchEnabled)   // smoke c: 自動追加 OFF なら中身をグレーアウト
                 } else if errorText != nil {
@@ -776,6 +786,7 @@ struct RemoteLibrarySettingsSheet: View {
         guard !path.isEmpty else { return }
         let folder = WatchedFolderDTO(id: UUID().uuidString, path: path, enabled: true)
         guard watchConfig != nil else { return }   // ロード失敗時は config を捏造しない（既存監視フォルダの全消しを防ぐ）
+        guard watchConfig?.pathOperationsAllowed != false else { return }   // サーバの共有の設定で許されていない
         watchConfig?.folders.append(folder)
         // S4: 「既存も取り込む」ON なら保存後の importExisting 対象として id を記録（path ではなく id で追跡）。
         if importExistingOnAdd { pendingImportFolderIDs.insert(folder.id) }
@@ -951,7 +962,10 @@ struct RemoteLibrarySettingsSheet: View {
         // 1) 監視設定（ロード済みのときのみ。未ロード=nil のときは触らない＝既存監視フォルダの全消しを防ぐ）
         if let cfg = watchConfig {
             if let applied = await state.saveWatchConfig(cfg) {
-                watchConfig = applied   // 適用後（新規 baseline 等）で置換
+                // 適用後（新規 baseline 等）で置換。PUT の応答は pathOperationsAllowed を持たないので、GET の値を引き継ぐ。
+                var merged = applied
+                merged.pathOperationsAllowed = applied.pathOperationsAllowed ?? cfg.pathOperationsAllowed
+                watchConfig = merged
                 // S4: 「既存も取り込む」ON で追加したフォルダは、サーバが baseline=既存で作るため、
                 // 保存後に該当フォルダ（id 一致）の baseline をクリアして既存も取り込む（既存 endpoint 再利用）。
                 if !pendingImportFolderIDs.isEmpty {

@@ -31,4 +31,23 @@ struct LibraryLockedErrorTests {
     func onlyExplicitFlagCounts() {
         #expect(RemoteClientError.forbidden(headers: ["X-Library-Locked": "0"]) == .forbidden)
     }
+    @Test("本文に code と message がある 403 は、それを持つ")
+    func forbiddenErrorCarriesServerCode() {
+        let body = Data(#"{"error":{"message":"not allowed here","code":"path_operations_disabled"}}"#.utf8)
+        #expect(RemoteClientError.forbidden(headers: [:], body: body)
+                == .forbiddenWithReason(code: "path_operations_disabled", message: "not allowed here"))
+    }
+
+    @Test("本文に code が無い・読めない 403 は今までどおり forbidden")
+    func uncodedBodyStaysForbidden() {
+        #expect(RemoteClientError.forbidden(headers: [:], body: Data(#"{"error":{"message":"Forbidden"}}"#.utf8)) == .forbidden)
+        #expect(RemoteClientError.forbidden(headers: [:], body: Data("nope".utf8)) == .forbidden)
+        #expect(RemoteClientError.forbidden(headers: [:], body: Data()) == .forbidden)
+    }
+
+    @Test("施錠ゲートの印は本文より先に見る")
+    func lockedFlagWinsOverBody() {
+        let body = Data(#"{"error":{"message":"m","code":"path_operations_disabled"}}"#.utf8)
+        #expect(RemoteClientError.forbidden(headers: ["X-Library-Locked": "1"], body: body) == .libraryLocked)
+    }
 }

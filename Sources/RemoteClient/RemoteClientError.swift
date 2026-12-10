@@ -25,6 +25,10 @@ public enum RemoteClientError: Error, Equatable, Sendable {
     /// Accept-Language で訳した文で、そのまま画面に出す（文を手元で持ち直さない）。
     /// 赤い帯ではなく検索欄の近くに出すため `badRequest` と分ける。
     case searchQuery(code: String, message: String)
+    /// 403 のうち、本文に機械が読める `code` が付いたもの（例 `path_operations_disabled`＝この口では
+    /// ファイルの場所を指定する操作が許されていない）。`message` はサーバが Accept-Language で訳した文。
+    /// 本文に code の無い 403 は今までどおり `forbidden`。
+    case forbiddenWithReason(code: String, message: String)
 }
 
 extension RemoteClientError {
@@ -37,11 +41,33 @@ extension RemoteClientError {
     /// G25d: サーバが施錠ゲートで拒否したことを示すヘッダ。
     public static let libraryLockedHeader = "X-Library-Locked"
 
-    /// 403 応答を、ヘッダの印を見て `libraryLocked` と `forbidden` に振り分ける。
-    /// - Parameter headers: 応答ヘッダ（キーの大文字小文字は問わない）。
-    public static func forbidden(headers: [String: String]) -> RemoteClientError {
+    /// 403 応答を、ヘッダの印と本文の `code` を見て `libraryLocked`・`forbiddenWithReason`・`forbidden` に振り分ける。
+    /// - Parameters:
+    ///   - headers: 応答ヘッダ（キーの大文字小文字は問わない）。施錠ゲートの印は本文より先に見る。
+    ///   - body: 応答の本文（`{"error":{"message","code"}}`）。code と message がそろうときだけ使う。
+    public static func forbidden(headers: [String: String], body: Data? = nil) -> RemoteClientError {
         let flagged = headers.first { $0.key.caseInsensitiveCompare(libraryLockedHeader) == .orderedSame }?.value
-        return flagged == "1" ? .libraryLocked : .forbidden
+        if flagged == "1" { return .libraryLocked }
+        if let body, let decoded = try? JSONDecoder().decode(CodedBody.self, from: body),
+           let code = decoded.error.code, !code.isEmpty,
+           let message = decoded.error.message, !message.isEmpty {
+            return .forbiddenWithReason(code: code, message: message)
+        }
+        return .forbidden
+    }
+
+    /// 誤りの本文の形（`SearchQueryErrorBody` と同じ。code の無い本文も読めるよう任意にする）。
+    private struct CodedBody: Decodable {
+        struct Inner: Decodable { let message: String?; let code: String? }
+        let error: Inner
+    }
+
+    /// 権限の拒否（本文の code の有無を問わない）。施錠ゲートの拒否は含まない。
+    public var isForbidden: Bool {
+        switch self {
+        case .forbidden, .forbiddenWithReason: return true
+        default: return false
+        }
     }
 
     /// G54-S3e 最終レビュー: 巻送りの「隣接巻を尋ねる」呼び出し（`adjacentVolume`）が投げたエラーをどう扱うか。

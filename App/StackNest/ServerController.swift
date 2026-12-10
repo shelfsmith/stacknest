@@ -61,11 +61,57 @@ final class ServerController {
                           tier: .admin, scope: .all, createdAt: existing?.createdAt ?? Date())
             if existing != nil { GrantStore.update(g) } else { GrantStore.add(g) }
         }
-        let config = LibraryServerConfig(
+        let config = Self.makeConfig()
+        // Codex 事前レビュー Blocker2: `maintenanceRegistry` を明示的に注入しないと
+        // `LibraryServerCore` が自前で別インスタンスを作ってしまい、`LocalControlController`
+        // （CLI/MCP・GUI 整合性チェックウィンドウ）と busy 判定が割れる ―― 同じライブラリに
+        // 対して共有サーバ経由とローカル経由の 2 本のフルスキャンが並走できてしまい、
+        // 一方が確定させた `damaged` を他方の遅れた `ok` が上書きしうる（詳細は
+        // `SharedMaintenanceRegistry` のコメント参照）。
+        // Codex 2nd review Fix3: `maintenanceEventFanout` も併せて注入する ―― これが無いと
+        // このコア（ネットワーク共有。`/events` は他機の `RemoteLibraryState` が実際に購読する）
+        // の eventHub へ進捗/完了 SSE が一切配信されない回帰になる。
+        // G62: データソースは ServedLibraryPublisher.directory（プロセスで 1 つ）を読むだけ。
+        let core = LibraryServerCore(config: config, dataSource: AppStateLibraryDataSource(),
+                                     maintenanceRegistry: maintenanceRegistry,
+                                     maintenanceEventFanout: maintenanceEventFanout)
+        self.runningCore = core
+        let app = core.buildApplication()
+        isRunning = true
+        let portUsed = ServerPreferences.port()
+        serverTask = Task {
+            do {
+                // runService() は ServiceLifecycle 配下で動き、Task.cancel() に応答して
+                // graceful shutdown する。ポート使用中などの起動失敗もここで throw される。
+                try await app.runService()
+            } catch {
+                // stop() / restart() による cancel 由来の shutdown も runService() の throw
+                // （ServiceGroupError）として現れる。これは正常停止なので、起動失敗（ポート使用中
+                // など、cancel を伴わない throw）とだけ区別してエラーを表面化する。
+                // cancel 時に classify すると「操作を完了できませんでした(ServiceGroupError)」が
+                // lastError に乗り、停止のたびに誤エラー表示されていた（4.2c-10/11 smoke A5）。
+                if !Task.isCancelled {
+                    await MainActor.run {
+                        let classified = ServerStartError.classify(error, port: portUsed)
+                        self.startError = classified
+                        self.lastError = classified.message
+                    }
+                }
+            }
+            await MainActor.run { self.isRunning = false }
+        }
+    }
+
+    /// 共有サーバの `LibraryServerConfig` を組む（`start()` が使う。試験は設定のつなぎを確かめる）。
+    /// - Parameter defaults: ポート・トークン・スイッチを読む先（試験は使い捨ての suite を渡す）。
+    static func makeConfig(defaults: UserDefaults = .standard) -> LibraryServerConfig {
+        // UserDefaults は読み書きがスレッド安全（Apple の文書）だが、SDK では Sendable でないため明示して渡す。
+        nonisolated(unsafe) let switchDefaults = defaults
+        return LibraryServerConfig(
             host: "::",                      // dual-stack（IPv4/IPv6 両対応）
-            port: ServerPreferences.port(),
-            token: ServerPreferences.token(),
-            editToken: ServerPreferences.editToken(),
+            port: ServerPreferences.port(defaults: defaults),
+            token: ServerPreferences.token(defaults: defaults),
+            editToken: ServerPreferences.editToken(defaults: defaults),
             transcoder: ImageIOTranscoder(),
             defaultPageDirection: ViewerSettings.shared.pageDirection,   // サーバ起動時スナップショット（4.1c）
             onBookChanged: { uuid, bookID in
@@ -119,46 +165,11 @@ final class ServerController {
             sweepRuntimeTempOnStartup: true,  // G21 #6-2: 実サーバ起動経路のみ古い temp を掃除
             // G60: リモートの本の参照ファイル用に本専用トークンを発行・照合する（`POST …/viewer-token`）。
             viewerTokens: ViewerTokenStore.shared,
-            viewerTokenIssuer: .sharedServer
+            viewerTokenIssuer: .sharedServer,
+            // ファイルの場所を指定する操作（本の追加・再リンク・監視フォルダの追加と変更）は設定のスイッチに従う。
+            // 要求のたびに読むので、スイッチはサーバの再起動なしに効く。
+            allowsPathOperations: { ServerPreferences.allowsRemotePathOperations(defaults: switchDefaults) }
         )
-        // Codex 事前レビュー Blocker2: `maintenanceRegistry` を明示的に注入しないと
-        // `LibraryServerCore` が自前で別インスタンスを作ってしまい、`LocalControlController`
-        // （CLI/MCP・GUI 整合性チェックウィンドウ）と busy 判定が割れる ―― 同じライブラリに
-        // 対して共有サーバ経由とローカル経由の 2 本のフルスキャンが並走できてしまい、
-        // 一方が確定させた `damaged` を他方の遅れた `ok` が上書きしうる（詳細は
-        // `SharedMaintenanceRegistry` のコメント参照）。
-        // Codex 2nd review Fix3: `maintenanceEventFanout` も併せて注入する ―― これが無いと
-        // このコア（ネットワーク共有。`/events` は他機の `RemoteLibraryState` が実際に購読する）
-        // の eventHub へ進捗/完了 SSE が一切配信されない回帰になる。
-        // G62: データソースは ServedLibraryPublisher.directory（プロセスで 1 つ）を読むだけ。
-        let core = LibraryServerCore(config: config, dataSource: AppStateLibraryDataSource(),
-                                     maintenanceRegistry: maintenanceRegistry,
-                                     maintenanceEventFanout: maintenanceEventFanout)
-        self.runningCore = core
-        let app = core.buildApplication()
-        isRunning = true
-        let portUsed = ServerPreferences.port()
-        serverTask = Task {
-            do {
-                // runService() は ServiceLifecycle 配下で動き、Task.cancel() に応答して
-                // graceful shutdown する。ポート使用中などの起動失敗もここで throw される。
-                try await app.runService()
-            } catch {
-                // stop() / restart() による cancel 由来の shutdown も runService() の throw
-                // （ServiceGroupError）として現れる。これは正常停止なので、起動失敗（ポート使用中
-                // など、cancel を伴わない throw）とだけ区別してエラーを表面化する。
-                // cancel 時に classify すると「操作を完了できませんでした(ServiceGroupError)」が
-                // lastError に乗り、停止のたびに誤エラー表示されていた（4.2c-10/11 smoke A5）。
-                if !Task.isCancelled {
-                    await MainActor.run {
-                        let classified = ServerStartError.classify(error, port: portUsed)
-                        self.startError = classified
-                        self.lastError = classified.message
-                    }
-                }
-            }
-            await MainActor.run { self.isRunning = false }
-        }
     }
 
     func stop() {
