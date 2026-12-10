@@ -575,3 +575,64 @@ def test_docstrings_do_not_promise_tokens_or_password_caching(root):
         assert "it does remain in the conversation history" in tools[name], name
     assert ("Only when you obtained a library token elsewhere (e.g. the CLI). Normally omit it; "
             "stacknest_unlock covers this session.") in tools["stacknest_list"]
+
+
+# --- trash with a detail reply shaped like the server's book detail ---
+
+def _server_detail_json(book_id, path):
+    """A detail reply as the server encodes it (nil fields omitted); `path` only when given."""
+    reply = {"id": book_id, "title": "T", "dateAdded": "2026-01-01T00:00:00Z", "bookType": 0, "fileType": 1,
+             "pages": 3, "rating": 0, "unseen": True, "fileExtension": "zip", "filename": "a.zip"}
+    if path is not None:
+        reply["path"] = path
+    return json.dumps(reply)
+
+
+def test_trash_through_a_server_shaped_detail_reply(monkeypatch, root, tmp_path):
+    inside = os.path.join(root, "a.zip")
+    replies = {1: _server_detail_json(1, inside), 2: _server_detail_json(2, None)}
+    argvs = []
+
+    def fake_run(argv, **kwargs):
+        argvs.append(argv)
+        if argv[0] == "detail":
+            return replies[int(argv[-1])]
+        return ""
+    monkeypatch.setattr(cli, "run", fake_run)
+    monkeypatch.setattr(cli, "_resolve_library_id", lambda library: None)
+    srv = server.build_server("write", [root])
+
+    _payload(_call(srv, "stacknest_remove", {"library": "L", "ids": [1], "trash": True}))
+    assert [a[0] for a in argvs] == ["detail", "rm"]
+    assert "--trash" in argvs[-1]
+
+    argvs.clear()
+    with pytest.raises(ToolError):        # the shared endpoint omits path
+        _call(srv, "stacknest_remove", {"library": "L", "ids": [1, 2], "trash": True})
+    assert [a[0] for a in argvs] == ["detail", "detail"]
+
+    argvs.clear()
+    replies[3] = _server_detail_json(3, str(tmp_path / "b.zip"))
+    with pytest.raises(ToolError):
+        _call(srv, "stacknest_remove", {"library": "L", "ids": [3], "trash": True})
+    assert "rm" not in [a[0] for a in argvs]
+
+
+@pytest.mark.parametrize("suffix", ["/.", "/..", "/sub/..", "/./", "/"])
+def test_trash_of_a_path_naming_a_root_is_refused(fake, root, suffix):
+    os.makedirs(os.path.join(root, "sub"), exist_ok=True)
+    fake.book_paths = {1: root + suffix}
+    srv = server.build_server("write", [root])
+    with pytest.raises(ToolError):
+        _call(srv, "stacknest_remove", {"library": "L", "ids": [1], "trash": True})
+    assert "remove" not in fake.names()
+
+
+@pytest.mark.parametrize("folder", [{"id": "a"}, {"id": "a", "path": None}, {"id": "a", "path": 5},
+                                    {"id": "a", "path": ""}])
+def test_watch_set_names_a_missing_folder_path(fake, root, folder):
+    srv = server.build_server("admin", [root])
+    with pytest.raises(ToolError) as e:
+        _call(srv, "stacknest_watch_set", {"library": "L", "config": {"enabled": True, "folders": [folder]}})
+    assert "needs a non-empty path string" in str(e.value)
+    assert "watch_set" not in fake.names()

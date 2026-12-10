@@ -68,9 +68,13 @@ def _book_file_under_roots(path: Any, roots: list[str]) -> bool:
     The folder is checked too because moving to the Trash moves the entry itself, even when it is a link."""
     if not isinstance(path, str) or not path:
         return False
+    if os.path.basename(path.rstrip(os.sep)) in ("", ".", ".."):
+        return False
+    normalized = os.path.normpath(path)
     try:
         _paths.check_under_roots(path, roots)
-        _paths.check_under_roots(os.path.dirname(path.rstrip(os.sep)), roots)
+        _paths.check_under_roots(normalized, roots)
+        _paths.check_under_roots(os.path.dirname(normalized), roots)
     except (ValueError, TypeError):
         return False
     return True
@@ -268,6 +272,8 @@ def stacknest_watch_set(library: str, config: dict, library_token: str | None = 
     folders = config.get("folders")
     if not isinstance(folders, list) or not all(isinstance(f, dict) for f in folders):
         raise ToolRefused("config.folders must be a list of folder objects.")
+    if not all(isinstance(f.get("path"), str) and f.get("path") for f in folders):
+        raise ToolRefused("Every folder in config.folders needs a non-empty path string.")
     checked = dict(config)
     checked["folders"] = [{**f, "path": _checked_path(f.get("path"))} for f in folders]
     cli.watch_set(library, checked, library_token=library_token)
