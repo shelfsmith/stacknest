@@ -5,6 +5,9 @@ import Hummingbird
 import HummingbirdTesting
 import LibraryServerAPI
 import StackNestL10n
+import LibraryStore
+import StackroomFormat
+import AppCore
 @testable import LibraryServer
 
 /// 口ごとの「ファイルの場所を指定する操作」の旗（`LibraryServerConfig.allowsPathOperations`）と、
@@ -95,5 +98,243 @@ private final class SwitchBox: @unchecked Sendable {
     var value: Bool {
         get { lock.withLock { stored } }
         set { lock.withLock { stored = newValue } }
+    }
+}
+
+/// 閉じた口（既定の config）と 127 の口（`enableLocalLibraryControl`）での、ファイルの場所を指定する 4 本の道。
+@Suite("Path operations on each listener")
+struct PathOperationsListenerTests {
+    private struct Reply { let status: HTTPResponse.Status; let code: String?; let body: Data }
+
+    private func core(_ fixture: TestLibraryFixture, open: Bool = false, local: Bool = false,
+                      grants: [Grant]? = nil) -> LibraryServerCore {
+        var provider: (@Sendable () -> [Grant])?
+        if let grants { provider = { grants } }
+        return LibraryServerCore(
+            config: .init(port: 0, token: "R", editToken: "W", adminTier: true,
+                          grantsProvider: provider,
+                          enableLocalLibraryControl: local, allowsPathOperations: { open }),
+            dataSource: StaticLibraryDataSource(libraries: [fixture.servedLibrary()]))
+    }
+
+    private func send(_ app: some ApplicationProtocol, _ method: HTTPRequest.Method, _ uri: String,
+                      body: Data? = nil, token: String = "W") async throws -> Reply {
+        try await app.test(.router) { client in
+            try await client.execute(
+                uri: "/api/v1\(uri)", method: method,
+                headers: [.authorization: "Bearer \(token)", .contentType: "application/json"],
+                body: body.map { ByteBuffer(bytes: Array($0)) }
+            ) { response in
+                let data = Data(buffer: response.body)
+                let code = try? JSONDecoder().decode(SearchQueryErrorBody.self, from: data).error.code
+                return Reply(status: response.status, code: code, body: data)
+            }
+        }
+    }
+
+    private func pngFile(in dir: URL, name: String = "page.png") throws -> URL {
+        let b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(name)
+        try Data(base64Encoded: b64)!.write(to: url)
+        return url
+    }
+
+    private func storeWatched(_ fixture: TestLibraryFixture, _ folders: [WatchedFolder]) throws {
+        let data = try JSONEncoder().encode(folders)
+        try fixture.db.setLibrarySetting(key: "watched_folders", value: String(decoding: data, as: UTF8.self))
+    }
+
+    private func storedWatched(_ fixture: TestLibraryFixture) throws -> String? {
+        try fixture.db.getLibrarySetting(key: "watched_folders")
+    }
+
+    private func watchBody(_ folders: [WatchedFolderDTO]) throws -> Data {
+        try JSONEncoder().encode(WatchConfigDTO(enabled: true, folders: folders))
+    }
+
+    // MARK: - 閉じた口
+
+    @Test func closedListenerRejectsAddingBooks() async throws {
+        let fx = try TestLibraryFixture(name: "ClosedAdd", bookCount: 2); defer { fx.cleanup() }
+        let png = try pngFile(in: fx.outsideDirectory)
+        let uuid = fx.servedLibrary().uuid
+        let reply = try await send(core(fx).buildApplication(), .post, "/libraries/\(uuid)/books",
+                                   body: try JSONEncoder().encode(AddBooksRequestDTO(paths: [png.path])))
+        #expect(reply.status == .forbidden)
+        #expect(reply.code == "path_operations_disabled")
+        #expect(try fx.db.fetchAllBooks().count == 2)
+    }
+
+    @Test func scopedAdminCannotAddOnClosedListener() async throws {
+        let fx = try TestLibraryFixture(name: "ClosedScopedAdd", bookCount: 0); defer { fx.cleanup() }
+        let uuid = fx.servedLibrary().uuid
+        let grant = Grant(id: "g", label: "scoped", token: "SCOPED", tier: .admin,
+                          scope: .libraries([uuid]), createdAt: Date(timeIntervalSince1970: 0))
+        let png = try pngFile(in: fx.outsideDirectory)
+        let reply = try await send(core(fx, grants: [grant]).buildApplication(), .post, "/libraries/\(uuid)/books",
+                                   body: try JSONEncoder().encode(AddBooksRequestDTO(paths: [png.path])),
+                                   token: "SCOPED")
+        #expect(reply.status == .forbidden)
+        #expect(reply.code == "path_operations_disabled")
+        #expect(try fx.db.fetchAllBooks().isEmpty)
+    }
+
+    @Test func closedListenerRejectsRelink() async throws {
+        let fx = try TestLibraryFixture(name: "ClosedRelink", bookCount: 0); defer { fx.cleanup() }
+        let oldPath = fx.outsideDirectory.appendingPathComponent("old.zip").path
+        let id = try fx.db.insertBookReturningID(BookRecord(id: 0, title: "B", path: oldPath, dateAdded: Date()))
+        let target = try fx.copyFixtureZipOutside(named: "three_pages")
+        let uuid = fx.servedLibrary().uuid
+        let reply = try await send(core(fx).buildApplication(), .post, "/libraries/\(uuid)/books/\(id)/relink",
+                                   body: try JSONEncoder().encode(RelinkRequest(newPath: target.path)))
+        #expect(reply.status == .forbidden)
+        #expect(reply.code == "path_operations_disabled")
+        #expect(try fx.db.fetchBook(id: id)?.path == oldPath)
+    }
+
+    @Test func closedListenerRejectsNewWatchFolder() async throws {
+        let fx = try TestLibraryFixture(name: "ClosedWatchNew", bookCount: 0); defer { fx.cleanup() }
+        try storeWatched(fx, [WatchedFolder(id: "f1", path: "/tmp/wc-closed-f1", enabled: true)])
+        let before = try storedWatched(fx)
+        let dir = fx.outsideDirectory.appendingPathComponent("new")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let uuid = fx.servedLibrary().uuid
+        let body = try watchBody([WatchedFolderDTO(id: "f1", path: "/tmp/wc-closed-f1", enabled: true),
+                                  WatchedFolderDTO(id: "f2", path: dir.path, enabled: true)])
+        let reply = try await send(core(fx).buildApplication(), .put, "/libraries/\(uuid)/watch-config", body: body)
+        #expect(reply.status == .forbidden)
+        #expect(reply.code == "path_operations_disabled")
+        #expect(try storedWatched(fx) == before)
+    }
+
+    @Test func closedListenerRejectsChangedWatchFolderPath() async throws {
+        let fx = try TestLibraryFixture(name: "ClosedWatchChange", bookCount: 0); defer { fx.cleanup() }
+        let original = fx.outsideDirectory.appendingPathComponent("a")
+        let other = fx.outsideDirectory.appendingPathComponent("b")
+        for d in [original, other] { try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
+        try storeWatched(fx, [WatchedFolder(id: "f1", path: original.path, enabled: true, baseline: ["/x/a.zip"])])
+        let before = try storedWatched(fx)
+        let uuid = fx.servedLibrary().uuid
+        let body = try watchBody([WatchedFolderDTO(id: "f1", path: other.path, enabled: true)])
+        let reply = try await send(core(fx).buildApplication(), .put, "/libraries/\(uuid)/watch-config", body: body)
+        #expect(reply.status == .forbidden)
+        #expect(reply.code == "path_operations_disabled")
+        #expect(try storedWatched(fx) == before)
+    }
+
+    @Test func closedListenerAllowsWatchToggle() async throws {
+        let fx = try TestLibraryFixture(name: "ClosedWatchToggle", bookCount: 0); defer { fx.cleanup() }
+        try storeWatched(fx, [WatchedFolder(id: "f1", path: "/tmp/wc-closed-toggle", enabled: true, baseline: ["/x/a.zip"])])
+        let uuid = fx.servedLibrary().uuid
+        let body = try watchBody([WatchedFolderDTO(id: "f1", path: "/tmp/wc-closed-toggle", enabled: false,
+                                                   subfolderMode: .recurse)])
+        let reply = try await send(core(fx).buildApplication(), .put, "/libraries/\(uuid)/watch-config", body: body)
+        #expect(reply.status == .ok)
+        let dto = try JSONDecoder().decode(WatchConfigDTO.self, from: reply.body)
+        #expect(dto.folders.first?.enabled == false)
+        #expect(dto.folders.first?.subfolderMode == .recurse)
+        #expect(dto.folders.first?.baseline == ["/x/a.zip"])
+    }
+
+    @Test func closedListenerAllowsRemovingWatchFolder() async throws {
+        let fx = try TestLibraryFixture(name: "ClosedWatchRemove", bookCount: 0); defer { fx.cleanup() }
+        try storeWatched(fx, [WatchedFolder(id: "f1", path: "/tmp/wc-closed-r1", enabled: true),
+                              WatchedFolder(id: "f2", path: "/tmp/wc-closed-r2", enabled: true)])
+        let uuid = fx.servedLibrary().uuid
+        let body = try watchBody([WatchedFolderDTO(id: "f2", path: "/tmp/wc-closed-r2", enabled: true)])
+        let reply = try await send(core(fx).buildApplication(), .put, "/libraries/\(uuid)/watch-config", body: body)
+        #expect(reply.status == .ok)
+        let dto = try JSONDecoder().decode(WatchConfigDTO.self, from: reply.body)
+        #expect(dto.folders.map(\.id) == ["f2"])
+    }
+
+    @Test func closedListenerRestoresWithServerRecord() async throws {
+        let fx = try TestLibraryFixture(name: "ClosedRestore", bookCount: 0); defer { fx.cleanup() }
+        let id = try fx.addRealBookOutside(zipFixtureNamed: "three_pages")
+        let path = try #require(try fx.db.fetchBook(id: id)?.path)
+        let uuid = fx.servedLibrary().uuid
+        let app = core(fx).buildApplication()
+        let deleted = try await send(app, .delete, "/libraries/\(uuid)/books/\(id)")
+        #expect(deleted.status == .ok)
+        let restore = try await send(app, .post, "/libraries/\(uuid)/books/restore", body: Data("[".utf8) + deleted.body + Data("]".utf8))
+        #expect(restore.status == .ok)
+        let result = try JSONDecoder().decode(RestoreResultDTO.self, from: restore.body)
+        #expect(result.restoredIDs == [id])
+        #expect(try fx.db.fetchBook(id: id)?.path == path)
+    }
+
+    @Test func restoreWithoutServerRecordSkipsRowWithPath() async throws {
+        let fx = try TestLibraryFixture(name: "ClosedRestoreNoRecord", bookCount: 0); defer { fx.cleanup() }
+        let id = try fx.addRealBookOutside(zipFixtureNamed: "three_pages")
+        let uuid = fx.servedLibrary().uuid
+        let deleted = try await send(core(fx).buildApplication(), .delete, "/libraries/\(uuid)/books/\(id)")
+        #expect(deleted.status == .ok)
+        let dto = try JSONDecoder().decode(BookRestoreDTO.self, from: deleted.body)
+        #expect(dto.path != nil)
+        // A new core has no record of the deletion.
+        let restore = try await send(core(fx).buildApplication(), .post, "/libraries/\(uuid)/books/restore",
+                                     body: try JSONEncoder().encode([dto]))
+        #expect(restore.status == .ok)
+        let result = try JSONDecoder().decode(RestoreResultDTO.self, from: restore.body)
+        #expect(result.restored == 0)
+        #expect(result.restoredIDs.isEmpty)
+        #expect(try fx.db.fetchBook(id: id) == nil)
+    }
+
+    @Test func restoreWithoutPathStillRestoresRow() async throws {
+        let fx = try TestLibraryFixture(name: "ClosedRestoreNoPath", bookCount: 1); defer { fx.cleanup() }
+        let uuid = fx.servedLibrary().uuid
+        let deleted = try await send(core(fx).buildApplication(), .delete, "/libraries/\(uuid)/books/1")
+        let dto = try JSONDecoder().decode(BookRestoreDTO.self, from: deleted.body)
+        #expect(dto.path == nil)
+        let restore = try await send(core(fx).buildApplication(), .post, "/libraries/\(uuid)/books/restore",
+                                     body: try JSONEncoder().encode([dto]))
+        let result = try JSONDecoder().decode(RestoreResultDTO.self, from: restore.body)
+        #expect(result.restoredIDs == [1])
+        #expect(try fx.db.fetchBook(id: 1) != nil)
+    }
+
+    // MARK: - 127 の口（開いた旗）
+
+    @Test func localListenerRelinksOutsideRoots() async throws {
+        let fx = try TestLibraryFixture(name: "LocalRelink", bookCount: 0); defer { fx.cleanup() }
+        let oldPath = fx.outsideDirectory.appendingPathComponent("a/old.zip").path
+        let id = try fx.db.insertBookReturningID(BookRecord(id: 0, title: "B", path: oldPath, dateAdded: Date()))
+        let newDir = fx.outsideDirectory.appendingPathComponent("b")
+        try FileManager.default.createDirectory(at: newDir, withIntermediateDirectories: true)
+        let target = newDir.appendingPathComponent("new.zip")
+        try FileManager.default.copyItem(at: try fx.copyFixtureZipOutside(named: "three_pages"), to: target)
+        let uuid = fx.servedLibrary().uuid
+        let reply = try await send(core(fx, open: true, local: true).buildApplication(), .post,
+                                   "/libraries/\(uuid)/books/\(id)/relink",
+                                   body: try JSONEncoder().encode(RelinkRequest(newPath: target.path)))
+        #expect(reply.status == .noContent)
+        #expect(try fx.db.fetchBook(id: id)?.path == target.path)
+    }
+
+    @Test func localListenerRejectsRelinkIntoPackage() async throws {
+        let fx = try TestLibraryFixture(name: "LocalRelinkPackage", bookCount: 0); defer { fx.cleanup() }
+        let oldPath = fx.outsideDirectory.appendingPathComponent("old.zip").path
+        let id = try fx.db.insertBookReturningID(BookRecord(id: 0, title: "B", path: oldPath, dateAdded: Date()))
+        try fx.addLargeCover(bookID: id)
+        let image = fx.bundleURL.appendingPathComponent("Thumbnails/\(id)/thumbnail.jpg")
+        let uuid = fx.servedLibrary().uuid
+        let reply = try await send(core(fx, open: true, local: true).buildApplication(), .post,
+                                   "/libraries/\(uuid)/books/\(id)/relink",
+                                   body: try JSONEncoder().encode(RelinkRequest(newPath: image.path)))
+        #expect(reply.status == .forbidden)
+        #expect(try fx.db.fetchBook(id: id)?.path == oldPath)
+    }
+
+    @Test func localListenerAddsBooks() async throws {
+        let fx = try TestLibraryFixture(name: "LocalAdd", bookCount: 0); defer { fx.cleanup() }
+        let png = try pngFile(in: fx.outsideDirectory)
+        let uuid = fx.servedLibrary().uuid
+        let reply = try await send(core(fx, open: true, local: true).buildApplication(), .post,
+                                   "/libraries/\(uuid)/books",
+                                   body: try JSONEncoder().encode(AddBooksRequestDTO(paths: [png.path])))
+        #expect(reply.status == .ok)
+        #expect(try fx.db.fetchAllBooks().count == 1)
     }
 }

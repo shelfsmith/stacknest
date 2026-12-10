@@ -5,6 +5,7 @@ import Hummingbird
 import HummingbirdTesting
 import LibraryServerAPI
 import LibraryStore
+import AppCore
 import StackroomFormat
 @testable import LibraryServer
 
@@ -46,67 +47,204 @@ struct RelinkEndpointTests {
         #expect(updated?.contentHash == nil)
     }
 
-    // MARK: - セキュリティ修正: newPath の許可ルート検証（Arbitrary File Read via relink→file）
+    // MARK: - 差し替え先の判定（開いた共有の口・admin）
 
-    /// relink の newPath が許可ルート（バンドル配下／監視フォルダ／現存する他本のディレクトリ）の
-    /// 外にあるとき、403 forbidden で拒否され、DB 上の path は変更されない。
-    /// 修正前は client 供給パスを無検証で relinkBook に渡していたため、edit tier のクライアントが
-    /// 任意のホストパス（例: `~/.ssh/id_rsa`）へ relink し、続けて GET .../file（read tier）で
-    /// 中身を読み出せた（secret disclosure）。
-    @Test func relinkToPathOutsideAllowedRootsIsForbidden() async throws {
-        let fixture = try TestLibraryFixture(name: "RelinkOutsideRoots", bookCount: 0)
-        defer { fixture.cleanup() }
-        let oldPath = fixture.bundleURL.appendingPathComponent("old/path.zip").path
-        let bookID = try fixture.db.insertBookReturningID(BookRecord(
-            id: 0, title: "Relinkable", path: oldPath, dateAdded: Date()
-        ))
-        let lib = fixture.servedLibrary()
-        let app = makeApp(fixture: fixture)
-
-        // バンドル外・監視フォルダでもない一時ディレクトリ（許可ルートのどれにも属さない）。
-        let outsideDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("relink-outside-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: outsideDir) }
-        let outsidePath = outsideDir.appendingPathComponent("victim.zip").path
-
-        let body = try JSONEncoder().encode(RelinkRequest(newPath: outsidePath))
-        try await app.test(.router) { client in
+    /// relink を送り、状態を返す。
+    private func relink(_ app: some ApplicationProtocol, lib: ServedLibrary, bookID: Int, to newPath: String,
+                        token: String = "W") async throws -> HTTPResponse.Status {
+        let body = try JSONEncoder().encode(RelinkRequest(newPath: newPath))
+        return try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/relink",
                 method: .post,
-                headers: [.authorization: "Bearer W", .contentType: "application/json"],
+                headers: [.authorization: "Bearer \(token)", .contentType: "application/json"],
                 body: .init(bytes: Array(body))
-            ) { resp in #expect(resp.status == .forbidden) }
+            ) { resp in resp.status }
         }
-        let updated = try fixture.db.fetchBook(id: bookID)
-        #expect(updated?.path == oldPath)   // 拒否され、path は変更されていない
     }
 
-    /// 許可ルート内（ライブラリバンドル配下）への relink は許可ルート検証を追加した後も
-    /// 従来どおり成功する（回帰なし）。
-    @Test func relinkToPathWithinBundleRootSucceeds() async throws {
-        let fixture = try TestLibraryFixture(name: "RelinkWithinRoot", bookCount: 0)
+    /// 小さい画像のファイルを書く（フォルダ本・画像の本の中身）。
+    private func writeImage(_ url: URL) throws {
+        let b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(base64Encoded: b64)!.write(to: url)
+    }
+
+    /// 監視フォルダを保存する。
+    private func setWatchedFolders(_ fixture: TestLibraryFixture, _ paths: [URL]) throws {
+        let folders = paths.enumerated().map { WatchedFolder(id: "w\($0.offset)", path: $0.element.path, enabled: true) }
+        let data = try JSONEncoder().encode(folders)
+        try fixture.db.setLibrarySetting(key: "watched_folders", value: String(decoding: data, as: UTF8.self))
+    }
+
+    /// 本を登録する。
+    private func insertBook(_ fixture: TestLibraryFixture, path: URL) throws -> Int {
+        try fixture.db.insertBookReturningID(BookRecord(id: 0, title: "Relinkable", path: path.path, dateAdded: Date()))
+    }
+
+    /// どのルートの下にもない場所（本の親でも監視フォルダでもない）の zip へは 403。DB は変わらない。
+    @Test func relinkOutsideRootsIsRejected() async throws {
+        let fixture = try TestLibraryFixture(name: "RelinkOutsideRoots", bookCount: 0)
         defer { fixture.cleanup() }
-        let oldPath = fixture.bundleURL.appendingPathComponent("old/path.zip").path
-        let bookID = try fixture.db.insertBookReturningID(BookRecord(
-            id: 0, title: "Relinkable", path: oldPath, dateAdded: Date()
-        ))
+        let oldURL = fixture.outsideDirectory.appendingPathComponent("books/path.zip")
+        let bookID = try insertBook(fixture, path: oldURL)
+        let lib = fixture.servedLibrary()
+        let target = try fixture.copyFixtureZipOutside(named: "three_pages", as: "elsewhere.zip")
+        #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: bookID, to: target.path) == .forbidden)
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == oldURL.path)
+    }
+
+    /// edit の鍵では、開いた口でも再リンクできない（admin の操作）。
+    @Test func relinkRequiresAdmin() async throws {
+        let fixture = try TestLibraryFixture(name: "RelinkAdmin", bookCount: 0)
+        defer { fixture.cleanup() }
+        let oldURL = fixture.outsideDirectory.appendingPathComponent("old.zip")
+        let bookID = try insertBook(fixture, path: oldURL)
+        let lib = fixture.servedLibrary()
+        let target = try fixture.copyFixtureZipOutside(named: "three_pages")
+        let app = LibraryServerCore(
+            config: fixture.openConfig(adminTier: false),
+            dataSource: StaticLibraryDataSource(libraries: [lib])
+        ).buildApplication()
+        #expect(try await relink(app, lib: lib, bookID: bookID, to: target.path) == .forbidden)
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == oldURL.path)
+    }
+
+    /// ルート（本の親のディレクトリ）そのものへは付け替えない。ディレクトリはフォルダ本として扱える形にしてある。
+    @Test func relinkRejectsRootItself() async throws {
+        let fixture = try TestLibraryFixture(name: "RelinkRootItself", bookCount: 0)
+        defer { fixture.cleanup() }
+        let dir = fixture.outsideDirectory.appendingPathComponent("shelf")
+        try writeImage(dir.appendingPathComponent("p1.png"))
+        let bookID = try insertBook(fixture, path: dir.appendingPathComponent("a.zip"))
+        let lib = fixture.servedLibrary()
+        #expect(BookFileGuard.isFolderBook(try #require(BookFileGuard.resolved(dir.path))))
+        #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: bookID, to: dir.path) == .forbidden)
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == dir.appendingPathComponent("a.zip").path)
+    }
+
+    /// 監視フォルダ W の中の本を、W そのものへも W の親へも付け替えられない（どちらもフォルダ本の形）。
+    /// 同じ W の中の別の zip へは付け替えられる（準備が正しいことの確かめ）。
+    @Test func relinkCannotClimbAboveRoots() async throws {
+        let fixture = try TestLibraryFixture(name: "RelinkClimb", bookCount: 0)
+        defer { fixture.cleanup() }
+        let parent = fixture.outsideDirectory.appendingPathComponent("parent")
+        let watched = parent.appendingPathComponent("W")
+        try writeImage(parent.appendingPathComponent("p1.png"))
+        try writeImage(watched.appendingPathComponent("p1.png"))
+        try setWatchedFolders(fixture, [watched])
+        let bookURL = watched.appendingPathComponent("a.zip")
+        try FileManager.default.copyItem(
+            at: try fixture.copyFixtureZipOutside(named: "three_pages", as: "src.zip"), to: bookURL)
+        let bookID = try insertBook(fixture, path: bookURL)
         let lib = fixture.servedLibrary()
         let app = makeApp(fixture: fixture)
 
-        let newPath = fixture.bundleURL.appendingPathComponent("new/path.zip").path
-        let body = try JSONEncoder().encode(RelinkRequest(newPath: newPath))
-        try await app.test(.router) { client in
-            try await client.execute(
-                uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/relink",
-                method: .post,
-                headers: [.authorization: "Bearer W", .contentType: "application/json"],
-                body: .init(bytes: Array(body))
-            ) { resp in #expect(resp.status == .noContent) }
+        #expect(try await relink(app, lib: lib, bookID: bookID, to: watched.path) == .forbidden)
+        #expect(try await relink(app, lib: lib, bookID: bookID, to: parent.path) == .forbidden)
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == bookURL.path)
+
+        let sibling = watched.appendingPathComponent("b.zip")
+        try FileManager.default.copyItem(at: bookURL, to: sibling)
+        #expect(try await relink(app, lib: lib, bookID: bookID, to: sibling.path) == .noContent)
+    }
+
+    /// ライブラリのパッケージの中は、ルートの下で本として読める形でも付け替えない:
+    /// 配信中のバンドルの画像・`library.sqlite`・綴りの大文字を変えたもの・開いていない別の `.stacknest` の画像。
+    @Test func relinkRejectsLibraryPackageContents() async throws {
+        let fixture = try TestLibraryFixture(name: "RelinkPackage", bookCount: 0)
+        defer { fixture.cleanup() }
+        // A book whose parent is the bundle makes the bundle a root, so only the package rule can reject.
+        let bundleBookID = try insertBook(fixture, path: fixture.bundleURL.appendingPathComponent("old.zip"))
+        try fixture.addLargeCover(bookID: bundleBookID)
+        let bundleImage = fixture.bundleURL.appendingPathComponent("Thumbnails/\(bundleBookID)/thumbnail.jpg")
+        let sqlite = fixture.bundleURL.appendingPathComponent("library.sqlite")
+        let upper = URL(fileURLWithPath: fixture.bundleURL.path.uppercased()).appendingPathComponent("LIBRARY.SQLITE")
+        // A watched folder holding an unopened library package.
+        let watched = fixture.outsideDirectory.appendingPathComponent("W")
+        let other = watched.appendingPathComponent("Other.stacknest/Thumbnails/1/thumbnail.png")
+        try writeImage(other)
+        try setWatchedFolders(fixture, [watched])
+        let lib = fixture.servedLibrary()
+        let app = makeApp(fixture: fixture)
+
+        for target in [bundleImage.path, sqlite.path, upper.path, other.path] {
+            #expect(try await relink(app, lib: lib, bookID: bundleBookID, to: target) == .forbidden, "\(target)")
         }
-        let updated = try fixture.db.fetchBook(id: bookID)
-        #expect(updated?.path == newPath)
+        #expect(try fixture.db.fetchBook(id: bundleBookID)?.path == fixture.bundleURL.appendingPathComponent("old.zip").path)
+
+        // An image directly in the watched folder is accepted (the setup is otherwise valid).
+        let plain = watched.appendingPathComponent("plain.png")
+        try writeImage(plain)
+        #expect(try await relink(app, lib: lib, bookID: bundleBookID, to: plain.path) == .noContent)
+    }
+
+    /// 実在しない場所へは付け替えない。
+    @Test func relinkRejectsNonexistentTarget() async throws {
+        let fixture = try TestLibraryFixture(name: "RelinkMissing", bookCount: 0)
+        defer { fixture.cleanup() }
+        let oldURL = fixture.outsideDirectory.appendingPathComponent("old.zip")
+        let bookID = try insertBook(fixture, path: oldURL)
+        let lib = fixture.servedLibrary()
+        let missing = fixture.outsideDirectory.appendingPathComponent("missing.zip")
+        #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: bookID, to: missing.path) == .forbidden)
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == oldURL.path)
+    }
+
+    /// 本として読めないファイル（拡張子なしの文章）へは付け替えない。
+    @Test func relinkRejectsUnreadableFile() async throws {
+        let fixture = try TestLibraryFixture(name: "RelinkUnreadable", bookCount: 0)
+        defer { fixture.cleanup() }
+        let oldURL = fixture.outsideDirectory.appendingPathComponent("old.zip")
+        let bookID = try insertBook(fixture, path: oldURL)
+        let lib = fixture.servedLibrary()
+        let text = fixture.outsideDirectory.appendingPathComponent("notes")
+        try Data("plain text".utf8).write(to: text)
+        #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: bookID, to: text.path) == .forbidden)
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == oldURL.path)
+    }
+
+    /// 拡張子の無い zip は中身で本と分かるので付け替えられる。
+    @Test func relinkAcceptsArchiveWithoutExtension() async throws {
+        let fixture = try TestLibraryFixture(name: "RelinkBareZip", bookCount: 0)
+        defer { fixture.cleanup() }
+        let oldURL = fixture.outsideDirectory.appendingPathComponent("old.zip")
+        let bookID = try insertBook(fixture, path: oldURL)
+        let lib = fixture.servedLibrary()
+        let bare = try fixture.copyFixtureZipOutside(named: "three_pages", as: "archive")
+        #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: bookID, to: bare.path) == .noContent)
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == bare.path)
+    }
+
+    /// 1 冊だけのディレクトリ（監視フォルダの外）で、同じディレクトリの別名の zip へ付け替えられる。
+    @Test func relinkWithinSingleBookFolderSucceeds() async throws {
+        let fixture = try TestLibraryFixture(name: "RelinkSolo", bookCount: 0)
+        defer { fixture.cleanup() }
+        let dir = fixture.outsideDirectory.appendingPathComponent("solo")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let current = dir.appendingPathComponent("a.zip")
+        try FileManager.default.copyItem(at: try fixture.copyFixtureZipOutside(named: "three_pages"), to: current)
+        let bookID = try insertBook(fixture, path: current)
+        let lib = fixture.servedLibrary()
+        let renamed = dir.appendingPathComponent("b.zip")
+        try FileManager.default.moveItem(at: current, to: renamed)
+        #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: bookID, to: renamed.path) == .noContent)
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == renamed.path)
+    }
+
+    /// DB には送られた綴りのまま書く（実体の綴りに解いた値ではない）。
+    @Test func relinkStoresUnresolvedPath() async throws {
+        let fixture = try TestLibraryFixture(name: "RelinkSpelling", bookCount: 0)
+        defer { fixture.cleanup() }
+        let oldURL = fixture.outsideDirectory.appendingPathComponent("old.zip")
+        let bookID = try insertBook(fixture, path: oldURL)
+        let lib = fixture.servedLibrary()
+        let target = try fixture.copyFixtureZipOutside(named: "three_pages")
+        // Spell the target through a "." component so it differs from its resolved form.
+        let spelled = fixture.outsideDirectory.path + "/./" + target.lastPathComponent
+        #expect(try #require(BookFileGuard.resolved(spelled)).path != spelled)
+        #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: bookID, to: spelled) == .noContent)
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == spelled)
     }
 
     /// 不在 ID → 404。
@@ -114,16 +252,7 @@ struct RelinkEndpointTests {
         let fixture = try TestLibraryFixture(name: "RelinkNotFound", bookCount: 1)
         defer { fixture.cleanup() }
         let lib = fixture.servedLibrary()
-        let app = makeApp(fixture: fixture)
-        let body = try JSONEncoder().encode(RelinkRequest(newPath: "/x.zip"))
-        try await app.test(.router) { client in
-            try await client.execute(
-                uri: "/api/v1/libraries/\(lib.uuid)/books/9999/relink",
-                method: .post,
-                headers: [.authorization: "Bearer W", .contentType: "application/json"],
-                body: .init(bytes: Array(body))
-            ) { resp in #expect(resp.status == .notFound) }
-        }
+        #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: 9999, to: "/x.zip") == .notFound)
     }
 
     /// 空パス → 400。
@@ -131,82 +260,41 @@ struct RelinkEndpointTests {
         let fixture = try TestLibraryFixture(name: "RelinkEmpty", bookCount: 1)
         defer { fixture.cleanup() }
         let lib = fixture.servedLibrary()
-        let app = makeApp(fixture: fixture)
-        let body = try JSONEncoder().encode(RelinkRequest(newPath: ""))
-        try await app.test(.router) { client in
-            try await client.execute(
-                uri: "/api/v1/libraries/\(lib.uuid)/books/1/relink",
-                method: .post,
-                headers: [.authorization: "Bearer W", .contentType: "application/json"],
-                body: .init(bytes: Array(body))
-            ) { resp in #expect(resp.status == .badRequest) }
-        }
+        #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: 1, to: "") == .badRequest)
     }
 
-    /// Codex High: 許可ルート内の symlink を経由して外部を指すパスは拒否されること。
-    /// `standardizedFileURL` は `..` を字句的に畳むだけで symlink を解決しないため、
-    /// 許可ルート配下に外部を指す symlink があると、component 比較は「ルート内」と誤判定し、
-    /// 続く GET .../file が symlink 先の実体（例: ~/.ssh/id_rsa）を返してしまう。
-    @Test func relinkThroughSymlinkEscapingAllowedRootsIsForbidden() async throws {
+    /// ルートの中のリンクを通る場所は、リンクの先の実体で判定する（実体がルートの外なら 403）。
+    @Test func relinkThroughLinkIsJudgedByItsTarget() async throws {
         let fixture = try TestLibraryFixture(name: "RelinkSymlink", bookCount: 0)
         defer { fixture.cleanup() }
-        let bookID = try fixture.db.insertBookReturningID(BookRecord(
-            id: 0, title: "Relinkable",
-            path: fixture.bundleURL.appendingPathComponent("old/path.zip").path,
-            dateAdded: Date()
-        ))
+        let rootDir = fixture.outsideDirectory.appendingPathComponent("root")
+        try FileManager.default.createDirectory(at: rootDir, withIntermediateDirectories: true)
+        let oldURL = rootDir.appendingPathComponent("old.zip")
+        let bookID = try insertBook(fixture, path: oldURL)
         let lib = fixture.servedLibrary()
-        let app = makeApp(fixture: fixture)
 
-        // 許可ルート（バンドル）の外に「秘密」を置く。
-        let secretDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("relink-secret-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: secretDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: secretDir) }
-        let secretFile = secretDir.appendingPathComponent("id_rsa")
-        try Data("PRIVATE KEY".utf8).write(to: secretFile)
+        // A readable book outside every root, reached through a link placed inside the root.
+        let elsewhere = fixture.outsideDirectory.appendingPathComponent("elsewhere")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(
+            at: try fixture.copyFixtureZipOutside(named: "three_pages"), to: elsewhere.appendingPathComponent("b.zip"))
+        let link = rootDir.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: elsewhere)
 
-        // 許可ルート（バンドル）内に、その外部ディレクトリを指す symlink を置く。
-        let linkInsideBundle = fixture.bundleURL.appendingPathComponent("escape")
-        try? FileManager.default.removeItem(at: linkInsideBundle)
-        try FileManager.default.createSymbolicLink(at: linkInsideBundle, withDestinationURL: secretDir)
-
-        // symlink 経由なので字句上はバンドル配下に見えるが、実体は許可ルート外。
-        let escapingPath = linkInsideBundle.appendingPathComponent("id_rsa").path
-        let body = try JSONEncoder().encode(RelinkRequest(newPath: escapingPath))
-        try await app.test(.router) { client in
-            try await client.execute(
-                uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/relink",
-                method: .post,
-                headers: [.authorization: "Bearer W", .contentType: "application/json"],
-                body: .init(bytes: Array(body))
-            ) { resp in #expect(resp.status == .forbidden) }
-        }
-        // DB の path は変更されていない（＝ GET .../file で秘密が読めない）。
-        let after = try fixture.db.fetchBook(id: bookID)
-        #expect(after?.path?.contains("id_rsa") == false)
+        let viaLink = link.appendingPathComponent("b.zip").path
+        #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: bookID, to: viaLink) == .forbidden)
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == oldURL.path)
     }
 
-    /// 相対パスは許可ルート判定が曖昧になるため拒否する（絶対パスのみ受け付ける）。
+    /// 相対パスは受け付けない（絶対パスのみ）。
     @Test func relinkWithRelativePathIsForbidden() async throws {
         let fixture = try TestLibraryFixture(name: "RelinkRelative", bookCount: 0)
         defer { fixture.cleanup() }
-        let bookID = try fixture.db.insertBookReturningID(BookRecord(
-            id: 0, title: "Relinkable",
-            path: fixture.bundleURL.appendingPathComponent("old/path.zip").path,
-            dateAdded: Date()
-        ))
+        let oldURL = fixture.outsideDirectory.appendingPathComponent("old.zip")
+        let bookID = try insertBook(fixture, path: oldURL)
         let lib = fixture.servedLibrary()
-        let app = makeApp(fixture: fixture)
-        let body = try JSONEncoder().encode(RelinkRequest(newPath: "relative/sneaky.zip"))
-        try await app.test(.router) { client in
-            try await client.execute(
-                uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/relink",
-                method: .post,
-                headers: [.authorization: "Bearer W", .contentType: "application/json"],
-                body: .init(bytes: Array(body))
-            ) { resp in #expect(resp.status == .forbidden) }
-        }
+        #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: bookID, to: "relative/b.zip") == .forbidden)
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == oldURL.path)
     }
 
     /// R トークン → 403。
@@ -214,15 +302,6 @@ struct RelinkEndpointTests {
         let fixture = try TestLibraryFixture(name: "RelinkForbidden", bookCount: 1)
         defer { fixture.cleanup() }
         let lib = fixture.servedLibrary()
-        let app = makeApp(fixture: fixture)
-        let body = try JSONEncoder().encode(RelinkRequest(newPath: "/x.zip"))
-        try await app.test(.router) { client in
-            try await client.execute(
-                uri: "/api/v1/libraries/\(lib.uuid)/books/1/relink",
-                method: .post,
-                headers: [.authorization: "Bearer R", .contentType: "application/json"],
-                body: .init(bytes: Array(body))
-            ) { resp in #expect(resp.status == .forbidden) }
-        }
+        #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: 1, to: "/x.zip", token: "R") == .forbidden)
     }
 }

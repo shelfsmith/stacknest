@@ -160,6 +160,7 @@ extension L10nTable {
         "mode は unchecked/all/damaged のいずれかです（受信: %@）":
             L10nEntry("mode must be one of unchecked/all/damaged (received: %@)"),
         "監視フォルダのパスが無効です: %@": L10nEntry("The watched folder path is invalid: %@"),
+        "監視フォルダの id が重複しています": L10nEntry("The watched folder IDs contain duplicates."),
         "各プリセットに format が必要です": L10nEntry("Each preset requires a format."),
         "プリセットは最低 1 個必要です": L10nEntry("At least one preset is required."),
         "本の実ファイルが見つかりません": L10nEntry("The book's file could not be found."),

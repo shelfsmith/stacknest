@@ -901,45 +901,19 @@ public struct LibraryServerCore: Sendable {
             )
         }
 
-        // G16 Codex High: restore の path 検証用「許可ルート」集合。
-        // BookImporter.add はローカル任意パスを受け付ける（監視フォルダに限らない取り込みが正規）ため、
-        // 本の正当な path を特定の 1 箇所に決め打ちできない。代わりに、このライブラリが実際に
-        // 参照/管理しているディレクトリ群を広めに集める:
-        //   1. ライブラリバンドル自身のツリー（バンドル内に本体を持つ運用がある）
-        //   2. 監視フォルダの各パス（watched_folders 設定）
-        //   3. 現存する他の本のディレクトリ（フォルダ単位の取り込みが典型的なため、多くの場合
-        //      兄弟本が同じディレクトリを指す）
-        // これは deletedPathTracker（同一サーバーインスタンスでの実削除記録）が使えないとき
-        // （サーバー再起動・別セッション等）の代替検証としてのみ使う。
+        // 再リンクと、サーバの記録が無い復元で使う「許可ルート」。本はローカルの任意の場所から
+        // 取り込めるので、このライブラリが実際に参照しているディレクトリを集める:
+        //   1. 監視フォルダの各パス（watched_folders 設定）
+        //   2. 本（対象の本を含む全冊）の親ディレクトリ
+        // バンドルは入れない（パッケージの中は `BookFileGuard` が名指しで断る）。
+        // 判定は `BookFileGuard.relinkTargetIsAcceptable` / `restorePathIsAcceptable`（ルートより真に下）。
         @Sendable func allowedRestoreRoots(lib: ServedLibrary) -> [String] {
-            var roots: [String] = [lib.bundleURL.standardizedFileURL.path]
-            let watchedJSON = (try? lib.db.getLibrarySetting(key: "watched_folders")) ?? nil
-            let watched: [WatchedFolder] = watchedJSON.flatMap { $0.data(using: .utf8) }
-                .flatMap { try? JSONDecoder().decode([WatchedFolder].self, from: $0) } ?? []
-            roots.append(contentsOf: watched.map { URL(fileURLWithPath: $0.path).standardizedFileURL.path })
-            let existingDirs = ((try? lib.db.fetchAllBooks()) ?? []).compactMap { $0.path }
-                .map { URL(fileURLWithPath: $0).deletingLastPathComponent().standardizedFileURL.path }
-            roots.append(contentsOf: existingDirs)
+            var roots: [String] = []
+            roots.append(contentsOf: Self.storedWatchedFolders(lib: lib).map(\.path))
+            let bookDirs = ((try? lib.db.fetchAllBooks()) ?? []).compactMap { $0.path }
+                .map { URL(fileURLWithPath: $0).deletingLastPathComponent().path }
+            roots.append(contentsOf: bookDirs)
             return roots
-        }
-        // path が roots のいずれかの内側（ルート自身 or その配下）かどうかを、パス構成要素の境界で
-        // 比較する（"/foo/bar" が "/foo/barbaz" を誤って許可しないように文字列 hasPrefix は使わない）。
-        @Sendable func isPathWithinAllowedRoots(_ path: String, roots: [String]) -> Bool {
-            // 相対パスは許可ルート判定が曖昧（プロセスの cwd 依存）になるため受け付けない。
-            guard path.hasPrefix("/") else { return false }
-            // Codex High: `standardizedFileURL` は `.`/`..` を字句的に畳むだけで symlink を解決しない。
-            // 許可ルート配下に外部を指す symlink があると、字句比較では「ルート内」と誤判定し、
-            // 続く GET .../file が symlink 先の実体（例: ~/.ssh/id_rsa）を返してしまう。
-            // target・root の双方を実体（canonical path）へ解決してから比較する。
-            let comps = URL(fileURLWithPath: path).standardizedFileURL
-                .resolvingSymlinksInPath().pathComponents
-            for root in roots {
-                let rootComps = URL(fileURLWithPath: root).standardizedFileURL
-                    .resolvingSymlinksInPath().pathComponents
-                guard rootComps.count <= comps.count else { continue }
-                if Array(comps.prefix(rootComps.count)) == rootComps { return true }
-            }
-            return false
         }
 
         // BookRow → BookListItemDTO 変換ヘルパ（adjacent / duplicate scan 等で共用）。
@@ -1071,6 +1045,7 @@ public struct LibraryServerCore: Sendable {
         api.post("libraries/:lib/books") { [self, config] request, context in
             try context.requireAdmin()
             let lib = try await resolver.resolveLibrary(request, context)
+            guard config.allowsPathOperations() else { throw Self.pathOperationsDisabled() }
             let body = try await request.decode(as: AddBooksRequestDTO.self, context: context)
             let raw = FilenameFormatResolver.resolveRaw(database: lib.db, presetID: body.presetID)
             let format = (try? FilenameFormat(raw: raw)) ?? (try! FilenameFormat(raw: "@title"))
@@ -1144,8 +1119,8 @@ public struct LibraryServerCore: Sendable {
         // dto.trashedPath / dto.path のようなクライアント供給値は一切使わない。
         // G16 Codex High セキュリティ修正: dto.path 自体も無条件には信用しない。deletedPathTracker
         // （同一サーバーインスタンスでの実削除記録）と一致する場合のみ全面的に信頼し、記録が無い
-        // 場合は許可ルート（監視フォルダ／バンドルツリー／現存する他本のディレクトリ）に収まって
-        // いるかで代替検証する。どちらも満たさない path は「危険」として neutralize する
+        // 場合は許可ルート（監視フォルダ／現存する本のディレクトリ）より下にあるかで代替検証する
+        // （ファイルの場所を指定する操作が閉じた口では、その行を戻さない）。どちらも満たさない path は「危険」として neutralize する
         // （DB 行は復元するが path は落とし、regenerateThumbnail も呼ばない＝後続の
         // DELETE ?trash=true がその行を任意ファイル移動に使えないようにする）。
         api.post("libraries/:lib/books/restore") { [self] request, context in
@@ -1153,6 +1128,9 @@ public struct LibraryServerCore: Sendable {
             let lib = try await resolver.resolveLibrary(request, context)
             let dtos = try await request.decode(as: [BookRestoreDTO].self, context: context)
             let roots = allowedRestoreRoots(lib: lib)
+            let pathOperationsAllowed = config.allowsPathOperations()
+            let servedBundles = await dataSource.servedBundleURLs()
+            let userExtensions = config.userExtensions()
             var restoredCount = 0
             var restoredIDs: [Int] = []
             for dto in dtos {
@@ -1167,7 +1145,11 @@ public struct LibraryServerCore: Sendable {
                 if let trackedPath {
                     effectiveDTO.path = trackedPath
                 } else if let p = dto.path {
-                    pathIsSafe = isPathWithinAllowedRoots(p, roots: roots)
+                    // ファイルの場所を指定する操作が閉じた口では、記録の無い path 付きの行は戻さない
+                    // （restoredIDs に入れない＝クライアントは「取り消せませんでした」を出す）。
+                    guard pathOperationsAllowed else { continue }
+                    pathIsSafe = await BookFileGuard.restorePathIsAcceptable(
+                        path: p, roots: roots, servedBundles: servedBundles, userExtensions: userExtensions)
                     if !pathIsSafe { effectiveDTO.path = nil }
                 }
                 do {
@@ -1208,7 +1190,7 @@ public struct LibraryServerCore: Sendable {
                         let regenOutcome = try? await Self.regenerateThumbnail(
                             bookID: dto.id, sourceURLPath: effectiveDTO.path,
                             preferredName: dto.coverImageName, bundleURL: lib.bundleURL, db: lib.db,
-                            userExtensions: config.userExtensions())
+                            userExtensions: userExtensions)
                         // `bookRow(from:)` reintroduced the crop the DTO carried, which was
                         // authored for the now-gone external image; left in place it would
                         // distort the auto (first-page) cover the fallback just wrote. Clear it
@@ -1412,32 +1394,51 @@ public struct LibraryServerCore: Sendable {
             return try Self.buildWatchConfigDTO(lib: lib)
         }
         // A2: 監視フォルダ設定の更新（RW）。blind-replace ではなく id マージ:
-        // 既存 id は baseline をサーバ保持・編集反映／新規 id はパス検証＋baseline スキャン／消えた id は削除。
-        api.put("libraries/:lib/watch-config") { [self] request, context in
+        // 既存 id は baseline をサーバ保持・編集反映／新規 id とパスを変えた id はパス検証＋baseline スキャン／
+        // 消えた id は削除。本文の id の重複は 400。
+        // ファイルの場所を指定する操作が閉じた口では、新規 id とパスの変更（保存値との文字列の完全一致で比べる）を
+        // 含む本文を丸ごと 403 で断る（何も書かない）。オン・オフ・プリセット・サブフォルダの扱い・外すことは通す。
+        api.put("libraries/:lib/watch-config") { [self, config] request, context in
             try context.requireAdmin()
             let lib = try await resolver.resolveLibrary(request, context)
             let dto = try await request.decode(as: WatchConfigDTO.self, context: context)
+            guard Set(dto.folders.map(\.id)).count == dto.folders.count else {
+                throw HTTPError(.badRequest, message: L10n.text("監視フォルダの id が重複しています"))
+            }
 
-            // 既存保管フォルダを id でマップ
-            let existingJSON = (try? lib.db.getLibrarySetting(key: "watched_folders")) ?? nil
-            let existing: [WatchedFolder] = existingJSON.flatMap { $0.data(using: .utf8) }
-                .flatMap { try? JSONDecoder().decode([WatchedFolder].self, from: $0) } ?? []
-            let existingByID = Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0) })
+            // 既存保管フォルダを id でマップ（保存値に重複があれば最初の項を使う）
+            let existing = Self.storedWatchedFolders(lib: lib)
+            let existingByID = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            // 新規 id か、保存値とパスが違う id（どちらも場所の指定）
+            let specifiesLocation: (WatchedFolderDTO) -> Bool = { f in
+                guard let prior = existingByID[f.id] else { return true }
+                return prior.path != f.path
+            }
+            let locationChanges = dto.folders.filter(specifiesLocation)
+            if !locationChanges.isEmpty {
+                guard config.allowsPathOperations() else { throw Self.pathOperationsDisabled() }
+                // パス検証（実在するディレクトリで、どのライブラリのパッケージの中でもない）を先に全部済ませる
+                let servedBundles = await dataSource.servedBundleURLs()
+                for f in locationChanges {
+                    var isDir: ObjCBool = false
+                    guard let resolvedPath = BookFileGuard.resolved(f.path),
+                          !BookFileGuard.isInsideLibraryPackage(resolvedPath, servedBundles: servedBundles),
+                          FileManager.default.fileExists(atPath: resolvedPath.path, isDirectory: &isDir),
+                          isDir.boolValue else {
+                        throw HTTPError(.badRequest, message: L10n.format("監視フォルダのパスが無効です: %@", f.path))
+                    }
+                }
+            }
 
             var merged: [WatchedFolder] = []
             for f in dto.folders {
                 let mode = WatchedFolder.SubfolderMode(rawValue: f.subfolderMode.rawValue) ?? .topLevelOnly
-                if let prior = existingByID[f.id] {
+                if let prior = existingByID[f.id], !specifiesLocation(f) {
                     // 既存: baseline はサーバ保持、編集フィールドを反映
                     merged.append(WatchedFolder(id: f.id, path: f.path, enabled: f.enabled,
                                                 presetID: f.presetID, baseline: prior.baseline, subfolderMode: mode))
                 } else {
-                    // 新規: パス検証（実在＋ディレクトリ）
-                    var isDir: ObjCBool = false
-                    guard FileManager.default.fileExists(atPath: f.path, isDirectory: &isDir), isDir.boolValue else {
-                        throw HTTPError(.badRequest, message: L10n.format("監視フォルダのパスが無効です: %@", f.path))
-                    }
-                    // baseline = 現在の中身（既存スキップ）
+                    // 新規・パスの変更: baseline = 現在の中身（既存スキップ）
                     let baseline = WatchFolderScanner.enumerateCandidates(
                         folder: URL(fileURLWithPath: f.path), mode: mode).map { $0.path }
                     merged.append(WatchedFolder(id: f.id, path: f.path, enabled: f.enabled,
@@ -1769,22 +1770,24 @@ public struct LibraryServerCore: Sendable {
                 autoClassifyEnabled: ImportDefaults.globalAutoClassify(), thickBookThreshold: ImportDefaults.globalThickThreshold(),
                 preferEPUBTitle: ImportDefaults.globalPreferEPUBTitle())
         }
-        // A2: 本のパス再リンク（RW）。relinkBook で path 更新＋ハッシュ NULL 化。
+        // A2: 本のパス再リンク（admin）。relinkBook で path 更新＋ハッシュ NULL 化。
         api.post("libraries/:lib/books/:id/relink") { [self] request, context in
-            try context.requireEdit()
-            // G64: 拡張子の一覧は 1 回の要求で 1 回だけ読む（表紙とページ数を同じ一覧で作る）。
+            try context.requireAdmin()
+            // G64: 拡張子の一覧は 1 回の要求で 1 回だけ読む（判定・表紙・ページ数を同じ一覧で作る）。
             let userExtensions = config.userExtensions()
             let bookID = try context.parameters.require("id", as: Int.self)
             let lib = try await resolver.resolveLibrary(request, context)
+            guard config.allowsPathOperations() else { throw Self.pathOperationsDisabled() }
             guard ((try? lib.db.fetchBook(id: bookID)) ?? nil) != nil else { throw HTTPError(.notFound) }
             let body = try await request.decode(as: RelinkRequest.self, context: context)
             guard !body.newPath.isEmpty else { throw HTTPError(.badRequest) }
-            // セキュリティ修正: newPath を許可ルート（バンドル配下／監視フォルダ／現存する他本の
-            // ディレクトリ）で検証する。無検証だと edit tier のクライアントが任意のホストパスへ
-            // relink し、続けて GET .../file（read tier）で中身を読み出せてしまう
-            // （Arbitrary File Read via relink→file）。restore ハンドラと同じ検証ヘルパを使う。
-            let roots = allowedRestoreRoots(lib: lib)
-            guard isPathWithinAllowedRoots(body.newPath, roots: roots) else {
+            // 差し替え先は、実在する本（ファイルまたはフォルダ本）で、どのライブラリのパッケージの中でもないこと。
+            // 共有の口では、さらに許可ルート（監視フォルダ・本の親）より真に下であること。
+            // 127.0.0.1 の口（ローカル制御）はルートを見ない。DB には送られた値をそのまま書く。
+            let roots: [String]? = config.enableLocalLibraryControl ? nil : allowedRestoreRoots(lib: lib)
+            guard await BookFileGuard.relinkTargetIsAcceptable(
+                newPath: body.newPath, roots: roots,
+                servedBundles: await dataSource.servedBundleURLs(), userExtensions: userExtensions) else {
                 throw HTTPError(.forbidden)
             }
             try lib.db.relinkBook(id: bookID, newPath: body.newPath)
@@ -2643,6 +2646,13 @@ extension LibraryServerCore {
         CodedErrorResponse(
             status: .forbidden, code: "path_operations_disabled",
             message: L10n.text("共有サーバの設定で、ファイルの場所を指定する操作が許可されていません"))
+    }
+
+    /// 保存してある監視フォルダ（watched_folders 設定）。読めなければ空。
+    static func storedWatchedFolders(lib: ServedLibrary) -> [WatchedFolder] {
+        let json = (try? lib.db.getLibrarySetting(key: "watched_folders")) ?? nil
+        return json.flatMap { $0.data(using: .utf8) }
+            .flatMap { try? JSONDecoder().decode([WatchedFolder].self, from: $0) } ?? []
     }
 }
 

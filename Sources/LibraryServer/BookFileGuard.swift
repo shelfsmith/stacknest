@@ -110,6 +110,60 @@ enum BookFileGuard {
         }
     }
 
+    /// 再リンクの差し替え先として受け付けるなら true。`roots` が nil なら（127.0.0.1 の口）ルートを見ない。
+    /// 順に: 絶対パス → 実体に解く → ライブラリのパッケージの中なら断る → 実在する → 本として読めるファイルか
+    /// フォルダ本 → `roots` があれば、解いたどれかのルートより真に下（構成要素が多く、前が一致する）。
+    static func relinkTargetIsAcceptable(newPath: String, roots: [String]?, servedBundles: [URL],
+                                         userExtensions: UserExtensionMap) async -> Bool {
+        guard let target = resolved(newPath) else { return false }
+        if isInsideLibraryPackage(target, servedBundles: servedBundles) { return false }
+        guard itemExists(target) else { return false }
+        guard await isBookKind(target, userExtensions: userExtensions) else { return false }
+        if let roots { return isStrictlyBelowAnyRoot(target, roots: roots) }
+        return true
+    }
+
+    /// サーバの記録が無い復元で、送られたパスを行に残してよいなら true。
+    /// 絶対パスで、ライブラリのパッケージの中でなく、解いたどれかのルートより真に下であること。
+    /// 実在しなくてよい（行だけ戻す運用がある）。実在するなら、本として読めるファイルかフォルダ本であること。
+    static func restorePathIsAcceptable(path: String, roots: [String], servedBundles: [URL],
+                                        userExtensions: UserExtensionMap) async -> Bool {
+        guard let target = resolved(path) else { return false }
+        if isInsideLibraryPackage(target, servedBundles: servedBundles) { return false }
+        guard isStrictlyBelowAnyRoot(target, roots: roots) else { return false }
+        if itemExists(target) { return await isBookKind(target, userExtensions: userExtensions) }
+        return true
+    }
+
+    /// `target`（解いたもの）が、解いたどれかのルートより構成要素が多く、前が一致するなら true。
+    /// 許す側の比較なので、構成要素は畳まずにそのまま比べる。
+    private static func isStrictlyBelowAnyRoot(_ target: URL, roots: [String]) -> Bool {
+        let components = pathComponents(target)
+        for root in roots {
+            guard let resolvedRoot = resolved(root) else { continue }
+            let prefix = pathComponents(resolvedRoot)
+            if components.count > prefix.count, Array(components.prefix(prefix.count)) == prefix {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// 本として読める通常のファイルか、フォルダ本なら true。
+    private static func isBookKind(_ target: URL, userExtensions: UserExtensionMap) async -> Bool {
+        if await isReadableBook(target, userExtensions: userExtensions) { return true }
+        return isFolderBook(target)
+    }
+
+    /// その場所に何か（たどれないリンクを含む）があれば true。
+    private static func itemExists(_ url: URL) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil
+    }
+
+    private static func pathComponents(_ url: URL) -> [String] {
+        url.path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+    }
+
     private static func isImageName(_ url: URL) -> Bool {
         FolderCoverExtractor.imageExtensions.contains(url.pathExtension.lowercased())
     }

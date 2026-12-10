@@ -824,4 +824,64 @@ struct BookRestoreEndpointTests {
         #expect(!trashFileCalled)
         #expect(FileManager.default.fileExists(atPath: victimPath.path))   // 被害者ファイルは無傷
     }
+
+    // MARK: - サーバの記録が無い復元（開いた口）
+
+    private func restoreRows(_ fx: TestLibraryFixture, _ dtos: [BookRestoreDTO]) async throws -> RestoreResultDTO {
+        let lib = fx.servedLibrary()
+        let encoded = try JSONEncoder().encode(dtos)
+        return try await makeApp(fixture: fx, adminTier: true).test(.router) { client in
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/books/restore", method: .post,
+                headers: [.authorization: "Bearer W", .contentType: "application/json"],
+                body: .init(bytes: Array(encoded))
+            ) { response in
+                try JSONDecoder().decode(RestoreResultDTO.self, from: Data(buffer: response.body))
+            }
+        }
+    }
+
+    private func restoreDTO(id: Int, path: String) -> BookRestoreDTO {
+        BookRestoreDTO(
+            id: id, title: "Restored", author: nil, genre: nil, path: path,
+            dateAdded: Date().timeIntervalSince1970, playDate: nil,
+            bookType: 0, fileType: 2, pages: nil, rating: 0, unseen: false,
+            keywordA: nil, keywordB: nil, keywordC: nil,
+            neta: nil, memo: nil, series: nil, volume: nil,
+            coverImageName: nil, hasCover: false)
+    }
+
+    /// 記録が無くても、ほかの本の親（ルート）より下のパスは保つ。実在しなくてよい（行だけ戻す運用）。
+    @Test func restoreWithoutServerRecordKeepsPathBelowRoot() async throws {
+        let fx = try TestLibraryFixture(name: "RestoreBelowRoot", bookCount: 0)
+        defer { fx.cleanup() }
+        _ = try fx.addRealBookOutside(zipFixtureNamed: "three_pages")
+        let path = fx.outsideDirectory.appendingPathComponent("gone.zip").path
+        let result = try await restoreRows(fx, [restoreDTO(id: 500, path: path)])
+        #expect(result.restoredIDs == [500])
+        #expect(try fx.db.fetchBook(id: 500)?.path == path)
+    }
+
+    /// 記録が無い行のパスがライブラリのパッケージの中なら、行は戻すがパスは落とす。
+    /// （パッケージの中の本があってバンドルがルートになっていても同じ。）
+    @Test func restoreWithoutServerRecordDropsPathInsideBundle() async throws {
+        let fx = try TestLibraryFixture(name: "RestoreInsideBundle", bookCount: 0)
+        defer { fx.cleanup() }
+        _ = try fx.db.insertBookReturningID(BookRecord(
+            id: 0, title: "inside", path: fx.bundleURL.appendingPathComponent("old.zip").path, dateAdded: Date()))
+        let path = fx.bundleURL.appendingPathComponent("library.sqlite").path
+        let result = try await restoreRows(fx, [restoreDTO(id: 501, path: path)])
+        #expect(result.restoredIDs == [501])
+        #expect(try fx.db.fetchBook(id: 501)?.path == nil)
+    }
+
+    /// 記録が無い行のパスがルートそのもの（ほかの本の親のディレクトリ）なら、パスを落とす。
+    @Test func restoreWithoutServerRecordDropsRootItself() async throws {
+        let fx = try TestLibraryFixture(name: "RestoreRootItself", bookCount: 0)
+        defer { fx.cleanup() }
+        _ = try fx.addRealBookOutside(zipFixtureNamed: "three_pages")
+        let result = try await restoreRows(fx, [restoreDTO(id: 502, path: fx.outsideDirectory.path)])
+        #expect(result.restoredIDs == [502])
+        #expect(try fx.db.fetchBook(id: 502)?.path == nil)
+    }
 }

@@ -109,11 +109,13 @@ components:
           description: 人の読む文（`Accept-Language` の言語）。
         code:
           type: string
-          enum: [invalid_pattern, unknown_field, empty_pattern, pattern_too_long, search_timed_out, path_not_allowed]
+          enum: [invalid_pattern, unknown_field, empty_pattern, pattern_too_long, search_timed_out, path_not_allowed, path_operations_disabled]
           description: |
             機械向けの種類。invalid_pattern（壊れたパターン）・unknown_field（知らない列名）・
             empty_pattern（`//`）・pattern_too_long（1 項 256 文字・全体 1,024 文字を超えた）・
             search_timed_out（2 秒を超えた）・path_not_allowed（この接続では `path:` を使えない）。
+            path_operations_disabled は検索ではなく、ファイルの場所を指定する操作（本の追加・付け直し・監視フォルダの追加と変更）が
+            この口で許されていないときの 403 の本文で使う（同じ `{"error":{"message","code"}}` の形）。
     ServerCapabilities:
       type: object
       description: サーバの機能情報（/server/info レスポンス）
@@ -1954,6 +1956,8 @@ paths:
         パッケージ（`.app`・StackNest のライブラリ（`.stacknest`）など）のディレクトリは取り込まず `failed` に入る。
         失敗した本ごとの理由は `failures`（`path`・`code`・`message`。`message` は `Accept-Language` の言語）に入る（G74）。
         **admin の tier が必要。** 施錠した書庫では書庫の鍵（`X-Library-Token`）が要る。
+        ファイルの場所を指定する操作がこの口で許されていない（`GET /me` の `pathOperationsAllowed` が false）ときは 403 で、
+        本文の `error.code` が `path_operations_disabled`（共有サーバでは設定で許可するまで既定で許されていない）。
         1 冊でも追加したら `structureChanged` イベントを出す。
       tags: [Books]
       operationId: addBooks
@@ -2594,7 +2598,9 @@ paths:
       summary: 削除した本を戻す（admin）
       description: |
         `DELETE /libraries/{lib}/books/{id}` が返した行（`BookRestoreDTO`）の配列を受け取り、同じ ID で書庫に戻す（リモートの取り消し）。
-        ID が他の本に使われていたら、その行は飛ばして続ける。パスは、このサーバが消したときに記録したものを優先し、記録が無ければ許したルート（書庫のバンドル・監視フォルダ・今ある本のフォルダ）の中のときだけ使う（外なら行は戻すがパスは落とす）。
+        ID が他の本に使われていたら、その行は飛ばして続ける。パスは、このサーバが消したときに記録したものを優先する。
+        記録が無く本文にパスがある行は、ファイルの場所を指定する操作がこの口で許されていない（`GET /me` の `pathOperationsAllowed` が false）なら戻さない（`restoredIDs` に入らない。記録はサーバの中だけにあり、サーバを起動し直すと消える）。
+        許されていれば、パスが許したルート（監視フォルダ・今ある本のフォルダ）より下で、どの書庫のパッケージの中でもなく、実在するなら本として読めるときだけ使う（そうでなければ行は戻すがパスは落とす）。本文にパスが無い行はそのまま戻す。
         ゴミ箱に送ったファイルは、サーバが記録した元の場所へ戻す（本文のパスは使わない）。消したときに表紙があった本は表紙を作り直す。
         1 冊でも戻したら `structureChanged` イベントを出す。**admin の tier が必要。** 施錠した書庫では書庫の鍵（`X-Library-Token`）が要る。
       tags: [Books]
@@ -2639,14 +2645,17 @@ paths:
 
   /libraries/{lib}/books/{id}/relink:
     post:
-      summary: 本のファイルの付け直し（edit 以上）
+      summary: 本のファイルの付け直し（admin）
       description: |
         本のファイルのパスを付け直す（内容のハッシュは消す）。自動の表紙は新しいファイルから作り直し、ページ数も新しいファイルの数にする（手動・外部の表紙はそのまま。作り直しの失敗は付け直しの失敗にしない）。
-        新しいパスが許したルート（書庫のバンドル・監視フォルダ・今ある本のフォルダ）の外なら 403（施錠による 403 ではないので `X-Library-Locked` は付かない）。
-        `structureChanged` イベントを出す。**edit 以上の tier が必要。** 施錠した書庫では書庫の鍵（`X-Library-Token`）が要る。
+        新しいパスは絶対パスで、実在し、本として読めるファイルかフォルダ本で、どの書庫のパッケージ（`.stacknest`）の中でもないこと。
+        共有サーバでは、さらに許したルート（監視フォルダ・今ある本のフォルダ。対象の本を含む）より下であること（ルートそのものは不可）。
+        満たさなければ 403（施錠による 403 ではないので `X-Library-Locked` は付かない）。DB には送られたパスをそのまま書く。
+        ファイルの場所を指定する操作がこの口で許されていない（`GET /me` の `pathOperationsAllowed` が false）ときは 403 で、本文の `error.code` が `path_operations_disabled`。
+        `structureChanged` イベントを出す。**admin の tier が必要。** 施錠した書庫では書庫の鍵（`X-Library-Token`）が要る。
       tags: [Books]
       operationId: relinkBook
-      x-stacknest-tier: edit
+      x-stacknest-tier: admin
       security:
         - bearerAuth: []
           libraryToken: []
@@ -3216,7 +3225,8 @@ paths:
     put:
       summary: 監視フォルダの設定の変更（admin）
       description: |
-        監視フォルダの設定を id で突き合わせて置き換える。既にある id は baseline をサーバの値のまま残して他の項目を変え、新しい id はパスが実在するフォルダか確かめて（違えば 400）今の中身を baseline にし、本文に無い id は消す。
+        監視フォルダの設定を id で突き合わせて置き換える。既にある id は baseline をサーバの値のまま残して他の項目を変え、新しい id とパスを変えた id はパスが実在するフォルダでどの書庫のパッケージの中でもないか確かめて（違えば 400）今の中身を baseline にし、本文に無い id は消す。本文の id が重複していれば 400。
+        ファイルの場所を指定する操作がこの口で許されていない（`GET /me` の `pathOperationsAllowed` が false）ときは、新しい id かパスを変えた id（保存してある文字列と比べる）を含む本文を 403 で断り、何も書かない（本文の `error.code` が `path_operations_disabled`）。ON・OFF・プリセット・サブフォルダの扱いの変更と、フォルダを外すことは通す。
         本文の `presets` と baseline は使わない。応答は保存した後の設定（GET と同じ形）。
         サーバの上のフォルダを読み書きの対象にする設定なので admin。`settingsChanged` イベントを出す。
         **admin の tier が必要。** 施錠した書庫では書庫の鍵（`X-Library-Token`）が要る。
@@ -3248,7 +3258,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/WatchConfigDTO'
         '400':
-          description: 本文が読めない・新しいフォルダのパスが実在するフォルダでない
+          description: 本文が読めない・id が重複している・新しいフォルダか変えたパスが実在するフォルダでない、または書庫のパッケージの中
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':

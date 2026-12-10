@@ -12,7 +12,7 @@ struct DuplicateScanEndpointTests {
 
     private func makeApp(fixture: TestLibraryFixture, adminTier: Bool = false) -> some ApplicationProtocol {
         LibraryServerCore(
-            config: .init(port: 0, token: "R", editToken: "W", adminTier: adminTier),
+            config: fixture.openConfig(adminTier: adminTier),
             dataSource: StaticLibraryDataSource(libraries: [fixture.servedLibrary()])
         ).buildApplication()
     }

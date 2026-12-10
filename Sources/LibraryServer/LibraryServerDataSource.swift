@@ -81,6 +81,14 @@ public protocol LibraryServerDataSource: Sendable {
     func servedLibraries() async -> [ServedLibrary]
 }
 
+extension LibraryServerDataSource {
+    /// 配信中のすべての書庫のバンドルの URL（要求の scope では絞らない）。
+    /// パスがライブラリのパッケージの中かを判定する `BookFileGuard` の `servedBundles` に渡す。
+    func servedBundleURLs() async -> [URL] {
+        await servedLibraries().map(\.bundleURL)
+    }
+}
+
 /// 固定リストのデータソース（テスト・Docker 将来用の基本実装）。
 public struct StaticLibraryDataSource: LibraryServerDataSource {
     private let libraries: [ServedLibrary]

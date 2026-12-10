@@ -473,4 +473,113 @@ struct WatchConfigEndpointTests {
         }
         #expect(try fixture.db.getLibrarySetting(key: "watched_folders") == existingJSON)
     }
+
+    // MARK: - パスの確かめ（開いた口）・id の重複
+
+    private func put(_ app: some ApplicationProtocol, uuid: String, _ folders: [WatchedFolderDTO])
+        async throws -> HTTPResponse.Status {
+        let body = try JSONEncoder().encode(WatchConfigDTO(enabled: true, folders: folders))
+        return try await app.test(.router) { client in
+            try await client.execute(
+                uri: "/api/v1/libraries/\(uuid)/watch-config", method: .put,
+                headers: [.authorization: "Bearer W", .contentType: "application/json"],
+                body: .init(bytes: Array(body))
+            ) { $0.status }
+        }
+    }
+
+    private func store(_ fixture: TestLibraryFixture, _ folders: [WatchedFolder]) throws {
+        let data = try JSONEncoder().encode(folders)
+        try fixture.db.setLibrarySetting(key: "watched_folders", value: String(decoding: data, as: UTF8.self))
+    }
+
+    private func stored(_ fixture: TestLibraryFixture) throws -> [WatchedFolder] {
+        let json = try #require(try fixture.db.getLibrarySetting(key: "watched_folders"))
+        return try JSONDecoder().decode([WatchedFolder].self, from: Data(json.utf8))
+    }
+
+    /// 既にある id のパスを実在しない場所へ変えると、新しいフォルダと同じく 400。DB は変わらない。
+    @Test func watchPathChangeIsValidatedLikeNewFolder() async throws {
+        let fixture = try TestLibraryFixture(name: "WCPathChange", bookCount: 0)
+        defer { fixture.cleanup() }
+        let dir = fixture.outsideDirectory.appendingPathComponent("a")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try store(fixture, [WatchedFolder(id: "f1", path: dir.path, enabled: true, baseline: ["/x/a.zip"])])
+        let uuid = fixture.servedLibrary().uuid
+        let missing = fixture.outsideDirectory.appendingPathComponent("missing").path
+        let status = try await put(makeApp(fixture: fixture, adminTier: true), uuid: uuid,
+                                   [WatchedFolderDTO(id: "f1", path: missing, enabled: true)])
+        #expect(status == .badRequest)
+        #expect(try stored(fixture).map(\.path) == [dir.path])
+    }
+
+    /// 既にある id のパスを実在するディレクトリへ変えると、baseline をその中身で取り直す。
+    @Test func watchPathChangeRescansBaseline() async throws {
+        let fixture = try TestLibraryFixture(name: "WCPathRescan", bookCount: 0)
+        defer { fixture.cleanup() }
+        let oldDir = fixture.outsideDirectory.appendingPathComponent("old")
+        try FileManager.default.createDirectory(at: oldDir, withIntermediateDirectories: true)
+        try store(fixture, [WatchedFolder(id: "f1", path: oldDir.path, enabled: true, baseline: ["/x/a.zip"])])
+        let newDir = fixture.outsideDirectory.appendingPathComponent("new")
+        try FileManager.default.createDirectory(at: newDir, withIntermediateDirectories: true)
+        let zip = newDir.appendingPathComponent("b.zip")
+        try FileManager.default.copyItem(at: try fixture.copyFixtureZipOutside(named: "three_pages"), to: zip)
+        let uuid = fixture.servedLibrary().uuid
+        let status = try await put(makeApp(fixture: fixture, adminTier: true), uuid: uuid,
+                                   [WatchedFolderDTO(id: "f1", path: newDir.path, enabled: true)])
+        #expect(status == .ok)
+        let after = try stored(fixture)
+        #expect(after.first?.path == newDir.path)
+        #expect(after.first?.baseline.contains("/x/a.zip") == false)
+        #expect(after.first?.baseline.contains { $0.hasSuffix("/b.zip") } == true)
+    }
+
+    /// ライブラリのパッケージ（配信中のバンドル・その中）は監視フォルダにしない。
+    @Test func watchFolderInsideLibraryPackageRejected() async throws {
+        let fixture = try TestLibraryFixture(name: "WCPackage", bookCount: 0)
+        defer { fixture.cleanup() }
+        let thumbs = fixture.bundleURL.appendingPathComponent("Thumbnails")
+        try FileManager.default.createDirectory(at: thumbs, withIntermediateDirectories: true)
+        let uuid = fixture.servedLibrary().uuid
+        let app = makeApp(fixture: fixture, adminTier: true)
+        for path in [fixture.bundleURL.path, thumbs.path] {
+            #expect(try await put(app, uuid: uuid, [WatchedFolderDTO(id: "n1", path: path, enabled: true)]) == .badRequest)
+        }
+        #expect(try fixture.db.getLibrarySetting(key: "watched_folders") == nil)
+    }
+
+    /// 本文の id が重複していれば、口が開いていても閉じていても 400。DB は変わらない。
+    @Test func duplicateWatchFolderIDsRejected() async throws {
+        let fixture = try TestLibraryFixture(name: "WCDupIDs", bookCount: 0)
+        defer { fixture.cleanup() }
+        try store(fixture, [WatchedFolder(id: "f1", path: "/tmp/wc-dup-f1", enabled: true)])
+        let before = try stored(fixture)
+        let uuid = fixture.servedLibrary().uuid
+        let body = [WatchedFolderDTO(id: "f1", path: "/tmp/wc-dup-f1", enabled: false),
+                    WatchedFolderDTO(id: "f1", path: "/tmp/wc-dup-f1", enabled: true)]
+        let closed = LibraryServerCore(
+            config: .init(port: 0, token: "R", editToken: "W", adminTier: true),
+            dataSource: StaticLibraryDataSource(libraries: [fixture.servedLibrary()])
+        ).buildApplication()
+        #expect(try await put(makeApp(fixture: fixture, adminTier: true), uuid: uuid, body) == .badRequest)
+        #expect(try await put(closed, uuid: uuid, body) == .badRequest)
+        #expect(try stored(fixture) == before)
+    }
+
+    /// DB に同じ id が既に重複して入っていても、PUT は落ちずに受け付ける（最初の項を既存として扱う）。
+    @Test func storedDuplicateWatchFolderIDsDoNotBreakPut() async throws {
+        let fixture = try TestLibraryFixture(name: "WCStoredDup", bookCount: 0)
+        defer { fixture.cleanup() }
+        try store(fixture, [WatchedFolder(id: "f1", path: "/tmp/wc-sdup", enabled: true, baseline: ["/x/a.zip"]),
+                            WatchedFolder(id: "f1", path: "/tmp/wc-sdup", enabled: true, baseline: [])])
+        let uuid = fixture.servedLibrary().uuid
+        let status = try await put(makeApp(fixture: fixture, adminTier: true), uuid: uuid,
+                                   [WatchedFolderDTO(id: "f1", path: "/tmp/wc-sdup", enabled: false)])
+        #expect(status == .ok)
+        let after = try stored(fixture)
+        #expect(after.count == 1)
+        #expect(after.first?.enabled == false)
+        #expect(after.first?.baseline == ["/x/a.zip"])
+    }
 }
+
