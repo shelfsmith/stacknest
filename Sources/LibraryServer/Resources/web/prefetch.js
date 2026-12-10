@@ -9,7 +9,7 @@ const liveEngines = new Set();
 registerResetHook(() => { for (const engine of [...liveEngines]) engine.stop(); });
 
 export class PrefetchEngine {
-    /// ctx: { uuid, bookId, pageCount, maxw, book, version, tier3Enabled, cacheLimitBytes,
+    /// ctx: { uuid, bookId, pageCount, maxw, book, version, tier3Enabled, cacheLimitBytes, locked,
     ///        fetchPageBlob(uuid, bookId, apiIndex, maxw, signal, version)
     ///            -> Promise<{ blob, noStore }> }
     /// review follow-up Finding 1: fetchPageBlob の戻り値は `Blob` 単体ではなく
@@ -21,6 +21,7 @@ export class PrefetchEngine {
     /// core の再発）。
     /// version: manifest.etag（正規化済み・G4d 層2）。relink 等で本体が差し替わると変わり、
     /// 旧版キーとは別キーになるため IndexedDB 上の旧ページを誤って再利用しない。
+    /// locked: true when the library was opened with a library token; saved pages carry the mark.
     constructor(ctx) {
         this.ctx = ctx;
         // テスト容易化（review follow-up Finding 1）: fetchPageBlob と同様に putPage も
@@ -79,7 +80,7 @@ export class PrefetchEngine {
         const { blob, noStore } = await this.ctx.fetchPageBlob(this.ctx.uuid, this.ctx.bookId, apiIndex, undefined, undefined, this.ctx.version);
         // review follow-up Finding 1: no-store（版食い違い）応答は IndexedDB に残さない。
         // stop() の後に届いた応答も残さない（片付けの後に書き戻さないため）。
-        if (!noStore && !this.stopped) await this._putPage(key, this.ctx.book, blob);
+        if (!noStore && !this.stopped) await this._putPage(key, this.ctx.book, blob, { locked: !!this.ctx.locked });
         return blob;
     }
 
@@ -140,7 +141,7 @@ export class PrefetchEngine {
                 // review follow-up Finding 1: no-store（版食い違い）応答は IndexedDB に残さない。
                 // stop() の後に届いた応答は保存しない（片付けの後に書き戻さないため）。
                 if (!noStore && !this.stopped) {
-                    await this._putPage(key, this.ctx.book, blob);
+                    await this._putPage(key, this.ctx.book, blob, { locked: !!this.ctx.locked });
                     await evictToLimit(this.ctx.cacheLimitBytes, this.activeWindow);
                 }
                 return blob;

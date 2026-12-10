@@ -2,8 +2,8 @@
 // StackNest Web — リーダー画面（タップ/スワイプ/キーボードナビ、見開き、progress 書き戻し）。
 // Task R4。
 
-import { fetchManifest, fetchPageBlob, postProgress, postDirection, postPageLayout, fetchAdjacent, UnauthorizedError, NetworkError } from "./api.js";
-import { deleteBook, clearAll, purgeExpired } from "./idb.js";
+import { fetchManifest, fetchPageBlob, postProgress, postDirection, postPageLayout, fetchAdjacent, libToken, UnauthorizedError, NetworkError } from "./api.js";
+import { deleteBook, deleteLockedBook, clearAll, purgeExpired } from "./idb.js";
 import { PrefetchEngine } from "./prefetch.js";
 import { readerPrefs, setReaderPref } from "./prefs.js";
 import { spring } from "./anim.js";
@@ -204,9 +204,12 @@ export async function renderReader(uuid, bookId, query, deps) {
     // 3. PrefetchEngine 構築
     purgeExpired();   // 7日以上アクセスの無いページキャッシュを掃除（await 不要・best-effort）
     const prefs = readerPrefs();
+    // Pages of a library opened with a library token are marked and dropped on leaving.
+    const locked = !!libToken(uuid);
     const engine = new PrefetchEngine({
         uuid, bookId, pageCount, maxw, book,
         version,
+        locked,
         tier3Enabled: prefs.tier3Enabled,
         cacheLimitBytes: prefs.cacheLimitBytes,
         fetchPageBlob,
@@ -896,6 +899,9 @@ export async function renderReader(uuid, bookId, query, deps) {
     }
     function onPageHide() {
         flushProgress(cur);
+        // The reader stays alive here (the page may come back from the back/forward cache),
+        // so only the marked pages are dropped; they are fetched again if needed.
+        if (locked) deleteLockedBook(uuid, bookId).catch(() => {});
     }
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("pagehide", onPageHide);
@@ -915,6 +921,8 @@ export async function renderReader(uuid, bookId, query, deps) {
         flushProgress(cur);          // 単一の flush ポイント（I2）
         if (prefs.clearCacheOnExit) {
             deleteBook(book).catch(() => {});
+        } else if (locked) {
+            deleteLockedBook(uuid, bookId).catch(() => {});
         }
         readerEl.remove();
         document.documentElement.classList.remove("sn-scroll-lock");

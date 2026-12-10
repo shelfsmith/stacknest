@@ -4,11 +4,12 @@
 
 import {
     api, apiJSON, hasDeviceToken,
-    listLibraries, unlockLibrary, UnauthorizedError, NetworkError,
+    listLibraries, unlockLibrary, libToken, UnauthorizedError, NetworkError,
 } from "./api.js";
 import { renderBooks, buildBooksSkeleton, openLibraryRoute } from "./books.js";
 import { renderReader, resolveBackHash } from "./reader.js";
 import { stopLiveSync } from "./livesync.js";
+import { migrateUnmarkedCacheOnce, purgeLockedPages } from "./idb.js";
 import { resetSession, watchOtherTabs } from "./session-reset.js";
 import {
     acceptPairingToken, createPairingGate, extractPairingToken, hasPairingToken, tierLabel,
@@ -664,6 +665,11 @@ function init() {
             if (r.name === "lib") route();
         }, 150);
     });
+    // ページのキャッシュの掃除（待たない）: 印の無い古い記録を一度だけ消し、
+    // 印の付いたページのうちこのタブに書庫の鍵が無いものを消す。
+    migrateUnmarkedCacheOnce()
+        .then(() => purgeLockedPages((uuid) => !!libToken(uuid)))
+        .catch(() => {});
     // #token= があれば確かめが終わるまで route() を呼ばない（終わったら 1 回だけ呼ぶ）。
     if (takePairingTokenFromHash()) return;
     if (!location.hash || location.hash === "#" || location.hash === "#/") {

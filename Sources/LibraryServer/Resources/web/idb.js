@@ -49,11 +49,65 @@ export async function getPage(key) {
         return rec.blob;
     } catch { return null; }
 }
-export async function putPage(key, book, blob) {
+/// locked: the page belongs to a library opened with a library token. Such pages are
+/// dropped when leaving the reader, on page hide and at startup (see purgeLockedPages).
+export async function putPage(key, book, blob, { locked = false } = {}) {
     try {
         const db = await openDB();
-        await reqP(tx(db, "readwrite").put({ key, book, blob, bytes: blob.size, atime: Date.now() }));
+        await reqP(tx(db, "readwrite").put({ key, book, blob, bytes: blob.size, atime: Date.now(), locked: !!locked }));
     } catch {}
+}
+/// The library uuid of a cacheKey (its first field).
+export function uuidOfKey(key) {
+    const s = String(key);
+    const i = s.indexOf("|");
+    return i < 0 ? s : s.slice(0, i);
+}
+/// Removes marked pages whose library is not kept by keep(uuid). Returns the number removed.
+export async function purgeLockedPages(keep) {
+    try {
+        const db = await openDB();
+        let removed = 0;
+        await new Promise((res) => {
+            const cur = tx(db, "readwrite").openCursor();
+            cur.onsuccess = () => {
+                const c = cur.result;
+                if (!c) return res();
+                const rec = c.value;
+                if (rec && rec.locked === true && !keep(uuidOfKey(rec.key))) { c.delete(); removed++; }
+                c.continue();
+            };
+            cur.onerror = () => res();
+        });
+        return removed;
+    } catch { return 0; }
+}
+/// Removes the marked pages of one book (unmarked pages of the book stay).
+export async function deleteLockedBook(uuid, bookId) {
+    try {
+        const db = await openDB();
+        await new Promise((res) => {
+            const cur = tx(db, "readwrite").index("byBook").openCursor(IDBKeyRange.only(`${uuid}|${bookId}`));
+            cur.onsuccess = () => {
+                const c = cur.result;
+                if (!c) return res();
+                if (c.value && c.value.locked === true) c.delete();
+                c.continue();
+            };
+            cur.onerror = () => res();
+        });
+    } catch {}
+}
+const PAGE_CACHE_MARKED_KEY = "stacknest.pageCacheMarked";
+/// Pages saved before the mark existed cannot be told apart, so the cache is cleared once.
+/// Returns true when it cleared (first run), false otherwise.
+export async function migrateUnmarkedCacheOnce(storage = globalThis.localStorage) {
+    try {
+        if (storage.getItem(PAGE_CACHE_MARKED_KEY)) return false;
+    } catch { return false; }
+    await clearAll();
+    try { storage.setItem(PAGE_CACHE_MARKED_KEY, "1"); } catch {}
+    return true;
 }
 export async function totalBytes() {
     try {
