@@ -3,13 +3,16 @@
 // Task 6: 基盤 + ペアリング + ライブラリ一覧（books 画面は Task 7。今は「準備中」）。
 
 import {
-    api, apiJSON, hasDeviceToken, saveDeviceToken,
+    api, apiJSON, hasDeviceToken,
     listLibraries, unlockLibrary, UnauthorizedError, NetworkError,
 } from "./api.js";
 import { renderBooks, buildBooksSkeleton, openLibraryRoute } from "./books.js";
 import { renderReader, resolveBackHash } from "./reader.js";
 import { stopLiveSync } from "./livesync.js";
 import { resetSession, watchOtherTabs } from "./session-reset.js";
+import {
+    acceptPairingToken, createPairingGate, extractPairingToken, hasPairingToken, tierLabel,
+} from "./pairing.js";
 import { spring } from "./anim.js";
 import { applyI18n, t } from "./i18n.js";
 
@@ -277,7 +280,10 @@ function parseRoute() {
     return { name: "libraries", query };
 }
 
-async function route() {
+/// ルーティングの入口。ペアリングの確かめの間は止め、終わってから 1 回だけ走らせる。
+function route() { return pairingGate.route(); }
+
+async function routeNow() {
     const r = parseRoute();
     if (r.name !== "lib") stopLiveSync();
     // 未ペアリングなら（pair 画面以外は）ペアリングへ誘導。
@@ -325,22 +331,8 @@ function renderPair() {
         ev.preventDefault();
         const value = document.getElementById("token-input").value.trim();
         if (!value) { toast(t("トークンを入力してください")); return; }
-        saveDeviceToken(value);
-        // 到達性 + トークン妥当性を /libraries で確認（401 なら api 側でクリアされる）。
-        try {
-            await listLibraries();
-            location.hash = "#/libraries";
-        } catch (e) {
-            if (e instanceof UnauthorizedError) {
-                toast(t("トークンが正しくありません"));
-            } else if (e instanceof NetworkError) {
-                toast(t("サーバに接続できません"), { actionLabel: t("再試行"), onAction: () => form.requestSubmit() });
-            } else {
-                // e.message は apiJSON が載せたサーバの文（Accept-Language で訳済み・G76）、本文が読めなければ
-                // 「HTTP nnn」、または JS の例外文。ここでは訳さない。
-                toast(e.message || t("接続に失敗しました"));
-            }
-        }
+        // 起動・hashchange と同じ入口で確かめてから保存する（保存すると hash が変わり route() が走る）。
+        startPairing(value, { routeAfter: false });
     });
     render(t("ペアリング"), form);
 }
@@ -492,16 +484,98 @@ function promptUnlock(uuid) {
     setTimeout(() => { const i = document.getElementById("lib-password"); if (i) i.focus(); }, 0);
 }
 
-// ---- 起動: hash の #token= を取り込みペアリング → ルーティング開始 -------------
+// ---- ペアリングの鍵の確かめ（起動の #token=・hashchange・手入力の共通の入口） ------
 
-function consumePairingToken() {
-    const m = location.hash.match(/[#&]token=([^&]+)/);
-    if (m) {
-        const token = decodeURIComponent(m[1]);
-        if (token) saveDeviceToken(token);
-        // トークンを URL から除去（履歴に残さない）。
-        history.replaceState(null, "", location.pathname + location.search + "#/libraries");
+const pairingGate = createPairingGate(() => routeNow());
+let pairingOverlay = null;   // 確かめの間のオーバーレイ（#app の外）
+let abandonPairingRetry = null; // 「もう一度」を待っている間だけ入る。呼ぶと候補を捨てて終える
+
+/// 確かめのオーバーレイの中身を差し替える。#app の外（document.body）に置き、render() の clear で消えないようにする。
+function showPairingOverlay(children, role = "dialog") {
+    if (!pairingOverlay) {
+        pairingOverlay = el("div", { class: "modal-overlay pairing-overlay" });
+        document.body.append(pairingOverlay);
     }
+    clear(pairingOverlay);
+    pairingOverlay.append(el("div", { class: "modal", role, "aria-modal": "true" }, children));
+}
+
+function closePairingOverlay() {
+    if (pairingOverlay) pairingOverlay.remove();
+    pairingOverlay = null;
+}
+
+const pairingUI = {
+    showChecking() {
+        showPairingOverlay([el("p", { class: "modal-lead", role: "status", text: t("確認中…") })]);
+    },
+    showConfirm(tier) {
+        return new Promise((resolve) => {
+            const done = (v) => { document.removeEventListener("keydown", onKey); resolve(v); };
+            const onKey = (ev) => { if (ev.key === "Escape") done(false); };
+            const switchBtn = el("button", { type: "button", class: "btn-primary", text: t("切り替える") });
+            switchBtn.addEventListener("click", () => { switchBtn.disabled = true; done(true); });
+            const cancelBtn = el("button", { type: "button", class: "btn-secondary", text: t("やめる"),
+                onClick: () => done(false) });
+            showPairingOverlay([
+                el("p", { class: "modal-title", text: t("この端末のペアリングを切り替えますか？") }),
+                el("p", { class: "modal-lead", text: t("新しいペアリングの権限: {tier}", { tier: tierLabel(tier) }) }),
+                el("div", { class: "modal-actions" }, [cancelBtn, switchBtn]),
+            ], "alertdialog");
+            document.addEventListener("keydown", onKey);
+            cancelBtn.focus();
+        });
+    },
+    showRetry() {
+        return new Promise((resolve) => {
+            const done = (v) => { abandonPairingRetry = null; resolve(v); };
+            abandonPairingRetry = () => done(false);
+            const retryBtn = el("button", { type: "button", class: "btn-primary", text: t("もう一度"),
+                onClick: () => done(true) });
+            const cancelBtn = el("button", { type: "button", class: "btn-secondary", text: t("やめる"),
+                onClick: () => done(false) });
+            showPairingOverlay([
+                el("p", { class: "modal-lead", text: t("サーバに接続できません") }),
+                el("div", { class: "modal-actions" }, [cancelBtn, retryBtn]),
+            ], "alertdialog");
+            retryBtn.focus();
+        });
+    },
+    toast(message) { toast(message); },
+};
+
+/// 候補の鍵を確かめてから保存する。確かめの間は route() を止める。
+/// routeAfter: 終わったら route() を 1 回呼ぶ（起動・hashchange の入口。URL から鍵を消した後の hash は
+/// 保存の行き先と同じなので hashchange が起きない）。
+function startPairing(token, { routeAfter }) {
+    return pairingGate.hold(async () => {
+        let result = null;
+        try {
+            result = await acceptPairingToken(token, pairingUI);
+            return result;
+        } finally {
+            // After a switch the page is reloading; keep the overlay up until then.
+            if (result !== "switched") closePairingOverlay();
+        }
+    }, { routeAfter });
+}
+
+/// hash の #token= を URL から消して確かめに回す（履歴に残さない）。読めない鍵も消す。
+/// 確かめの最中に来た 2 つ目の鍵は消すだけで使わない。鍵が無ければ false。
+function takePairingTokenFromHash() {
+    if (!hasPairingToken(location.hash)) return false;
+    const token = extractPairingToken(location.hash);
+    history.replaceState(null, "", location.pathname + location.search + "#/libraries");
+    if (token && !pairingGate.pending) startPairing(token, { routeAfter: true });
+    else route();
+    return true;
+}
+
+function onHashChange() {
+    if (takePairingTokenFromHash()) return;
+    // Leaving the screen while the retry prompt is up discards the candidate token.
+    if (abandonPairingRetry) abandonPairingRetry();
+    route();
 }
 
 // ---- G21 #1: スクロールバー幅の実測 ------------------------------------------
@@ -569,7 +643,7 @@ function init() {
         else if (r.name === "lib") location.hash = "#/libraries";
         else location.hash = "#/libraries";
     });
-    window.addEventListener("hashchange", route);
+    window.addEventListener("hashchange", onHashChange);
     // ほかのタブで永続の鍵が消えた・変わったら、このタブも片付けて読み直す。
     watchOtherTabs(window);
     // 幅が iPhone↔iPad/PC の境界（767px）を跨いだら再描画する。
@@ -587,7 +661,8 @@ function init() {
             if (r.name === "lib") route();
         }, 150);
     });
-    consumePairingToken();
+    // #token= があれば確かめが終わるまで route() を呼ばない（終わったら 1 回だけ呼ぶ）。
+    if (takePairingTokenFromHash()) return;
     if (!location.hash || location.hash === "#" || location.hash === "#/") {
         location.hash = hasDeviceToken() ? "#/libraries" : "#/pair";
     } else {

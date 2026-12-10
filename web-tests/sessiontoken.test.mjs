@@ -118,3 +118,46 @@ test("交換失敗後もリトライできる（promise が残らない）", asy
     assert.equal(await api.ensureSessionToken(), "SESS-RETRY");
     assert.equal(calls.length, 1);
 });
+
+test("ensureSessionToken: an exchange that finishes after invalidate is dropped", async () => {
+    store.set("stacknest.token", "PERSISTENT");
+    api.invalidateSessionToken();
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const calls = stubFetch(async () => { await gate; return jsonResponse({ sessionToken: "OLD" }); });
+
+    const inFlight = api.ensureSessionToken();
+    api.invalidateSessionToken();
+    release();
+
+    assert.equal(await inFlight, null);
+    assert.equal(api.currentSessionToken(), null);
+
+    // A new exchange starts instead of reusing the dropped one.
+    stubFetch(() => jsonResponse({ sessionToken: "NEW" }));
+    assert.equal(await api.ensureSessionToken(), "NEW");
+    assert.equal(calls.length, 1);
+});
+
+test("ensureSessionToken: a dropped exchange does not clear a newer one in flight", async () => {
+    store.set("stacknest.token", "PERSISTENT");
+    api.invalidateSessionToken();
+    let releaseOld;
+    const oldGate = new Promise((r) => { releaseOld = r; });
+    stubFetch(async () => { await oldGate; return jsonResponse({ sessionToken: "OLD" }); });
+    const oldFlight = api.ensureSessionToken();
+    api.invalidateSessionToken();
+
+    let releaseNew;
+    const newGate = new Promise((r) => { releaseNew = r; });
+    const calls = stubFetch(async () => { await newGate; return jsonResponse({ sessionToken: "NEW" }); });
+    const newFlight = api.ensureSessionToken();
+    releaseOld();
+    await oldFlight;
+    // Joining now must share the newer exchange, not start a third one.
+    const joined = api.ensureSessionToken();
+    releaseNew();
+    assert.equal(await newFlight, "NEW");
+    assert.equal(await joined, "NEW");
+    assert.equal(calls.length, 1);
+});

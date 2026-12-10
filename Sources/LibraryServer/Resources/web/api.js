@@ -20,36 +20,46 @@ export function hasDeviceToken() {
 // 永続トークンを載せるとブラウザ履歴やプロキシログに残る。メモリのみで保持し永続化しない。
 let sessionTokenValue = null;
 let sessionTokenPromise = null;
+// invalidateSessionToken で進む世代。交換の途中で世代が変わったら、その交換の結果は捨てる。
+let sessionGeneration = 0;
 
 /// 現在保持している短命トークン（未取得なら null）。URL 組み立て前に ensureSessionToken() を待つこと。
 export function currentSessionToken() { return sessionTokenValue; }
+
+async function exchangeSessionToken(generation) {
+    try {
+        const res = await fetch("/api/v1/session", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${deviceToken() || ""}` },
+        });
+        if (!res.ok) return null;
+        const body = await res.json();
+        if (generation !== sessionGeneration) return null;
+        sessionTokenValue = body.sessionToken || null;
+        return sessionTokenValue;
+    } catch {
+        return null;   // 取得失敗時は呼び出し側が従来どおり動けるよう null を返す
+    }
+}
 
 /// 短命トークンを取得する。同時呼び出しは 1 本の交換にまとめる。
 export async function ensureSessionToken() {
     if (sessionTokenValue) return sessionTokenValue;
     if (!sessionTokenPromise) {
-        sessionTokenPromise = (async () => {
-            try {
-                const res = await fetch("/api/v1/session", {
-                    method: "POST",
-                    headers: { Authorization: `Bearer ${deviceToken() || ""}` },
-                });
-                if (!res.ok) return null;
-                const body = await res.json();
-                sessionTokenValue = body.sessionToken || null;
-                return sessionTokenValue;
-            } catch {
-                return null;   // 取得失敗時は呼び出し側が従来どおり動けるよう null を返す
-            } finally {
-                sessionTokenPromise = null;
-            }
-        })();
+        const p = exchangeSessionToken(sessionGeneration).finally(() => {
+            if (sessionTokenPromise === p) sessionTokenPromise = null;
+        });
+        sessionTokenPromise = p;
     }
     return sessionTokenPromise;
 }
 
-/// 期限切れ（401）を検出したら捨てて次回再取得させる。
-export function invalidateSessionToken() { sessionTokenValue = null; }
+/// 期限切れ（401）・片付けのときに捨てて次回再取得させる。進行中の交換の結果も捨てる。
+export function invalidateSessionToken() {
+    sessionTokenValue = null;
+    sessionTokenPromise = null;
+    sessionGeneration += 1;
+}
 registerResetHook(invalidateSessionToken);
 
 export function libToken(uuid) { return sessionStorage.getItem(`stacknest.libtoken.${uuid}`); }

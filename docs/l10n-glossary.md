@@ -166,6 +166,8 @@ App の文字列カタログは **1 つの日本語キーに 1 つの英訳**し
 | 変更（サーバ名の変更シートのボタン） | Rename | キー `remote.server.rename`（§5）。ロック設定の「変更」ボタンは Change のまま |
 | ペアリング | Pairing | |
 | この端末のペアリングを解除／解除する（Web） | Unpair This Device／Unpair | 確かめのボタンは Unpair、やめるは Cancel |
+| この端末のペアリングを切り替えますか？／切り替える／もう一度（Web） | Switch this device to a different pairing?／Switch／Try Again | 新しい鍵を確かめる画面 |
+| 読むだけ／編集／管理（Web の tier の表示名） | View Only／Can Edit／Admin | App の「閲覧のみ／編集可／管理者」と同じ訳 |
 | 配信インジケータ | Broadcast Indicator | |
 | ロック解除（パスワードロックを外す操作） | Remove Lock | 生体認証・Apple Watch によるセッションの「解錠」（Unlock）とは別物 |
 | パスワードロックを設定する（トグル） | Lock This Library with a Password | |
