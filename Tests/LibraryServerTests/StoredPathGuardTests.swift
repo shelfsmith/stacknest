@@ -173,7 +173,84 @@ struct StoredPathGuardTests {
         }
     }
 
+    /// 原本が無い（確かめでは断らない）行は、manifest とページが今どおり 500（断った行の 404 と区別する）。
+    @Test func missingFileKeepsServerErrorOnManifestAndPages() async throws {
+        let fixture = try TestLibraryFixture(name: "MissingFile", bookCount: 0)
+        defer { fixture.cleanup() }
+        let gone = fixture.outsideDirectory.appendingPathComponent("gone.zip")
+        let bookID = try insertRow(fixture, path: gone.path)
+        let lib = fixture.servedLibrary()
+        let app = app([lib])
+        let base = "/api/v1/libraries/\(lib.uuid)/books/\(bookID)"
+        for suffix in ["/manifest", "/pages/0"] {
+            #expect(try await status(app, base + suffix) == .internalServerError, "\(suffix)")
+        }
+    }
+
+    /// 形式は、リンクの先の実体のファイル名で決まる: 拡張子の無いファイルを指す `x.pdf` のリンクは `/file` で返さない。
+    @Test func fileUsesExtensionOfLinkedFile() async throws {
+        let fixture = try TestLibraryFixture(name: "LinkedExt", bookCount: 0)
+        defer { fixture.cleanup() }
+        let pdf = try #require(Bundle.module.url(forResource: "1page", withExtension: "pdf", subdirectory: "Fixtures"))
+        let target = fixture.outsideDirectory.appendingPathComponent("blob")
+        try FileManager.default.copyItem(at: pdf, to: target)
+        let link = fixture.outsideDirectory.appendingPathComponent("x.pdf")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let bookID = try insertRow(fixture, path: link.path)
+        let lib = fixture.servedLibrary()
+        let app = app([lib])
+        #expect(try await status(app, "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/file") == .notFound)
+    }
+
     // MARK: - trash
+
+    /// 行のパスの最後がリンクなら、ゴミ箱へ移すのはリンクで、リンクの先のファイルは残る。
+    /// 取り消すと、リンクが元の場所に戻る。
+    @Test func trashMovesLinkAndRestorePutsItBack() async throws {
+        let fixture = try TestLibraryFixture(name: "TrashLink", bookCount: 0)
+        defer { fixture.cleanup() }
+        let watched = fixture.outsideDirectory.appendingPathComponent("W")
+        try FileManager.default.createDirectory(at: watched, withIntermediateDirectories: true)
+        try setWatchedFolders(fixture, [watched])
+        let target = fixture.outsideDirectory.appendingPathComponent("elsewhere/real.zip")
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: try fixture.copyFixtureZipOutside(named: "three_pages"), to: target)
+        let link = watched.appendingPathComponent("link.zip")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let bookID = try insertRow(fixture, path: link.path)
+        let recorder = try TrashRecorder(bin: fixture.outsideDirectory.appendingPathComponent("bin"))
+        let lib = fixture.servedLibrary()
+        let app = app([lib], trashFile: recorder.trash)
+        let isLink: @Sendable (URL) -> Bool = { url in
+            (try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeSymbolicLink
+        }
+        try await app.test(.router) { client in
+            let dto = try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)?trash=true", method: .delete,
+                headers: [.authorization: "Bearer W"]
+            ) { response in
+                #expect(response.status == .ok)
+                return try JSONDecoder().decode(BookRestoreDTO.self, from: Data(buffer: response.body))
+            }
+            #expect(!isLink(link))
+            #expect(FileManager.default.fileExists(atPath: target.path))
+            let expected = try #require(BookFileGuard.existingResolvedEntry(watched.path)).appendingPathComponent("link.zip").path
+            #expect(recorder.paths == [expected])
+
+            let body = try JSONEncoder().encode([dto])
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/books/restore", method: .post,
+                headers: [.authorization: "Bearer W", .contentType: "application/json"],
+                body: .init(bytes: Array(body))
+            ) { response in
+                #expect(response.status == .ok)
+            }
+        }
+        #expect(isLink(link))
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == target.path)
+        #expect(FileManager.default.fileExists(atPath: target.path))
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == link.path)
+    }
 
     /// 監視フォルダの祖先のディレクトリを指す行はゴミ箱に移さない（403・動かない）。
     @Test func trashRefusesAncestorOfWatchFolder() async throws {

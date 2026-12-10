@@ -66,13 +66,16 @@ public actor BookContentCache {
     /// 呼び出し側（manifest の format 分類）はこれを使う。
     ///
     /// 行のパスは、キャッシュを使う前に毎回 `BookFileGuard.openableURL` で確かめ、断られたら
-    /// `BookContentError.invalidPath` を投げる（ハンドラは今どおり 404 にする）。content は確かめで得た
+    /// `BookFileGuard.Refused` を投げる（ハンドラは 404 にする）。原本が無いときは今どおり
+    /// `BookContentError.invalidPath`（ハンドラは今どおり 500）。content は確かめで得た
     /// 実体のパスで作る。再利用の判定（Basis）と ETag は保存された行の値のまま（変化していない本の ETag を変えない）。
     public func contentAndETag(
         for row: BookRow, libraryUUID: String, servedBundles: [URL]
     ) throws -> (content: any BookContent, etag: String, userExtensions: UserExtensionMap) {
         guard let openable = BookFileGuard.openableURL(for: row, servedBundles: servedBundles) else {
-            throw BookContentError.invalidPath(row.path ?? "(nil)")
+            // A row with no path keeps the previous error; only a refused path is reported as refused.
+            guard row.path?.isEmpty == false else { throw BookContentError.invalidPath(row.path ?? "(nil)") }
+            throw BookFileGuard.Refused()
         }
         let key = "\(libraryUUID)/\(row.id)"
         let now = clock.now

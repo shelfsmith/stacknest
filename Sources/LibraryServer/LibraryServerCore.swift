@@ -1087,16 +1087,20 @@ public struct LibraryServerCore: Sendable {
             if wantTrash {
                 guard let trashFile = self.config.trashFile else { throw HTTPError(.notImplemented) }
                 if row.path != nil {
-                    // 動かすのは確かめた実体。パッケージの中・ライブラリや監視フォルダやほかの本を含むディレクトリは 403。
-                    // 元の場所の記録も実体のパス（restore はそこへ戻す）。
+                    // 動かすのは、親を実体に解いた場所の最後の構成要素（リンクならリンクそのもの）。
+                    // パッケージの中・ライブラリや監視フォルダやほかの本を含むディレクトリは 403。
+                    // 元の場所の記録も動かした場所（restore はそこへ戻す）。
                     let servedBundles = await dataSource.servedBundleURLs()
-                    guard let target = BookFileGuard.openableURL(for: row, servedBundles: servedBundles) else {
+                    guard let target = BookFileGuard.trashTarget(forPath: row.path) else {
                         throw HTTPError(.forbidden)
                     }
-                    // Other books' paths matter only when a directory is moved.
-                    let isDirectory = (try? target.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
-                    let otherBookPaths = isDirectory
-                        ? ((try? lib.db.fetchAllBooks()) ?? []).filter { $0.id != row.id }.compactMap(\.path) : []
+                    // Other books' paths matter only when a real directory is moved; a read failure moves nothing.
+                    let type = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.type] as? FileAttributeType
+                    var otherBookPaths: [String] = []
+                    if type == .typeDirectory {
+                        guard let books = try? lib.db.fetchAllBooks() else { throw HTTPError(.internalServerError) }
+                        otherBookPaths = books.filter { $0.id != row.id }.compactMap(\.path)
+                    }
                     guard BookFileGuard.trashIsAcceptable(
                         target, watchedFolders: Self.storedWatchedFolders(lib: lib).map(\.path),
                         otherBookPaths: otherBookPaths, servedBundles: servedBundles) else {
@@ -2036,7 +2040,7 @@ public struct LibraryServerCore: Sendable {
             // その間にディレクトリが変化しうるため、advertise する版と実際の pageCount が
             // 食い違う可能性があった）。
             let servedBundles = await dataSource.servedBundleURLs()
-            let (content, etag, userExtensions) = try await notFoundOnInvalidPath {
+            let (content, etag, userExtensions) = try await notFoundWhenRefused {
                 try await contentCache.contentAndETag(for: row, libraryUUID: lib.uuid, servedBundles: servedBundles)
             }
             // 外部ビューアが本ごとの記録の鍵に使う同一性（ViewerBookIdentity のコメント）。
@@ -2083,7 +2087,7 @@ public struct LibraryServerCore: Sendable {
             let n = try context.parameters.require("n", as: Int.self)
             // Finding 2: manifest と同じ理由で、content と book 版 ETag を同じ 1 回の stat から得る。
             let servedBundles = await dataSource.servedBundleURLs()
-            let (content, bookVersion, _) = try await notFoundOnInvalidPath {
+            let (content, bookVersion, _) = try await notFoundWhenRefused {
                 try await contentCache.contentAndETag(for: row, libraryUUID: lib.uuid, servedBundles: servedBundles)
             }
             let maxw = request.uri.queryParameters.get("maxw", as: Int.self)
@@ -2264,7 +2268,7 @@ public struct LibraryServerCore: Sendable {
             // ページ範囲は下限だけでなく上限も検証する。上限未チェックだと edit 権限で範囲外
             // index の book_page_layout 行を無制限に溜められ、manifest も肥大化する（G17 Codex Medium）。
             let servedBundles = await self.dataSource.servedBundleURLs()
-            let content = try await notFoundOnInvalidPath {
+            let content = try await notFoundWhenRefused {
                 try await self.contentCache.content(for: row, libraryUUID: lib.uuid, servedBundles: servedBundles)
             }
             let pageCount = try await content.pageCount
@@ -2655,11 +2659,11 @@ public struct LibraryServerCore: Sendable {
     }
 }
 
-/// 行のパスを開けない（開く前の確かめで断られた・原本が無い）ときの `BookContentError.invalidPath` を 404 にする。
-private func notFoundOnInvalidPath<T: Sendable>(_ body: () async throws -> T) async throws -> T {
+/// 開く前の確かめで断った行（`BookFileGuard.Refused`）を 404 にする。原本が無いなどのほかのエラーはそのまま。
+private func notFoundWhenRefused<T: Sendable>(_ body: () async throws -> T) async throws -> T {
     do {
         return try await body()
-    } catch BookContentError.invalidPath(_) {
+    } catch is BookFileGuard.Refused {
         throw HTTPError(.notFound)
     }
 }

@@ -159,6 +159,22 @@ enum BookFileGuard {
         return target
     }
 
+    /// 開く前の確かめで断ったことを表すエラー（ハンドラは 404 にする）。原本が無いときの
+    /// `BookContentError.invalidPath` とは区別する。
+    struct Refused: Error, Sendable {}
+
+    /// ゴミ箱へ移す対象の場所: 保存されたパスの親を実体に解き、最後の構成要素をそのまま足したもの。
+    /// 最後の構成要素がリンクならリンクそのもの（リンクの先は動かさない）、そうでなければ実体と同じ。
+    /// 絶対パスでない・空・最後の構成要素が `.` か `..` なら nil。
+    static func trashTarget(forPath path: String?) -> URL? {
+        guard let path, path.hasPrefix("/") else { return nil }
+        let last = (path as NSString).lastPathComponent
+        guard !last.isEmpty, last != "/", last != ".", last != ".." else { return nil }
+        let parent = (path as NSString).deletingLastPathComponent
+        guard let resolvedParent = existingResolvedEntry(parent) ?? resolved(parent) else { return nil }
+        return resolvedParent.appendingPathComponent(last)
+    }
+
     /// 原本をそのまま返してよければ、その実体の URL。`openableURL` に加えて、通常のファイルで、本として読めること。
     static func downloadableURL(for row: BookRow, servedBundles: [URL],
                                 userExtensions: UserExtensionMap) async -> URL? {
@@ -167,15 +183,17 @@ enum BookFileGuard {
         return target
     }
 
-    /// ゴミ箱へ移してよいなら true。`resolved` は `openableURL` が返した実体。
-    /// ファイルなら `openableURL` の確かめと同じ（ここではパッケージの中でないこと）。ディレクトリなら加えて:
+    /// ゴミ箱へ移してよいなら true。`target` は `trashTarget(forPath:)` が返した場所（動かす対象そのもの）。
+    /// 常に、パッケージの中でないこと。その場所が（リンクでない）ディレクトリなら加えて:
     /// ライブラリのパッケージ（`.stacknest`・配信中の書庫）を含まない・監視フォルダ自身でもその祖先でもない・
     /// ほかの本のパスの祖先でもない。どの比較も両辺を解いて、構成要素を畳んで行う。
-    static func trashIsAcceptable(_ resolved: URL, watchedFolders: [String], otherBookPaths: [String],
+    static func trashIsAcceptable(_ target: URL, watchedFolders: [String], otherBookPaths: [String],
                                   servedBundles: [URL]) -> Bool {
-        if isInsideLibraryPackage(resolved, servedBundles: servedBundles) { return false }
-        guard (try? resolved.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { return true }
-        let directory = foldedComponents(resolved)
+        if isInsideLibraryPackage(target, servedBundles: servedBundles) { return false }
+        // Only a real directory (not a link to one) carries the reverse checks; moving a link leaves its target alone.
+        let type = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.type] as? FileAttributeType
+        guard type == .typeDirectory else { return true }
+        let directory = foldedComponents(target)
         // A watched folder that is this directory or below it.
         for folder in watchedFolders {
             guard let target = existingResolvedEntry(folder) ?? Self.resolved(folder) else { continue }
@@ -191,7 +209,7 @@ enum BookFileGuard {
             guard let target = existingResolvedEntry(path) ?? Self.resolved(path) else { continue }
             if isPrefix(directory, of: foldedComponents(target), strictly: true) { return false }
         }
-        return !containsLibraryPackage(resolved)
+        return !containsLibraryPackage(target)
     }
 
     /// `directory` の下のどこかに、拡張子が畳んで `stacknest` の項目があれば true（リンクはたどらない）。
