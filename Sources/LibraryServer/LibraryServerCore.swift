@@ -855,9 +855,11 @@ public struct LibraryServerCore: Sendable {
         // G12b-3c S5: BookRow ⇄ BookRestoreDTO 変換ヘルパ（DELETE 応答／POST books/restore の body で共用）。
         // coverCropRect は x/y/w/h、pageDirection は directionString(_:) と同じ "ltr"/"rtl" 文字列、
         // Date は epoch 秒に写像する（LibraryRequestContext の .iso8601 デコーダ/エンコーダの影響を受けないため）。
-        @Sendable func makeBookRestoreDTO(row: BookRow, hasCover: Bool) -> BookRestoreDTO {
+        // path は revealPath のときだけ載せる（ホストの上の本の場所は admin にだけ返す）。
+        @Sendable func makeBookRestoreDTO(row: BookRow, hasCover: Bool, revealPath: Bool) -> BookRestoreDTO {
             BookRestoreDTO(
-                id: row.id, title: row.title, author: row.author, genre: row.genre, path: row.path,
+                id: row.id, title: row.title, author: row.author, genre: row.genre,
+                path: revealPath ? row.path : nil,
                 dateAdded: row.dateAdded.timeIntervalSince1970,
                 playDate: row.playDate?.timeIntervalSince1970,
                 bookType: row.bookType, fileType: row.fileType, pages: row.pages,
@@ -1137,7 +1139,8 @@ public struct LibraryServerCore: Sendable {
             // 行が消えるので全リロード通知（削除済み本は onBookChanged で扱えない）。
             self.notifyStructureChanged(lib.uuid)
             // G12b-3c S5: リモート undo のため、削除した行を BookRestoreDTO として返す（200＋body）。
-            return makeBookRestoreDTO(row: row, hasCover: hadCover)
+            // path は admin のときだけ（edit は restore できないので要らない）。
+            return makeBookRestoreDTO(row: row, hasCover: hadCover, revealPath: context.tier >= .admin)
         }
         // G12b-3c S5: リモート undo（削除の取り消し）。DELETE が返した BookRestoreDTO 配列をそのまま渡すと
         // restoreBook が同じ id で再挿入する。G16 A3 セキュリティ修正: trash=true 削除でファイルが
@@ -1431,9 +1434,11 @@ public struct LibraryServerCore: Sendable {
                 customBookTypeLabels: body.customBookTypeLabels.filter { !$0.value.isEmpty })
         }
         // A2: 監視フォルダ設定の取得（R 可）。G12b-2c: subfolderMode ＋ presets を同梱。
-        api.get("libraries/:lib/watch-config") { request, context in
+        // admin 以外には path を表示名（最後の要素）に、baseline を空にして返す。
+        api.get("libraries/:lib/watch-config") { [config] request, context in
             let lib = try await resolver.resolveLibrary(request, context)
-            return try Self.buildWatchConfigDTO(lib: lib)
+            return try Self.buildWatchConfigDTO(lib: lib, revealPaths: context.tier >= .admin,
+                                                pathOperationsAllowed: config.allowsPathOperations())
         }
         // A2: 監視フォルダ設定の更新（RW）。blind-replace ではなく id マージ:
         // 既存 id は baseline をサーバ保持・編集反映／新規 id とパスを変えた id はパス検証＋baseline スキャン／
@@ -2645,7 +2650,10 @@ public struct LibraryServerCore: Sendable {
     }
 
     /// G12b-2c: GET/PUT 応答用に現在の監視設定を DTO 化する（folders に subfolderMode 反映＋presets 同梱）。
-    static func buildWatchConfigDTO(lib: ServedLibrary) throws -> WatchConfigDTO {
+    /// `revealPaths` が false のときは path を表示名（最後の要素）に、baseline を空にする（admin 以外への GET）。
+    /// `pathOperationsAllowed` は GET の応答にだけ載せる（PUT の応答は nil）。
+    static func buildWatchConfigDTO(lib: ServedLibrary, revealPaths: Bool = true,
+                                    pathOperationsAllowed: Bool? = nil) throws -> WatchConfigDTO {
         let enabled = ((try? lib.db.getLibrarySetting(key: "folder_watch_enabled")) ?? nil)
             .map { $0 == "1" || $0 == "true" } ?? false
         let foldersJSON = (try? lib.db.getLibrarySetting(key: "watched_folders")) ?? nil
@@ -2655,13 +2663,16 @@ public struct LibraryServerCore: Sendable {
         let presets: [FilenameFormatPreset] = presetsJSON.flatMap { $0.data(using: .utf8) }
             .flatMap { try? JSONDecoder().decode([FilenameFormatPreset].self, from: $0) } ?? []
         let folderDTOs = folders.map { f in
-            WatchedFolderDTO(id: f.id, path: f.path, enabled: f.enabled, presetID: f.presetID,
-                             baseline: f.baseline,
+            WatchedFolderDTO(id: f.id,
+                             path: revealPaths ? f.path : (f.path as NSString).lastPathComponent,
+                             enabled: f.enabled, presetID: f.presetID,
+                             baseline: revealPaths ? f.baseline : [],
                              subfolderMode: WatchedFolderDTO.SubfolderMode(rawValue: f.subfolderMode.rawValue) ?? .topLevelOnly)
         }
         // G55: 名前は保存値のまま送る（訳さない）。Accept-Language で JSON が変わらないように。
         let presetDTOs = presets.map { FilenameFormatPresetDTO(id: $0.id, name: $0.storedOrFormatName) }
-        return WatchConfigDTO(enabled: enabled, folders: folderDTOs, presets: presetDTOs)
+        return WatchConfigDTO(enabled: enabled, folders: folderDTOs, presets: presetDTOs,
+                              pathOperationsAllowed: pathOperationsAllowed)
     }
 }
 

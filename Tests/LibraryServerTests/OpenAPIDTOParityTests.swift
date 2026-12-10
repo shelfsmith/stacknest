@@ -249,7 +249,8 @@ struct OpenAPIDTOParityTests {
         let spec = try specText()
         let folder = WatchedFolderDTO(id: "f", path: "/w", enabled: true, presetID: "p",
                                       baseline: ["/w/a.zip"], subfolderMode: .archive)
-        let config = try object(WatchConfigDTO(enabled: true, folders: [folder], presets: [fullPreset()]))
+        let config = try object(WatchConfigDTO(enabled: true, folders: [folder], presets: [fullPreset()],
+                                                       pathOperationsAllowed: true))
         expectKeys(config.keys, in: "WatchConfigDTO", spec: spec)
         expectNestedKeys(config, "folders", in: "WatchedFolderDTO", spec: spec)
         expectNestedKeys(config, "presets", in: "FilenameFormatPresetDTO", spec: spec)

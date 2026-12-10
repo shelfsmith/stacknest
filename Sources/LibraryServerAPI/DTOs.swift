@@ -754,8 +754,12 @@ public struct WatchConfigDTO: Codable, Sendable {
     public var folders: [WatchedFolderDTO]
     /// GET 専用。ライブラリの命名プリセット一覧（リモート Picker の名前表示用）。PUT では無視。
     public var presets: [FilenameFormatPresetDTO]?
-    public init(enabled: Bool, folders: [WatchedFolderDTO], presets: [FilenameFormatPresetDTO]? = nil) {
+    /// GET 専用。ファイルの場所を指定する操作（フォルダの追加・パスの変更）がこの口で許されているか。PUT では無視。
+    public var pathOperationsAllowed: Bool?
+    public init(enabled: Bool, folders: [WatchedFolderDTO], presets: [FilenameFormatPresetDTO]? = nil,
+                pathOperationsAllowed: Bool? = nil) {
         self.enabled = enabled; self.folders = folders; self.presets = presets
+        self.pathOperationsAllowed = pathOperationsAllowed
     }
 }
 

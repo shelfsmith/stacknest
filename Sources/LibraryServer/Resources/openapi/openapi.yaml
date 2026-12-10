@@ -202,6 +202,7 @@ components:
           type: [string, 'null']
         path:
           type: [string, 'null']
+          description: サーバの上の本のファイルのパス。DELETE の応答では admin のときだけ入る（admin 以外では null）
         dateAdded:
           type: number
         playDate:
@@ -1158,6 +1159,9 @@ components:
           items:
             $ref: '#/components/schemas/FilenameFormatPresetDTO'
           description: 応答だけ。書庫のファイル名の書式のプリセット（id と name だけ。format は省く）。PUT の本文では読まない
+        pathOperationsAllowed:
+          type: boolean
+          description: GET の応答だけ。ファイルの場所を指定する操作（フォルダの追加・パスの変更）がこの口で許されているか（`GET /me` と同じ値）。PUT の応答には無く、本文では読まない
 
     WatchedFolderDTO:
       type: object
@@ -1168,7 +1172,7 @@ components:
           type: string
         path:
           type: string
-          description: サーバの上のフォルダの絶対パス
+          description: サーバの上のフォルダの絶対パス。GET の応答では admin 以外には表示名（パスの最後の要素）
         enabled:
           type: boolean
         presetID:
@@ -1178,7 +1182,7 @@ components:
           type: array
           items:
             type: string
-          description: 足した時点で既にあったファイルのパス（取り込まない）。サーバが持つ値で、PUT の本文の値は使わない
+          description: 足した時点で既にあったファイルのパス（取り込まない）。サーバが持つ値で、PUT の本文の値は使わない。GET の応答では admin 以外には空
         subfolderMode:
           type: string
           enum: [topLevelOnly, archive, recurse]
@@ -2577,7 +2581,7 @@ paths:
           description: true で実ファイルをゴミ箱へ（サーバサポート外は 501）
       responses:
         '200':
-          description: 削除した行（リモートの undo 用。`POST /libraries/{lib}/books/restore` の本文にそのまま使える）
+          description: 削除した行（リモートの undo 用。`POST /libraries/{lib}/books/restore` の本文にそのまま使える）。`path` は admin のときだけ入り、admin 以外では null
           content:
             application/json:
               schema:
@@ -3191,7 +3195,8 @@ paths:
       summary: 監視フォルダの設定の取得
       description: |
         監視フォルダの ON・OFF と、フォルダの一覧（サーバの上の絶対パス・取り込まない既存のファイルのパス〔baseline〕を含む）を返す。
-        書庫のファイル名の書式のプリセット（id と name）も添える。
+        admin 以外には、`path` をフォルダの表示名（パスの最後の要素）にし、`baseline` を空にして返す。
+        書庫のファイル名の書式のプリセット（id と name）と、ファイルの場所を指定する操作（フォルダの追加・パスの変更）がこの口で許されているか（`pathOperationsAllowed`）も添える。
         施錠した書庫では書庫の鍵（`X-Library-Token`）が要る。
       tags: [Settings]
       operationId: getWatchConfig

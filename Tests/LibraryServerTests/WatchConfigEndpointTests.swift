@@ -595,4 +595,71 @@ struct WatchConfigEndpointTests {
         #expect(status == .badRequest)
         #expect(try stored(fixture).first?.path.utf8.elementsEqual(composed.utf8) == true)
     }
+
+    // MARK: - folder locations in the GET response depend on the tier
+
+    private func getWatchConfig(_ app: some ApplicationProtocol, uuid: String, token: String) async throws -> WatchConfigDTO {
+        try await app.test(.router) { client in
+            try await client.execute(
+                uri: "/api/v1/libraries/\(uuid)/watch-config", method: .get,
+                headers: [.authorization: "Bearer \(token)"]
+            ) { response in
+                #expect(response.status == .ok)
+                return try JSONDecoder().decode(WatchConfigDTO.self, from: Data(buffer: response.body))
+            }
+        }
+    }
+
+    /// A read key sees only the folder's last path component and no baseline.
+    @Test func readKeySeesFolderNameOnly() async throws {
+        let fixture = try TestLibraryFixture(name: "WCReadName", bookCount: 0)
+        defer { fixture.cleanup() }
+        try store(fixture, [WatchedFolder(id: "f1", path: "/tmp/somewhere/inbox", enabled: true,
+                                          baseline: ["/tmp/somewhere/inbox/a.zip"])])
+        let dto = try await getWatchConfig(makeApp(fixture: fixture), uuid: fixture.servedLibrary().uuid, token: "R")
+        #expect(dto.folders.count == 1)
+        #expect(dto.folders[0].path == "inbox")
+        #expect(dto.folders[0].baseline.isEmpty)
+        #expect(dto.folders[0].id == "f1")
+    }
+
+    /// An edit key is not admin either: folder name only.
+    @Test func editKeySeesFolderNameOnly() async throws {
+        let fixture = try TestLibraryFixture(name: "WCEditName", bookCount: 0)
+        defer { fixture.cleanup() }
+        try store(fixture, [WatchedFolder(id: "f1", path: "/tmp/somewhere/inbox", enabled: true,
+                                          baseline: ["/tmp/somewhere/inbox/a.zip"])])
+        let dto = try await getWatchConfig(makeApp(fixture: fixture), uuid: fixture.servedLibrary().uuid, token: "W")
+        #expect(dto.folders[0].path == "inbox")
+        #expect(dto.folders[0].baseline.isEmpty)
+    }
+
+    /// An admin sees the full path and the baseline.
+    @Test func adminSeesFullPath() async throws {
+        let fixture = try TestLibraryFixture(name: "WCAdminFull", bookCount: 0)
+        defer { fixture.cleanup() }
+        try store(fixture, [WatchedFolder(id: "f1", path: "/tmp/somewhere/inbox", enabled: true,
+                                          baseline: ["/tmp/somewhere/inbox/a.zip"])])
+        let dto = try await getWatchConfig(makeApp(fixture: fixture, adminTier: true),
+                                           uuid: fixture.servedLibrary().uuid, token: "W")
+        #expect(dto.folders[0].path == "/tmp/somewhere/inbox")
+        #expect(dto.folders[0].baseline == ["/tmp/somewhere/inbox/a.zip"])
+    }
+
+    /// The GET response reports whether path operations are allowed on this listener.
+    @Test func watchConfigReportsPathOperations() async throws {
+        let fixture = try TestLibraryFixture(name: "WCReportsPathOps", bookCount: 0)
+        defer { fixture.cleanup() }
+        let uuid = fixture.servedLibrary().uuid
+        let closed = LibraryServerCore(
+            config: .init(port: 0, token: "R", editToken: "W", adminTier: true),
+            dataSource: StaticLibraryDataSource(libraries: [fixture.servedLibrary()])
+        ).buildApplication()
+        #expect(try await getWatchConfig(closed, uuid: uuid, token: "R").pathOperationsAllowed == false)
+        let open = LibraryServerCore(
+            config: fixture.openConfig(),
+            dataSource: StaticLibraryDataSource(libraries: [fixture.servedLibrary()])
+        ).buildApplication()
+        #expect(try await getWatchConfig(open, uuid: uuid, token: "R").pathOperationsAllowed == true)
+    }
 }

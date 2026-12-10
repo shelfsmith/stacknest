@@ -897,4 +897,40 @@ struct BookRestoreEndpointTests {
         #expect(result.restoredIDs == [503])
         #expect(try fx.db.fetchBook(id: 503)?.path == nil)
     }
+
+    // MARK: - book location in the DELETE response depends on the tier
+
+    private func deleteFirstBook(adminTier: Bool, name: String) async throws -> (BookRestoreDTO, String?) {
+        let fx = try TestLibraryFixture(name: name, bookCount: 1)
+        defer { fx.cleanup() }
+        let lib = fx.servedLibrary()
+        let id = try #require(fx.db.fetchAllBooks().first?.id)
+        try fx.db.updateBookPath(id: id, newPath: fx.outsideDirectory.appendingPathComponent("book.zip").path)
+        let row = try #require(try fx.db.fetchBook(id: id))
+        let app = makeApp(fixture: fx, adminTier: adminTier)
+        let dto: BookRestoreDTO = try await app.test(.router) { client in
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/books/\(row.id)", method: .delete,
+                headers: [.authorization: "Bearer W"]
+            ) { response in
+                #expect(response.status == .ok)
+                return try JSONDecoder().decode(BookRestoreDTO.self, from: Data(buffer: response.body))
+            }
+        }
+        return (dto, row.path)
+    }
+
+    /// An edit-tier delete answers without the book's path.
+    @Test func editDeleteOmitsPath() async throws {
+        let (dto, original) = try await deleteFirstBook(adminTier: false, name: "DeleteEditPath")
+        #expect(original != nil)
+        #expect(dto.path == nil)
+    }
+
+    /// An admin delete keeps the book's path in the answer (needed to restore).
+    @Test func adminDeleteIncludesPath() async throws {
+        let (dto, original) = try await deleteFirstBook(adminTier: true, name: "DeleteAdminPath")
+        #expect(original != nil)
+        #expect(dto.path == original)
+    }
 }
