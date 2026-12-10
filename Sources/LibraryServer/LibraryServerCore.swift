@@ -477,6 +477,10 @@ public struct LibraryServerCore: Sendable {
     /// 振る舞いは buildApplication() の中にあったときと同じ。
     func buildRouter() -> Router<LibraryRequestContext> {
         let router = Router(context: LibraryRequestContext.self)
+        // 保護のヘッダは全応答（エラーを含む）に付けるため、最初の中間処理として登録する。
+        // API の説明（Redoc）の道だけ緩い CSP にする。
+        router.add(middleware: SecurityHeadersMiddleware(
+            relaxedPaths: config.apiOnly ? ["/docs", "/"] : ["/docs"]))
         // G55: エラー文などの言語をリクエストの Accept-Language で決める（認証より前に置く）。
         router.add(middleware: LanguageMiddleware())
         // /server/info は認証不要（ペアリング前の到達性確認用）。
@@ -2537,7 +2541,7 @@ public struct LibraryServerCore: Sendable {
                 searchForIndexHtml: true))
         }
         // OpenAPI 仕様 + Redoc アセット配信（認証不要・ライブラリデータを含まない公開仕様）。
-        // /openapi.yaml, /docs.html, /redoc.standalone.js を直接ルート登録し認証バイパスを明示。
+        // /openapi.yaml, /docs, /redoc.standalone.js を直接ルート登録し認証バイパスを明示。
         if let openapiDir = Bundle.module.url(forResource: "openapi", withExtension: nil) {
             @Sendable func serveFile(_ fileURL: URL, contentType: String) -> @Sendable (Request, LibraryRequestContext) async throws -> Response {
                 { _, _ in
