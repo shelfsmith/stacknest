@@ -1097,12 +1097,17 @@ public struct LibraryServerCore: Sendable {
                     // Other books' paths matter only when a real directory is moved; a read failure moves nothing.
                     let type = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.type] as? FileAttributeType
                     var otherBookPaths: [String] = []
+                    var watchedFolders: [String] = []
                     if type == .typeDirectory {
-                        guard let books = try? lib.db.fetchAllBooks() else { throw HTTPError(.internalServerError) }
+                        guard let books = try? lib.db.fetchAllBooks(),
+                              let folders = try? Self.readWatchedFolders(lib: lib) else {
+                            throw HTTPError(.internalServerError)
+                        }
                         otherBookPaths = books.filter { $0.id != row.id }.compactMap(\.path)
+                        watchedFolders = folders.map(\.path)
                     }
                     guard BookFileGuard.trashIsAcceptable(
-                        target, watchedFolders: Self.storedWatchedFolders(lib: lib).map(\.path),
+                        target, watchedFolders: watchedFolders,
                         otherBookPaths: otherBookPaths, servedBundles: servedBundles) else {
                         throw HTTPError(.forbidden)
                     }
@@ -1187,9 +1192,10 @@ public struct LibraryServerCore: Sendable {
                     // DB-only 削除〕などは握り潰し／スキップし、DB 復元自体は成立させる＝
                     // ここで throw しない）。移動元/移動先は trashTracker 自身の記録のみを使うため
                     // dto.path の安全性に関わらず正しい場所へ戻る。
+                    // 有無はリンクをたどらずに見る（相対・先の無いリンクも戻し、元の場所のリンクは占有とみなす）。
                     if let entry = await self.trashTracker.take(uuid: lib.uuid, bookID: dto.id),
-                       FileManager.default.fileExists(atPath: entry.trashedURL.path),
-                       !FileManager.default.fileExists(atPath: entry.originalPath) {
+                       Self.entryExists(atPath: entry.trashedURL.path),
+                       !Self.entryExists(atPath: entry.originalPath) {
                         try? FileManager.default.moveItem(atPath: entry.trashedURL.path, toPath: entry.originalPath)
                     }
                     // G12b-3d smoke fix: ローカル undo（DB 復元＋file regenerate）と parity。
@@ -2763,6 +2769,18 @@ extension LibraryServerCore {
     }
 
     /// 保存してある監視フォルダ（watched_folders 設定）。読めなければ空。
+    /// 監視フォルダの設定を読む。設定が無ければ空。読めない・解釈できないときは投げる
+    /// （ファイルを動かす前の確かめで使う。空とみなして確かめを素通りしないため）。
+    static func readWatchedFolders(lib: ServedLibrary) throws -> [WatchedFolder] {
+        guard let json = try lib.db.getLibrarySetting(key: "watched_folders") else { return [] }
+        return try JSONDecoder().decode([WatchedFolder].self, from: Data(json.utf8))
+    }
+
+    /// その場所に何か（リンクそのものを含む）があれば true。リンクはたどらない。
+    static func entryExists(atPath path: String) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: path)) != nil
+    }
+
     static func storedWatchedFolders(lib: ServedLibrary) -> [WatchedFolder] {
         let json = (try? lib.db.getLibrarySetting(key: "watched_folders")) ?? nil
         return json.flatMap { $0.data(using: .utf8) }

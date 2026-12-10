@@ -205,8 +205,9 @@ struct StoredPathGuardTests {
     // MARK: - trash
 
     /// 行のパスの最後がリンクなら、ゴミ箱へ移すのはリンクで、リンクの先のファイルは残る。
-    /// 取り消すと、リンクが元の場所に戻る。
-    @Test func trashMovesLinkAndRestorePutsItBack() async throws {
+    /// 取り消すと、リンクが元の場所に戻る（絶対パスのリンクも、相対パスのリンクも）。
+    @Test(arguments: [false, true])
+    func trashMovesLinkAndRestorePutsItBack(relative: Bool) async throws {
         let fixture = try TestLibraryFixture(name: "TrashLink", bookCount: 0)
         defer { fixture.cleanup() }
         let watched = fixture.outsideDirectory.appendingPathComponent("W")
@@ -216,9 +217,11 @@ struct StoredPathGuardTests {
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: try fixture.copyFixtureZipOutside(named: "three_pages"), to: target)
         let link = watched.appendingPathComponent("link.zip")
-        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let destination = relative ? "../elsewhere/real.zip" : target.path
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: destination)
         let bookID = try insertRow(fixture, path: link.path)
-        let recorder = try TrashRecorder(bin: fixture.outsideDirectory.appendingPathComponent("bin"))
+        // The bin sits at a different depth, so a relative link does not resolve once it is there.
+        let recorder = try TrashRecorder(bin: fixture.outsideDirectory.appendingPathComponent("bin/a/b"))
         let lib = fixture.servedLibrary()
         let app = app([lib], trashFile: recorder.trash)
         let isLink: @Sendable (URL) -> Bool = { url in
@@ -247,7 +250,7 @@ struct StoredPathGuardTests {
             }
         }
         #expect(isLink(link))
-        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == target.path)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == destination)
         #expect(FileManager.default.fileExists(atPath: target.path))
         #expect(try fixture.db.fetchBook(id: bookID)?.path == link.path)
     }
@@ -322,6 +325,60 @@ struct StoredPathGuardTests {
         #expect(try await status(app, uri, method: .delete) == .forbidden)
         #expect(recorder.paths.isEmpty)
         #expect(FileManager.default.fileExists(atPath: inner.path))
+        #expect(try fixture.db.fetchBook(id: bookID) != nil)
+    }
+
+    /// 取り消しのとき、元の場所に（先の無いリンクを含めて）何かがあれば、ゴミ箱の項目を戻さない。
+    @Test func restoreLeavesTrashedEntryWhenOriginalLocationIsTaken() async throws {
+        let fixture = try TestLibraryFixture(name: "TrashTaken", bookCount: 0)
+        defer { fixture.cleanup() }
+        let watched = fixture.outsideDirectory.appendingPathComponent("W")
+        let file = watched.appendingPathComponent("a.zip")
+        try FileManager.default.createDirectory(at: watched, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: try fixture.copyFixtureZipOutside(named: "three_pages"), to: file)
+        try setWatchedFolders(fixture, [watched])
+        let bookID = try insertRow(fixture, path: file.path)
+        let recorder = try TrashRecorder(bin: fixture.outsideDirectory.appendingPathComponent("bin"))
+        let lib = fixture.servedLibrary()
+        let app = app([lib], trashFile: recorder.trash)
+        try await app.test(.router) { client in
+            let dto = try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)?trash=true", method: .delete,
+                headers: [.authorization: "Bearer W"]
+            ) { response in
+                try JSONDecoder().decode(BookRestoreDTO.self, from: Data(buffer: response.body))
+            }
+            // Something now occupies the original location: a link with no target.
+            try FileManager.default.createSymbolicLink(atPath: file.path, withDestinationPath: "missing-target")
+            let body = try JSONEncoder().encode([dto])
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/books/restore", method: .post,
+                headers: [.authorization: "Bearer W", .contentType: "application/json"],
+                body: .init(bytes: Array(body))
+            ) { response in
+                #expect(response.status == .ok)
+            }
+        }
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: file.path) == "missing-target")
+        let binEntries = try FileManager.default.contentsOfDirectory(atPath: recorder.bin.path)
+        #expect(binEntries.count == 1)
+    }
+
+    /// 監視フォルダの設定が読めないときは、ディレクトリをゴミ箱へ移さない（500・動かない）。
+    @Test func trashOfDirectoryFailsWhenWatchSettingsAreUnreadable() async throws {
+        let fixture = try TestLibraryFixture(name: "TrashBadSettings", bookCount: 0)
+        defer { fixture.cleanup() }
+        let folder = fixture.outsideDirectory.appendingPathComponent("F")
+        try makeImageFolder(folder)
+        try fixture.db.setLibrarySetting(key: "watched_folders", value: "not json")
+        let bookID = try insertRow(fixture, path: folder.path)
+        let recorder = try TrashRecorder(bin: fixture.outsideDirectory.appendingPathComponent("bin"))
+        let lib = fixture.servedLibrary()
+        let app = app([lib], trashFile: recorder.trash)
+        let uri = "/api/v1/libraries/\(lib.uuid)/books/\(bookID)?trash=true"
+        #expect(try await status(app, uri, method: .delete) == .internalServerError)
+        #expect(recorder.paths.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: folder.path))
         #expect(try fixture.db.fetchBook(id: bookID) != nil)
     }
 
