@@ -39,6 +39,8 @@ class Element extends Node {
         // DOMParser（XML）と同じく、接頭辞を除いた名前が localName。
         this.localName = tagName.includes(":") ? tagName.slice(tagName.indexOf(":") + 1) : tagName;
         this._attrs = [];
+        // DOM と同じく template の中身は children ではなく content（DocumentFragment）に入る。
+        if (this.localName === "template") { this.content = new Node(11); this.content.host = this; }
     }
     get attributes() { return this._attrs.slice(); }
     getAttribute(name) { return this._attrs.find((a) => a.name === name)?.value ?? null; }
@@ -52,7 +54,14 @@ class Element extends Node {
 }
 
 class Text extends Node { constructor(raw) { super(3); this.raw = raw; } }
-class Raw extends Node { constructor(raw) { super(7); this.raw = raw; } }   // <?…?>・<!…> をそのまま持つ
+// <!--…-->（8）・<?…?>（7）・<!…>（10）を元の文字列のまま持つ。
+class Raw extends Node { constructor(raw, nodeType) { super(nodeType); this.raw = raw; } }
+
+const decodeEntities = (v) => v
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&(lt|gt|quot|apos|amp);/g, (_, n) => ({ lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" })[n]);
+const escapeAttr = (v) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 class Doc extends Node {
     constructor() { super(9); }
@@ -69,19 +78,20 @@ function stubParse(text) {
     while ((m = re.exec(text)) !== null) {
         const [tok, endName, startName, attrText, selfClose] = m;
         if (endName !== undefined) {
-            if (cur.nodeType !== 1 || cur.tagName !== endName) { error = true; break; }
-            cur = cur.parentNode;
+            const open = cur.nodeType === 11 ? cur.host : cur;
+            if (open?.nodeType !== 1 || open.tagName !== endName) { error = true; break; }
+            cur = open.parentNode;
         } else if (startName !== undefined) {
             const el = new Element(startName);
             for (const a of attrText.matchAll(/([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
-                el._attrs.push(new Attr(a[1], a[2] ?? a[3]));
+                el._attrs.push(new Attr(a[1], decodeEntities(a[2] ?? a[3])));
             }
             cur.append(el);
-            if (!selfClose) cur = el;
+            if (!selfClose) cur = el.content ?? el;
         } else if (tok === "<") {
             error = true; break;
         } else if (tok.startsWith("<")) {
-            cur.append(new Raw(tok));
+            cur.append(new Raw(tok, tok.startsWith("<!--") ? 8 : tok.startsWith("<?") ? 7 : 10));
         } else {
             cur.append(new Text(tok));
         }
@@ -98,11 +108,12 @@ function stubParse(text) {
 }
 
 function stubSerialize(node) {
-    if (node.nodeType === 9) return node.childNodes.map(stubSerialize).join("");
-    if (node.nodeType === 3 || node.nodeType === 7) return node.raw;
-    const attrs = node.attributes.map((a) => ` ${a.name}="${a.value}"`).join("");
-    if (node.childNodes.length === 0) return `<${node.tagName}${attrs}/>`;
-    return `<${node.tagName}${attrs}>${node.childNodes.map(stubSerialize).join("")}</${node.tagName}>`;
+    if (node.nodeType === 9 || node.nodeType === 11) return node.childNodes.map(stubSerialize).join("");
+    if (node.nodeType !== 1) return node.raw;
+    const attrs = node.attributes.map((a) => ` ${a.name}="${escapeAttr(a.value)}"`).join("");
+    const kids = (node.content ?? node).childNodes;
+    if (kids.length === 0) return `<${node.tagName}${attrs}/>`;
+    return `<${node.tagName}${attrs}>${kids.map(stubSerialize).join("")}</${node.tagName}>`;
 }
 
 const parsedTypes = [];
@@ -187,6 +198,46 @@ test("sanitizeMarkup: 名前空間の宣言は接頭辞の名前によらず残�
     assert.equal(clean(input, "application/xml"), input);
 });
 
+test("sanitizeMarkup: スキームの途中の空白文字（文字参照のタブを含む）を無視して落とす", () => {
+    const out = clean(wrap(`<a href="java&#9;script:x()">1</a><a href="java&#x0A;script:y()">2</a>`));
+    assert.match(out, /<a>1<\/a><a>2<\/a>/);
+});
+
+test("sanitizeMarkup: srcdoc 属性を落とす", () => {
+    const out = clean(wrap(`<iframe srcdoc="&lt;p&gt;a&lt;/p&gt;" title="t"/>`));
+    assert.match(out, /<iframe title="t"\/>/);
+});
+
+test("sanitizeMarkup: href・on… を書き換える SVG のアニメーション要素を落とし、ほかは残す", () => {
+    const svg = (inner) => `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">${inner}</svg>`;
+    const out = clean(svg(
+        `<a><animate attributeName="href" to="x"/><set attributeName="xlink:href" to="y"/>`
+        + `<animateMotion attributeName="onclick"/><animateTransform attributeName="ONload"/>`
+        + `<svg:set attributeName="href"/><text>t</text></a>`
+        + `<rect><animate attributeName="width" from="1" to="2"/><set attributeName="fill" to="red"/></rect>`), "image/svg+xml");
+    assert.equal(out, svg(`<a><text>t</text></a><rect><animate attributeName="width" from="1" to="2"/><set attributeName="fill" to="red"/></rect>`));
+});
+
+test("sanitizeMarkup: template の中身も掃除し、shadowrootmode・shadowroot を落とす", () => {
+    const out = clean(`<html><body><template shadowrootmode="open"><script>x()</script><p onclick="y()">a</p></template>`
+        + `<template shadowroot="closed"><b>b</b></template></body></html>`, "text/html");
+    assert.equal(out, `<html><body><template><p>a</p></template><template><b>b</b></template></body></html>`);
+});
+
+test("sanitizeMarkup: text/html の文書ではコメントを落とし、XML の文書では残す", () => {
+    const body = `<noscript><!-- </noscript><img src="x" onerror="y()"/> --></noscript><p>a</p>`;
+    assert.equal(clean(`<!-- top --><html><body>${body}</body></html>`, "text/html"),
+        `<html><body><noscript/><p>a</p></body></html>`);
+    assert.equal(clean(wrap(body)), wrap(body));
+});
+
+test("sanitizeMarkup: 文書の中の parsererror という名前の要素では掃除をやめない", () => {
+    const body = `<parsererror/><p onclick="x()">a</p><script>y()</script>`;
+    assert.equal(clean(wrap(body)), wrap(`<parsererror/><p>a</p>`));
+    assert.equal(clean(wrap(body), "application/xml"), wrap(`<parsererror/><p>a</p>`));
+    assert.equal(clean(`<html><body>${body}</body></html>`, "text/html"), `<html><body><parsererror/><p>a</p></body></html>`);
+});
+
 test("sanitizeMarkup: XHTML・SVG・XML は同じ型で、HTML は text/html で読み、ほかの +xml は application/xml で読む", () => {
     parsedTypes.length = 0;
     clean(wrap("<p>a</p>"), "Application/XHTML+XML; charset=utf-8");
@@ -255,6 +306,15 @@ test("installSanitizer: 読めない Blob 相当は元の Blob のまま返す",
     installSanitizer(book);
     const blobLike = { text: async () => "\u0000\u0001 not markup" };
     assert.equal(await book.emitData(Promise.resolve(blobLike), "application/octet-stream"), blobLike);
+});
+
+test("installSanitizer: 中身の無い資源（null）・読めない Blob はそのまま返す", async () => {
+    const book = fakeBook();
+    installSanitizer(book);
+    assert.equal(await book.emitData(Promise.resolve(null), "application/xhtml+xml"), null);
+    assert.equal(await book.emitData(null, "application/xhtml+xml"), null);
+    const failing = { text: async () => { throw new Error("read"); } };
+    assert.equal(await book.emitData(Promise.resolve(failing), "application/xhtml+xml"), failing);
 });
 
 test("installSanitizer: 元の Promise が失敗したら失敗のまま返す", async () => {

@@ -40,26 +40,65 @@ function isBlockedURL(value) {
     return v.startsWith("javascript:") || v.startsWith("data:text/html");
 }
 
-function hasParserError(el) {
-    if (baseName(el.localName) === "parsererror") return true;
-    for (const child of Array.from(el.children ?? [])) if (hasParserError(child)) return true;
+function containsElementNamed(node, localName) {
+    for (const child of Array.from(node.children ?? [])) {
+        if (child.localName === localName || containsElementNamed(child, localName)) return true;
+    }
     return false;
 }
 
-function cleanElement(el) {
-    if (baseName(el.localName) === "script") {
-        el.remove();
-        return;
+/// XML として読んで parsererror 要素があるとき、それが読み込みの失敗か本の中身かを見分ける。
+/// 本の中の名前を別の名前に置き換えて読み直し、それでも parsererror が出れば読み込みの失敗。
+function isParseFailure(text, parseType, dom) {
+    const renamed = `parsererror-${Math.random().toString(36).slice(2)}`;
+    const probe = dom.parse(text.split("parsererror").join(renamed), parseType);
+    return !probe?.documentElement || containsElementNamed(probe, "parsererror");
+}
+
+const ANIMATION_ELEMENTS = new Set(["animate", "set", "animatemotion", "animatetransform"]);
+const DROPPED_ATTRS = new Set(["srcdoc", "shadowrootmode", "shadowroot"]);
+
+function isBlockedElement(el) {
+    const name = baseName(el.localName);
+    if (name === "script") return true;
+    if (ANIMATION_ELEMENTS.has(name)) {
+        const target = Array.from(el.attributes ?? [])
+            .find((a) => baseName(a.localName ?? a.name) === "attributename");
+        const animated = baseName(target?.value);
+        return animated === "href" || animated.startsWith("on");
     }
+    return false;
+}
+
+function cleanAttributes(el) {
     for (const attr of Array.from(el.attributes ?? [])) {
         // Namespace declarations (xmlns, xmlns:prefix) are kept whatever the prefix is.
         if (/^xmlns(:|$)/i.test(String(attr.name ?? ""))) continue;
         const name = baseName(attr.localName ?? attr.name);
-        if (name.startsWith("on") || (URL_ATTRS.has(name) && isBlockedURL(attr.value))) {
+        if (name.startsWith("on") || DROPPED_ATTRS.has(name)
+            || (URL_ATTRS.has(name) && isBlockedURL(attr.value))) {
             el.removeAttributeNode(attr);
         }
     }
-    for (const child of Array.from(el.children ?? [])) cleanElement(child);
+}
+
+// Walks childNodes (not only children) so that comments are seen, and template contents too.
+function cleanChildren(node, isHTML) {
+    for (const child of Array.from(node.childNodes ?? [])) {
+        if (child.nodeType === 8) {
+            // An HTML document read here (scripting off) and in the reader (scripting on) can
+            // split comments differently, so comments are not kept in HTML documents.
+            if (isHTML) node.removeChild(child);
+        } else if (child.nodeType === 1) {
+            if (isBlockedElement(child)) {
+                node.removeChild(child);
+                continue;
+            }
+            cleanAttributes(child);
+            if (child.content?.childNodes) cleanChildren(child.content, isHTML);   // template (meta.content is a string)
+            cleanChildren(child, isHTML);
+        }
+    }
 }
 
 const defaultDOM = {
@@ -67,15 +106,18 @@ const defaultDOM = {
     serialize: (doc) => new XMLSerializer().serializeToString(doc),
 };
 
-/// 文書（XHTML・HTML・SVG・XML）から script 要素・on… 属性・javascript:／data:text/html の URL を落として
-/// 直列化し直す。読めない文書（parsererror）や例外のときは `text` をそのまま返す。
+/// 文書（XHTML・HTML・SVG・XML）から script 要素・on… 属性・javascript:／data:text/html の URL・srcdoc・
+/// href や on… を書き換える SVG のアニメーションを落として直列化し直す。HTML の文書ではコメントも落とす。
+/// 読めない文書（parsererror）や例外のときは `text` をそのまま返す。
 /// `dom` は DOMParser・XMLSerializer の代わり（試験用）。
 export function sanitizeMarkup(text, type, dom = defaultDOM) {
     try {
-        const doc = dom.parse(text, parseTypeFor(type));
-        const root = doc?.documentElement;
-        if (!root || hasParserError(root)) return text;
-        cleanElement(root);
+        const parseType = parseTypeFor(type);
+        const isHTML = parseType === "text/html";
+        const doc = dom.parse(text, parseType);
+        if (!doc?.documentElement) return text;
+        if (!isHTML && containsElementNamed(doc, "parsererror") && isParseFailure(text, parseType, dom)) return text;
+        cleanChildren(doc, isHTML);
         return dom.serialize(doc);
     } catch {
         return text;
@@ -90,12 +132,18 @@ export function installSanitizer(book) {
         const detail = e.detail;
         if (!detail || isPassthroughType(detail.type)) return;
         const type = detail.type;
+        // Only a rejection of the original data stays a rejection; anything else falls back to `d`.
         detail.data = Promise.resolve(detail.data).then(async (d) => {
             const isString = typeof d === "string";
-            const text = isString ? d : await d.text();
-            const out = sanitizeMarkup(text, type);
-            // Keep the original bytes when nothing was parsed (e.g. binary data under an unexpected type).
-            return !isString && out === text ? d : out;
+            if (!isString && typeof d?.text !== "function") return d;   // e.g. null for a missing file
+            try {
+                const text = isString ? d : await d.text();
+                const out = sanitizeMarkup(text, type);
+                // Keep the original bytes when nothing was parsed (e.g. binary data under an unexpected type).
+                return !isString && out === text ? d : out;
+            } catch {
+                return d;
+            }
         });
     });
     target.addEventListener("load", (e) => {
