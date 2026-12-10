@@ -27,6 +27,7 @@ export class PrefetchEngine {
         // ctx から差し替え可能にする（省略時は実装＝idb.js の putPage）。実 IndexedDB に依存せず
         // 「no-store 応答のときは保存しなかった」を直接観測できるようにするためのフック。
         this._putPage = ctx.putPage ?? putPage;
+        this._getPage = ctx.getPage ?? getPage;
         this.current = 0;
         this.skipStride = 10;
         this.inFlight = new Map();   // apiIndex -> { promise, controller, tier }
@@ -54,7 +55,7 @@ export class PrefetchEngine {
         if (bypass) {
             await deletePage(key);
         } else {
-            const cached = await getPage(key);
+            const cached = await this._getPage(key);
             if (cached) return cached;
         }
         try {
@@ -62,7 +63,7 @@ export class PrefetchEngine {
         } catch (e) {
             // tier3 abort の巻き添えになった場合は 1 回だけリトライ
             if (e && e.name === "AbortError" && !this.stopped) {
-                if (!bypass) { const again = await getPage(key); if (again) return again; }
+                if (!bypass) { const again = await this._getPage(key); if (again) return again; }
                 return this._fetch(apiIndex, 0); // inFlight は finally で削除済み
             }
             throw e;
@@ -71,7 +72,7 @@ export class PrefetchEngine {
 
     async requestFullResolution(apiIndex) {
         const key = cacheKey(this.ctx.uuid, this.ctx.bookId, apiIndex, null, this.ctx.version);
-        const cached = await getPage(key);
+        const cached = await this._getPage(key);
         if (cached) return cached;
         // HTTP キャッシュ追随修正: version を渡し忘れると、この経路だけ URL がバージョンレスの
         // ままになり「半分だけ版管理された」状態（本 bug の再発パターン）になる。
@@ -110,7 +111,9 @@ export class PrefetchEngine {
         while (this.inFlight.size < CONCURRENCY && this._queue.length > 0) {
             const idx = this._queue.shift();
             const key = cacheKey(this.ctx.uuid, this.ctx.bookId, idx, this.ctx.maxw, this.ctx.version);
-            const hit = await getPage(key);
+            const hit = await this._getPage(key);
+            // stop() may have run while the lookup was pending.
+            if (this.stopped) return;
             if (hit) continue;
             if (this.inFlight.has(idx)) continue;
             this._fetch(idx, this._queue.length === 0 ? 3 : 1).catch(() => {});

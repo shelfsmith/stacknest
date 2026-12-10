@@ -70,7 +70,8 @@ export class NetworkError extends Error {
 /// G55: `Accept-Language` に画面の言語（i18n.js の LANG）を載せ、`?lang=` で上書きしたときも
 /// サーバのエラー文が画面と同じ言語になるようにする（呼び出し側が明示したものは優先）。
 export async function api(path, { libraryUUID, ...options } = {}) {
-    const headers = { "Accept-Language": LANG, ...(options.headers || {}), Authorization: `Bearer ${deviceToken() || ""}` };
+    const sentToken = deviceToken() || "";
+    const headers = { "Accept-Language": LANG, ...(options.headers || {}), Authorization: `Bearer ${sentToken}` };
     if (libraryUUID && libToken(libraryUUID)) headers["X-Library-Token"] = libToken(libraryUUID);
     let res;
     try {
@@ -80,7 +81,12 @@ export async function api(path, { libraryUUID, ...options } = {}) {
     }
     if (res.status === 401) {
         // Only 401 resets the session; network failures and 5xx keep the tokens and the cache.
-        await resetSession();
+        // If the device token changed while the request was in flight, the 401 is about the
+        // old token: keep the new one and only clear this tab's session data.
+        const tokenChanged = (deviceToken() || "") !== sentToken;
+        await resetSession(tokenChanged
+            ? { keepDeviceToken: true, navigate: "#/libraries" }
+            : {});
         throw new UnauthorizedError();
     }
     return res;

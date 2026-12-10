@@ -31,9 +31,21 @@ export function cacheKey(uuid, bookId, apiIndex, maxw, version) {
 export async function getPage(key) {
     try {
         const db = await openDB();
-        const rec = await reqP(tx(db, "readonly").get(key));
+        // Read and update atime in one readwrite transaction, inside the success callback,
+        // so a clearAll() cannot run in between and have the record written back afterwards.
+        const rec = await new Promise((resolve, reject) => {
+            const store = tx(db, "readwrite");
+            const r = store.get(key);
+            r.onsuccess = () => {
+                const found = r.result;
+                if (found) {
+                    try { found.atime = Date.now(); store.put(found); } catch {}
+                }
+                resolve(found);
+            };
+            r.onerror = () => reject(r.error);
+        });
         if (!rec) return null;
-        try { const w = tx(db, "readwrite"); rec.atime = Date.now(); w.put(rec); } catch {}
         return rec.blob;
     } catch { return null; }
 }

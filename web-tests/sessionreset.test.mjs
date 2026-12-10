@@ -232,3 +232,39 @@ test("otherTabWatcher: unrelated keys and unchanged values do nothing", async ()
     assert.equal(locCalls.replace.length, 0);
     assert.equal(sessionStorage.getItem("stacknest.libtoken.A"), "LA");
 });
+
+test("prefetchPumpStopsLookingUpAfterStop", async () => {
+    const puts = [];
+    let lookups = 0;
+    let fetches = 0;
+    let engine;
+    engine = new PrefetchEngine({
+        uuid: "U", bookId: 1, pageCount: 10, maxw: 800, book: "U|1", version: "v1",
+        tier3Enabled: false, cacheLimitBytes: 1e9,
+        fetchPageBlob: async () => { fetches += 1; return { blob: "B", noStore: false }; },
+        putPage: async (key) => { puts.push(key); },
+        // The first cache lookup is still pending when stop() is called.
+        getPage: async () => { lookups += 1; engine.stop(); return null; },
+    });
+    engine.current = 0;
+    engine._recompute();
+    await engine._pump();
+    assert.equal(lookups, 1, "no further cache lookups after stop()");
+    assert.equal(fetches, 0);
+    assert.equal(puts.length, 0);
+});
+
+test("only401Resets: 401 for a request sent with an older token keeps the newer token", async () => {
+    seed();
+    globalThis.fetch = async () => {
+        // Another tab stored a new token while this request was in flight.
+        localStorage.setItem("stacknest.token", "NEWER");
+        return { status: 401, ok: false };
+    };
+    await assert.rejects(api.api("/libraries"), (e) => e instanceof api.UnauthorizedError);
+    assert.equal(localStorage.getItem("stacknest.token"), "NEWER");
+    assert.equal(sessionStorage.getItem("stacknest.libtoken.A"), null);
+    assert.equal(clearAllCount, 1);
+    assert.deepEqual(locCalls.replace, ["#/libraries"]);
+    assert.equal(locCalls.reload, 1);
+});

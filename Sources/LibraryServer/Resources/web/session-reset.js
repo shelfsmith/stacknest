@@ -15,6 +15,7 @@ let clearAllImpl = idbClearAll;
 let running = null;
 
 /// 片付けのときに呼ぶ後始末を登録する（ライブ同期の停止・先読みの停止・短命の鍵の破棄など）。
+/// 後始末は通信をしないこと（中で api() が 401 を受けると、走っている片付けの終わりを待って止まる）。
 export function registerResetHook(fn) {
     if (typeof fn === "function") hooks.push(fn);
 }
@@ -22,8 +23,14 @@ export function registerResetHook(fn) {
 /// テスト用: IndexedDB の消去を差し替える。
 export function __setClearAllForTesting(fn) { clearAllImpl = fn; }
 
-/// 片付けを行う。同時に呼ばれたら 1 回にまとめる。例外は外へ出さない。
+/// 片付けを行う。例外は外へ出さない。
 /// keepDeviceToken: 永続の鍵を残す（ほかのタブで鍵が変わった・消えたのを受けたとき）。
+/// 重なった呼び出しは走っている 1 回を共有し、オプションは最初の呼び出しのものが効く
+/// （後から来た呼び出しのオプションは無視される）。
+/// reload: false で使えるのは、呼び出し側が await の直後に同期で新しい鍵を保存し、
+/// すぐに読み直すときだけ。location.replace が hashchange → route() を起こし、
+/// 進行中の短命の鍵の交換（ensureSessionToken）も取り消されないため、読み直さないと
+/// 古い状態の取得が新しい画面に混ざりうる。
 export function resetSession(options = {}) {
     if (!running) {
         running = runReset(options).finally(() => { running = null; });
