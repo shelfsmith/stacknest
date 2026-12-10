@@ -22,10 +22,11 @@ export function isPassthroughType(type) {
 
 const XML_PARSE_TYPES = new Set(["application/xhtml+xml", "image/svg+xml", "application/xml", "text/xml"]);
 
-/// 文書の型（XHTML・HTML・XML・SVG・+xml）なら true。読めないときに text/html で読み直す対象。
+/// 文書の型（XHTML・HTML・XML・XSL・SVG・+xml）なら true。読めないときに text/html で読み直す対象。
 export function isMarkupType(type) {
     const t = normalizeMediaType(type);
-    return t === "text/html" || XML_PARSE_TYPES.has(t) || t.endsWith("+xml");
+    // Browsers also show text/xsl as an XML document.
+    return t === "text/html" || t === "text/xsl" || XML_PARSE_TYPES.has(t) || t.endsWith("+xml");
 }
 
 /// DOMParser に渡す型。HTML は text/html、既知の XML 系はそのまま、ほかは application/xml で読む。

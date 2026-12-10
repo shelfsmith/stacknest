@@ -387,6 +387,16 @@ test("installSanitizer: 文字列で渡された読めない文書は、型に�
     assert.equal(await book.emitData(Promise.resolve(blob), "Application/XHTML+XML"), `<html><body><p>a</p></body></html>`);
 });
 
+test("installSanitizer: XML として表示される型（text/xsl を含む）の読めない Blob は text/html で読み直して掃除する", async () => {
+    const book = fakeBook();
+    installSanitizer(book);
+    const broken = `<html><body><p onclick="x()">a<script>y()</script></body></html>`;
+    for (const type of ["text/xsl", "Text/XSL; charset=utf-8", "text/xml", "application/rss+xml"]) {
+        const blob = { text: async () => broken };
+        assert.equal(await book.emitData(Promise.resolve(blob), type), `<html><body><p>a</p></body></html>`, type);
+    }
+});
+
 test("installSanitizer: 中身の無い資源（null）・読めない Blob はそのまま返す", async () => {
     const book = fakeBook();
     installSanitizer(book);
