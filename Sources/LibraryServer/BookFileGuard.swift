@@ -117,11 +117,19 @@ enum BookFileGuard {
     /// フォルダ本 → `roots` があれば、解いたどれかのルートより真に下（構成要素が多く、前が一致する）。
     static func relinkTargetIsAcceptable(newPath: String, roots: [String]?, servedBundles: [URL],
                                          userExtensions: UserExtensionMap) async -> Bool {
+        await relinkTargetIsAcceptable(newPath: newPath, rootsProvider: { roots },
+                                       servedBundles: servedBundles, userExtensions: userExtensions)
+    }
+
+    /// `relinkTargetIsAcceptable(newPath:roots:servedBundles:userExtensions:)` と同じ判定。ルートは
+    /// ほかの確かめをすべて通った後で一度だけ `rootsProvider` から得る（nil なら見ない）。
+    static func relinkTargetIsAcceptable(newPath: String, rootsProvider: () -> [String]?, servedBundles: [URL],
+                                         userExtensions: UserExtensionMap) async -> Bool {
         guard !hasDotComponents(newPath), let target = resolved(newPath) else { return false }
         if isInsideLibraryPackage(target, servedBundles: servedBundles) { return false }
         guard itemExists(target) else { return false }
         guard await isBookKind(target, userExtensions: userExtensions) else { return false }
-        if let roots { return isStrictlyBelowAnyRoot(target, roots: roots) }
+        if let roots = rootsProvider() { return isStrictlyBelowAnyRoot(target, roots: roots) }
         return true
     }
 

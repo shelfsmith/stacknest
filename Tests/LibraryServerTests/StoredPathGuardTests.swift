@@ -202,6 +202,73 @@ struct StoredPathGuardTests {
         #expect(try await status(app, "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/file") == .notFound)
     }
 
+    /// 表紙の画像が無い行の表紙は、If-None-Match の値によらず 404。
+    @Test func coverWithoutThumbnailIsNotFound() async throws {
+        let fixture = try TestLibraryFixture(name: "CoverNoThumb", bookCount: 0)
+        defer { fixture.cleanup() }
+        let bookID = try insertRow(fixture, path: fixture.bundleURL.appendingPathComponent("library.sqlite").path)
+        let row = try #require(try fixture.db.fetchBook(id: bookID))
+        let lib = fixture.servedLibrary()
+        let app = app([lib])
+        let base = "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/cover"
+        for (uri, tag) in [(base, bookETag(for: row)), (base + "?maxw=64", maxwETag(bookETag(for: row), maxw: 64))] {
+            let status = try await app.test(.router) { client in
+                try await client.execute(uri: uri, method: .get,
+                                         headers: [.authorization: "Bearer W", .ifNoneMatch: tag]) { $0.status }
+            }
+            #expect(status == .notFound, "\(uri)")
+        }
+    }
+
+    /// `/file` の content-type と manifest の `format` は、行の先の実体のファイル名で決まる。
+    @Test func formatFollowsLinkedFileName() async throws {
+        let fixture = try TestLibraryFixture(name: "LinkedFormat", bookCount: 0)
+        defer { fixture.cleanup() }
+        let dir = fixture.outsideDirectory
+        let realEPUB = dir.appendingPathComponent("novel-real.epub")
+        try Data("not a real book".utf8).write(to: realEPUB)
+        let zip = try fixture.copyFixtureZipOutside(named: "three_pages", as: "pages.zip")
+        func link(_ name: String, to target: URL) throws -> String {
+            let url = dir.appendingPathComponent(name)
+            try FileManager.default.createSymbolicLink(at: url, withDestinationURL: target)
+            return url.path
+        }
+        let epubAsEPUB = try insertRow(fixture, path: try link("x.epub", to: realEPUB))
+        let epubAsZip = try insertRow(fixture, path: try link("z.zip", to: realEPUB))
+        let zipAsEPUB = try insertRow(fixture, path: try link("y.epub", to: zip))
+        let lib = fixture.servedLibrary()
+        let app = app([lib])
+        let base = "/api/v1/libraries/\(lib.uuid)/books/"
+
+        func file(_ id: Int) async throws -> (HTTPResponse.Status, String?) {
+            try await app.test(.router) { client in
+                try await client.execute(uri: base + "\(id)/file", method: .get,
+                                         headers: [.authorization: "Bearer W"]) { ($0.status, $0.headers[.contentType]) }
+            }
+        }
+        func manifest(_ id: Int) async throws -> (HTTPResponse.Status, String?) {
+            try await app.test(.router) { client in
+                try await client.execute(uri: base + "\(id)/manifest", method: .get,
+                                         headers: [.authorization: "Bearer W"]) { response in
+                    (response.status, (try? JSONDecoder().decode(ManifestDTO.self, from: Data(buffer: response.body)))?.format)
+                }
+            }
+        }
+
+        for id in [epubAsEPUB, epubAsZip] {
+            let (status, type) = try await file(id)
+            #expect(status == .ok, "file \(id)")
+            #expect(type == "application/epub+zip", "file \(id)")
+            #expect(try await manifest(id).0 == .ok, "manifest \(id)")
+        }
+        let (zipStatus, zipType) = try await file(zipAsEPUB)
+        #expect(zipStatus == .ok)
+        #expect(zipType == "application/octet-stream")
+        let (manifestStatus, format) = try await manifest(zipAsEPUB)
+        #expect(manifestStatus == .ok)
+        #expect(format == "archive")
+    }
+
     // MARK: - trash
 
     /// 行のパスの最後がリンクなら、ゴミ箱へ移すのはリンクで、リンクの先のファイルは残る。

@@ -62,7 +62,6 @@ extension RemoteClientError {
         let error: Inner
     }
 
-
     /// G54-S3e 最終レビュー: 巻送りの「隣接巻を尋ねる」呼び出し（`adjacentVolume`）が投げたエラーをどう扱うか。
     /// 呼び出し側（`RemoteLibraryState.resolveRemoteVolume` / `resolveRemoteEPUBSibling`）は
     /// これに従って分岐する（純粋な写像として切り出し、SPM でテストできるようにする）。

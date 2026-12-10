@@ -1158,8 +1158,20 @@ public struct LibraryServerCore: Sendable {
             let lib = try await resolver.resolveLibrary(request, context)
             let dtos = try await request.decode(as: [BookRestoreDTO].self, context: context)
             // 127.0.0.1 の口（ローカル制御）はルートを見ない（パッケージと種類は見る）。
-            let roots: [String]? = config.enableLocalLibraryControl ? nil : allowedRestoreRoots(lib: lib)
+            // ルートは、記録の無い path 付きの行を確かめるときだけ要る（本の一覧を読むため）。要るなら
+            // どの行も戻す前に一度だけ作る（同じ要求で戻した行の親はルートに入れない）。
             let pathOperationsAllowed = config.allowsPathOperations()
+            var roots: [String]? = nil
+            var rootsReady = config.enableLocalLibraryControl || !pathOperationsAllowed
+            if !rootsReady {
+                for dto in dtos where dto.path != nil {
+                    if await self.deletedPathTracker.peek(uuid: lib.uuid, bookID: dto.id) == nil {
+                        roots = allowedRestoreRoots(lib: lib)
+                        rootsReady = true
+                        break
+                    }
+                }
+            }
             let servedBundles = await dataSource.servedBundleURLs()
             let userExtensions = config.userExtensions()
             var restoredCount = 0
@@ -1179,6 +1191,10 @@ public struct LibraryServerCore: Sendable {
                     // ファイルの場所を指定する操作が閉じた口では、記録の無い path 付きの行は戻さない
                     // （restoredIDs に入れない＝クライアントは「取り消せませんでした」を出す）。
                     guard pathOperationsAllowed else { continue }
+                    if !rootsReady {
+                        roots = allowedRestoreRoots(lib: lib)
+                        rootsReady = true
+                    }
                     pathIsSafe = await BookFileGuard.restorePathIsAcceptable(
                         path: p, roots: roots, servedBundles: servedBundles, userExtensions: userExtensions)
                     if !pathIsSafe { effectiveDTO.path = nil }
@@ -1497,7 +1513,7 @@ public struct LibraryServerCore: Sendable {
             let data = try JSONEncoder().encode(merged)
             try lib.db.setLibrarySetting(key: "watched_folders", value: String(decoding: data, as: UTF8.self))
             self.notifySettingsChanged(lib.uuid)
-            return try Self.buildWatchConfigDTO(lib: lib)
+            return try Self.buildWatchConfigDTO(lib: lib, revealPaths: true)
         }
         // G12b-3a: 監視フォルダの今すぐスキャン（admin）。ホストの FolderWatcher を発火。
         // G72 B19②: 頼む先（onScanNowRequested）が無い口では 501（以前は何もせず 204 を返していた）。
@@ -1837,10 +1853,11 @@ public struct LibraryServerCore: Sendable {
             // 差し替え先は、実在する本（ファイルまたはフォルダ本）で、どのライブラリのパッケージの中でもないこと。
             // 共有の口では、さらに許可ルート（監視フォルダ・本の親）より真に下であること。
             // 127.0.0.1 の口（ローカル制御）はルートを見ない。DB には送られた値をそのまま書く。
-            let roots: [String]? = config.enableLocalLibraryControl ? nil : allowedRestoreRoots(lib: lib)
+            // ルートはほかの確かめを通った後で作る（本の一覧を読むため）。
+            let localControl = config.enableLocalLibraryControl
             let servedBundles = await dataSource.servedBundleURLs()
             guard await BookFileGuard.relinkTargetIsAcceptable(
-                newPath: body.newPath, roots: roots,
+                newPath: body.newPath, rootsProvider: { localControl ? nil : allowedRestoreRoots(lib: lib) },
                 servedBundles: servedBundles, userExtensions: userExtensions) else {
                 throw HTTPError(.forbidden)
             }
@@ -2009,11 +2026,12 @@ public struct LibraryServerCore: Sendable {
         // 表紙画像（ETag + immutable キャッシュ・If-None-Match で 304）。
         // ETag は表紙ファイル自身の mtime+size 由来（表紙差し替えを追跡 — 引き継ぎ(1)）。
         // 304 判定は Data(contentsOf:) の前に行う（一致時はバイト読込を省く — 4.1a Minor 解消）。
+        // 表紙の画像が無ければ 404（ETag は表紙の画像からだけ作る。本のファイルは見ない）。
         // ?maxw= が指定された場合は ETag に幅を織り込み、縮小バイトを返す（4.1c）。
         api.get("libraries/:lib/books/:id/cover") { [config] request, context in
             let (lib, row) = try await resolver.resolveBook(request, context)
             let url = coverURL(bundleURL: lib.bundleURL, bookID: row.id)
-            let baseETag = thumbnailETag(url: url, bookID: row.id) ?? bookETag(for: row)
+            guard let baseETag = thumbnailETag(url: url, bookID: row.id) else { throw HTTPError(.notFound) }
             let maxw = request.uri.queryParameters.get("maxw", as: Int.self)
             let etag = maxwETag(baseETag, maxw: maxw)
             if request.headers[.ifNoneMatch] == etag { return Response(status: .notModified) }
@@ -2053,12 +2071,14 @@ public struct LibraryServerCore: Sendable {
             let (content, etag, userExtensions) = try await notFoundWhenRefused {
                 try await contentCache.contentAndETag(for: row, libraryUUID: lib.uuid, servedBundles: servedBundles)
             }
+            // 形式は content と同じく、確かめた実体のファイル名で決める（保存された綴りの拡張子ではない）。
+            let sourcePath = BookFileGuard.openableURL(for: row, servedBundles: servedBundles)?.path ?? row.path ?? ""
             // 外部ビューアが本ごとの記録の鍵に使う同一性（ViewerBookIdentity のコメント）。
             let bookIdentity = ViewerBookIdentity.value(libraryUUID: lib.uuid, bookID: row.id, dateAdded: row.dateAdded)
             let pageCount: Int
             do {
                 pageCount = try await content.pageCount
-            } catch where EPUBManifestFallback.isTextEPUB(path: row.path, error: error) {
+            } catch where EPUBManifestFallback.isTextEPUB(path: sourcePath, error: error) {
                 // G48-3: テキスト EPUB。ページ経路は無い。Web は foliate-js、Mac リモートは /file → Washi で開く。
                 let locator = (try? lib.db.loadViewerState(bookID: row.id))?.epubLocatorJSON
                     .flatMap { $0.data(using: .utf8) }
@@ -2081,7 +2101,7 @@ public struct LibraryServerCore: Sendable {
             return ManifestDTO(
                 pageCount: pageCount,
                 direction: directionString(row.pageDirection ?? config.defaultPageDirection),
-                format: formatString(BookCategory.classify(path: row.path ?? "", userExtensions: userExtensions)),
+                format: formatString(BookCategory.classify(path: sourcePath, userExtensions: userExtensions)),
                 etag: etag,
                 pageOverrides: pageOverrides,
                 damageNote: await content.damageNote,
@@ -2313,9 +2333,8 @@ public struct LibraryServerCore: Sendable {
         api.get("libraries/:lib/books/:id/file") { [config, dataSource] request, context in
             let (_, row) = try await resolver.resolveBook(request, context)
             // 返すのは、確かめた実体が通常のファイルで本として読めるときだけ（パッケージの中・ディレクトリ・
-            // 本として読めないファイルは 404）。content-type と ETag は保存された行から作る。
-            guard let path = row.path,
-                  let source = await BookFileGuard.downloadableURL(
+            // 本として読めないファイルは 404）。content-type は確かめた実体のファイル名、ETag は保存された行から作る。
+            guard let source = await BookFileGuard.downloadableURL(
                       for: row, servedBundles: await dataSource.servedBundleURLs(),
                       userExtensions: config.userExtensions()) else {
                 throw HTTPError(.notFound)
@@ -2323,7 +2342,7 @@ public struct LibraryServerCore: Sendable {
             let data = try Data(contentsOf: source)
             var headers = HTTPFields()
             // G48-3: EPUB は application/epub+zip（Web/Mac 双方が MIME で拡張子非依存に判定できるように）。
-            headers[.contentType] = (path as NSString).pathExtension.lowercased() == "epub"
+            headers[.contentType] = source.pathExtension.lowercased() == "epub"
                 ? "application/epub+zip" : "application/octet-stream"
             headers[.eTag] = bookETag(for: row)
             return Response(
@@ -2651,7 +2670,7 @@ public struct LibraryServerCore: Sendable {
     /// G12b-2c: GET/PUT 応答用に現在の監視設定を DTO 化する（folders に subfolderMode 反映＋presets 同梱）。
     /// `revealPaths` が false のときは path を表示名（最後の要素）に、baseline を空にする（admin 以外への GET）。
     /// `pathOperationsAllowed` は GET の応答にだけ載せる（PUT の応答は nil）。
-    static func buildWatchConfigDTO(lib: ServedLibrary, revealPaths: Bool = true,
+    static func buildWatchConfigDTO(lib: ServedLibrary, revealPaths: Bool,
                                     pathOperationsAllowed: Bool? = nil) throws -> WatchConfigDTO {
         let enabled = ((try? lib.db.getLibrarySetting(key: "folder_watch_enabled")) ?? nil)
             .map { $0 == "1" || $0 == "true" } ?? false
@@ -2764,9 +2783,6 @@ private func decodeSidebarScope(scope: String?, scopeId: Int64?, recentDays: Int
     }
 }
 
-
-// MARK: - G74: add の失敗の理由
-
 // MARK: - ファイルの場所を指定する操作の旗（403）
 
 extension LibraryServerCore {
@@ -2778,7 +2794,6 @@ extension LibraryServerCore {
             message: L10n.text("共有サーバの設定で、ファイルの場所を指定する操作が許可されていません"))
     }
 
-    /// 保存してある監視フォルダ（watched_folders 設定）。読めなければ空。
     /// 監視フォルダの設定を読む。設定が無ければ空。読めない・解釈できないときは投げる
     /// （ファイルを動かす前の確かめで使う。空とみなして確かめを素通りしないため）。
     static func readWatchedFolders(lib: ServedLibrary) throws -> [WatchedFolder] {
