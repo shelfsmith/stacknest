@@ -69,6 +69,10 @@ extension ParsableCommand {
             case .searchQuery(let c, let message):
                 fputs(searchQueryErrorLine(code: c, message: message), stderr)
                 code = 2
+            case .refused(let c, let message):
+                // 錠の失効（exit 3）とは分ける: MCP は exit 3 で解錠し直して再試行するため。
+                fputs(searchQueryErrorLine(code: c, message: message), stderr)
+                code = 2
             }
             throw ExitCode(code)
         }

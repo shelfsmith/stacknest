@@ -12,6 +12,11 @@ enum APIError: Error, CustomStringConvertible {
     case decode(Error)
     /// G76: 400 の本文に正規表現の検索の code があった（message はサーバの文・Accept-Language の言語）。
     case searchQuery(code: String, message: String)
+    /// 403 の本文に、この接続で許されていない操作を示す code があった（message はサーバの文）。
+    case refused(code: String, message: String)
+
+    /// `refused` として読む 403 の code。
+    static let refusedCodes: Swift.Set<String> = ["path_operations_disabled"]
 
     var description: String {
         switch self {
@@ -20,6 +25,7 @@ enum APIError: Error, CustomStringConvertible {
         case .network(let e): return L10n.format("ネットワークエラー: %@", e.localizedDescription)
         case .decode(let e): return L10n.format("デコードエラー: %@", e.localizedDescription)
         case .searchQuery(let code, let message): return "\(message) [\(code)]"
+        case .refused(let code, let message): return "\(message) [\(code)]"
         }
     }
 }
@@ -109,9 +115,15 @@ struct APIClient {
     }
 
     /// 2xx 以外の応答を `APIError` に写す（副作用なし・テスト可能）。
-    /// 400 の本文が `SearchQueryErrorBody` で code が既知なら `.searchQuery`、それ以外は従来どおり。
+    /// 400 の本文が `SearchQueryErrorBody` で code が既知なら `.searchQuery`、
+    /// 403 の本文の code が `APIError.refusedCodes` のどれかなら `.refused`、それ以外は従来どおり。
     static func apiError(status: Int, body: Data?) -> APIError {
         if status == 404 { return .notFound }
+        if status == 403, let body,
+           let decoded = try? JSONDecoder().decode(SearchQueryErrorBody.self, from: body),
+           APIError.refusedCodes.contains(decoded.error.code), !decoded.error.message.isEmpty {
+            return .refused(code: decoded.error.code, message: decoded.error.message)
+        }
         if status == 400, let body,
            let decoded = try? JSONDecoder().decode(SearchQueryErrorBody.self, from: body),
            SearchQueryErrorBody.codes.contains(decoded.error.code) {

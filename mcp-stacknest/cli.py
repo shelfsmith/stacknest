@@ -13,7 +13,7 @@ _SET_FIELDS = ("title", "author", "series", "volume", "genre",
                "keyword_a", "keyword_b", "memo", "neta", "rating")
 
 
-# G76: regex search errors. The CLI prints `エラー: <server message> [<code>]` (or `Error: …`) in the
+# G76: regex search errors (and other coded errors below). The CLI prints `エラー: <server message> [<code>]` (or `Error: …`) in the
 # CLI's own language; MCP is English only, so the message is rebuilt here from the code.
 _SEARCH_QUERY_ERRORS = {
     "invalid_pattern": "The regular expression is invalid",
@@ -22,6 +22,9 @@ _SEARCH_QUERY_ERRORS = {
     "pattern_too_long": "The pattern is too long (up to 256 characters per term and 1,024 in total).",
     "search_timed_out": "The search took too long (limit: 2 seconds per search).",
     "path_not_allowed": "Searching by path isn't allowed on this connection (path: needs the admin tier).",
+    # Not a search error: add, relink and watch-folder changes refused by the server's sharing settings
+    # (403). Same `<message> [<code>]` shape, so the same rewrite applies.
+    "path_operations_disabled": "File location operations are not allowed in the shared server settings.",
 }
 # The trailing code is read from the end of stderr, not from the last line: an invalid pattern can contain a
 # newline, which the CLI prints verbatim, so the error can span several lines.

@@ -750,3 +750,30 @@ def test_regex_search_error_with_multiline_pattern_is_english(monkeypatch, stder
     assert e.value.stderr == expected
     assert "エラー: 正規表現" not in e.value.stderr
     assert "列名" not in e.value.stderr
+
+
+# --- A refused operation (403 with a code) is rewritten to English and isn't retried as a locked library ---
+
+def test_path_operations_refusal_is_english_and_not_retried(monkeypatch):
+    calls = []
+
+    class FakeProc:
+        returncode = 2
+        stdout = ""
+        stderr = "エラー: 共有サーバの設定で、ファイルの場所を指定する操作が許可されていません [path_operations_disabled]\n"
+
+    def fake_run(*a, **k):
+        calls.append(a)
+        return FakeProc()
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    monkeypatch.setitem(cli._library_passwords, "M", "pw")
+    with pytest.raises(cli.StacknestError) as e:
+        cli.relink("M", 1, "/new/path.cbz")
+    assert e.value.exit_code == 2
+    assert e.value.stderr == ("File location operations are not allowed in the shared server settings."
+                              " [path_operations_disabled]")
+    # one relink call: no unlock and no retry (exit 2, not the locked exit 3)
+    relinks = [a for a in calls if "relink" in a[0]]
+    unlocks = [a for a in calls if "unlock" in a[0]]
+    assert len(relinks) == 1 and not unlocks, calls

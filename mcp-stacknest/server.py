@@ -51,6 +51,8 @@ def stacknest_add(library: str, paths: list[str], preset: str | None = None,
     addedIDs in the result are the ids of the books added; alreadyPresent lists ones already in the library; failed lists paths that failed.
     failures gives the reason for each failed path as {path, code, message}; code is file_not_found,
     folder_has_no_importable_pages, is_package (an .app or other package) or other, and message is always English. With an older server or CLI, failures is empty or absent (only failed lists the paths).
+    Over the shared server, this is refused ([path_operations_disabled]) unless the host allows
+    operations that specify file locations from the shared server (see pathOperationsAllowed in stacknest_me).
     library_token is a locked library's unlock token (the session cache is used automatically when omitted)."""
     return cli.add(library, paths, preset=preset, library_token=library_token)
 
@@ -180,6 +182,8 @@ def stacknest_shelf_remove_books(library: str, shelf_id: int, ids: list[int],
 @mcp.tool()
 def stacknest_watch_get(library: str, library_token: str | None = None) -> Any:
     """Get the library's watched-folder settings.
+    Over the shared server, keys below admin get only each folder's name in path, not the full path
+    (the local 127.0.0.1 connection is unaffected).
     library_token is a locked library's unlock token (the session cache is used automatically when omitted)."""
     return cli.watch_get(library, library_token=library_token)
 
@@ -195,6 +199,9 @@ def stacknest_watch_set(library: str, config: dict, library_token: str | None = 
                      archive = import each top-level subfolder as one book (does not descend further),
                      plus import top-level loose files individually /
                      recurse = recurse into subfolders and import their files individually.
+    Over the shared server, adding a folder or changing a folder's path is refused
+    ([path_operations_disabled]) unless the host allows operations that specify file locations
+    from the shared server; on/off, presets, subfolderMode and removing folders still work.
     library_token is a locked library's unlock token (the session cache is used automatically when omitted)."""
     cli.watch_set(library, config, library_token=library_token)
     return "watch config updated"
@@ -346,8 +353,10 @@ def stacknest_import_config_global_set(auto_classify: bool, thick: int, prefer_e
 @mcp.tool()
 def stacknest_relink(library: str, id: int, new_path: str,
                      library_token: str | None = None) -> str:
-    """Update a book's file path to a new location (repairs the link after a file was moved).
+    """Update a book's file path to a new location (repairs the link after a file was moved). Requires admin.
     id is a book id from stacknest_list. new_path is the absolute path after the move.
+    Over the shared server, this is refused ([path_operations_disabled]) unless the host allows
+    operations that specify file locations from the shared server (see pathOperationsAllowed in stacknest_me).
     library_token is a locked library's unlock token (the session cache is used automatically when omitted)."""
     cli.relink(library, id, new_path, library_token=library_token)
     return f"relinked book {id} to {new_path!r}"

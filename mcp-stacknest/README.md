@@ -72,8 +72,8 @@ After registering, restart Claude Code to load the MCP.
   `query` also takes regular expressions: `/pattern/` or `field:/pattern/` terms, separated by spaces and AND-ed (all must match). Write `\/` for a literal slash; matching is case-insensitive. Fields: `title`, `author`, `genre`, `series`, `keywordA`, `keywordB`, `keywordC`, `neta`, `memo`, `filename`, `path`. A bare `/pattern/` searches every field except `path`; `path:` needs the admin tier. Limits: 256 characters per term, 1,024 in total, 2 seconds per search. A search that starts with `<letters>:/` (such as `http://…`) is read as a regular expression and gives `unknown_field`. Regex search needs a 0.18.2 or later server. Errors end with a code such as `[invalid_pattern]`.
 - `stacknest_detail(library, id)` — all metadata for one book.
 - `stacknest_facets(library, field)` — distinct values for a field (e.g. author/genre).
-- `stacknest_me()` — the connection token's permissions (role/tier/scope).
-- `stacknest_add(library, paths[], preset?)` — add server-local paths (in place). The result has `addedIDs`, `alreadyPresent`, `failed` (paths) and `failures` (`{path, code, message}` per failed path; `code` is `file_not_found`, `folder_has_no_importable_pages`, `is_package` or `other`, and `message` is English). With an older server or CLI, `failures` is empty or absent (only `failed` lists the paths).
+- `stacknest_me()` — the connection token's permissions (role/tier/scope), and `pathOperationsAllowed` (whether adding books, relinking and adding or changing watched folders are allowed on this connection; absent on older servers).
+- `stacknest_add(library, paths[], preset?)` — add server-local paths (in place). The result has `addedIDs`, `alreadyPresent`, `failed` (paths) and `failures` (`{path, code, message}` per failed path; `code` is `file_not_found`, `folder_has_no_importable_pages`, `is_package` or `other`, and `message` is English). With an older server or CLI, `failures` is empty or absent (only `failed` lists the paths). Over the shared server, this is refused (`[path_operations_disabled]`) unless the host allows operations that specify file locations from the shared server; `stacknest_me` reports it as `pathOperationsAllowed`.
 - `stacknest_set(library, id, title?/author?/series?/volume?/genre?/keyword_a?/keyword_b?/memo?/neta?/rating?/unseen?/book_type?/direction?)` — edit metadata. `unseen` is bool, `book_type` is an integer, `direction` is `ltr`/`rtl`.
 - `stacknest_remove(library, ids[], trash?)` — remove (destructive; `trash=True` also moves the files to the macOS Trash).
 
@@ -90,8 +90,8 @@ After registering, restart Claude Code to load the MCP.
 
 ### Watched folders
 
-- `stacknest_watch_get(library)` — get the watched-folder settings.
-- `stacknest_watch_set(library, config)` — replace the watched-folder settings. `config` has the `WatchConfigDTO` shape: `{"enabled":true,"folders":[{"id":"…","path":"/abs/path","enabled":true,"presetID":null,"baseline":[],"subfolderMode":"topLevelOnly"}]}` (`subfolderMode`: `topLevelOnly` / `archive` / `recurse`). The whole config is replaced, so get it with `stacknest_watch_get`, edit it, and pass it back to `stacknest_watch_set`.
+- `stacknest_watch_get(library)` — get the watched-folder settings. Over the shared server, keys below admin see only each folder's name in `path`, not the full path (the local `127.0.0.1` connection is unaffected).
+- `stacknest_watch_set(library, config)` — replace the watched-folder settings. `config` has the `WatchConfigDTO` shape: `{"enabled":true,"folders":[{"id":"…","path":"/abs/path","enabled":true,"presetID":null,"baseline":[],"subfolderMode":"topLevelOnly"}]}` (`subfolderMode`: `topLevelOnly` / `archive` / `recurse`). The whole config is replaced, so get it with `stacknest_watch_get`, edit it, and pass it back to `stacknest_watch_set`. Over the shared server, adding a folder or changing a folder's path is refused (`[path_operations_disabled]`) unless the host allows operations that specify file locations from the shared server; turning folders on or off, presets, subfolder handling and removing folders still work.
 - `stacknest_watch_scan_now(library)` — ask the app to scan the watched folders now (admin; does not wait).
 - `stacknest_watch_import_existing(library, folder_id)` — clear one watched folder's import record and import its files again (admin). `folder_id` is the folder's `id` from `stacknest_watch_get`.
 
@@ -109,7 +109,7 @@ After registering, restart Claude Code to load the MCP.
 
 ### Relink and duplicate detection
 
-- `stacknest_relink(library, id, new_path)` — repair a link after a file was moved (updates the book's absolute path).
+- `stacknest_relink(library, id, new_path)` — repair a link after a file was moved (updates the book's absolute path). Admin. Over the shared server, this is refused (`[path_operations_disabled]`) unless the host allows operations that specify file locations from the shared server; `stacknest_me` reports it as `pathOperationsAllowed`.
 - `stacknest_dedup_scan(library, query?)` — scan for duplicate candidates and return the list.
 
 `library` is a library name or UUID (see `stacknest_libraries`). `id`/`shelf_id` come from each list/shelves tool.

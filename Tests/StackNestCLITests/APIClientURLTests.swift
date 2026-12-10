@@ -89,6 +89,25 @@ struct APIClientURLTests {
         }
     }
 
+    /// 403 の本文の code が `path_operations_disabled` なら `.refused`（サーバの文を出す）。ほかの 403 は今までどおり。
+    @Test func pathOperationsRefusalIsReadFrom403Body() throws {
+        let body = try JSONEncoder().encode(SearchQueryErrorBody(message: "Not allowed here", code: "path_operations_disabled"))
+        guard case .refused(let code, let message) = APIClient.apiError(status: 403, body: body) else {
+            Issue.record("expected .refused"); return
+        }
+        #expect(code == "path_operations_disabled")
+        #expect(message == "Not allowed here")
+        #expect(APIError.refused(code: code, message: message).description == "Not allowed here [path_operations_disabled]")
+
+        guard case .http(403) = APIClient.apiError(status: 403, body: Data()) else {
+            Issue.record("expected .http(403) without a body"); return
+        }
+        let other = try JSONEncoder().encode(SearchQueryErrorBody(message: "x", code: "invalid_pattern"))
+        guard case .http(403) = APIClient.apiError(status: 403, body: other) else {
+            Issue.record("expected .http(403) for another code"); return
+        }
+    }
+
     /// 標準エラーの文はサーバの文の後に ` [<code>]`（MCP が末尾の code を読む）。
     @Test func searchQueryStderrLineEndsWithCode() {
         let line = searchQueryErrorLine(code: "invalid_pattern", message: "Bad pattern: (ab")
