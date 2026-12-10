@@ -138,10 +138,11 @@ public enum BookRenamePlanner {
     /// **空白を挟んだドット（". . x"）も落とす** —— ドットだけを見て止めると、
     /// 落とした後にまたドットが現れて隠しファイルになる。
     static func stripLeadingDots(_ s: String) -> String {
-        var out = Substring(s)
+        // Compare scalars, not graphemes: "." plus a combining mark is one Character but starts with 0x2E.
+        var out = Substring.UnicodeScalarView(s.unicodeScalars)
         while let f = out.first, f == "." || f == " " || f == "\u{3000}" {
             out = out.dropFirst()
         }
-        return out.trimmingCharacters(in: .whitespaces)
+        return String(out).trimmingCharacters(in: .whitespaces)
     }
 }

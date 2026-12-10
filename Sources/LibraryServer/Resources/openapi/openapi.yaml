@@ -1417,7 +1417,7 @@ components:
         status:
           type: string
           enum: [ok, unchanged, conflictExisting, conflictInBatch, emptyName, tooLong, noPath]
-          description: ok は変えられる、unchanged は同じ名前、conflictExisting は同じ名前のファイルが既にある、conflictInBatch は今回の中で名前がぶつかる、emptyName は名前が空になる、tooLong は長すぎる、noPath はファイルが無い
+          description: ok は変えられる、unchanged は同じ名前、conflictExisting は同じ名前のファイルが既にある、conflictInBatch は今回の中で名前がぶつかる、emptyName は名前を作れない（空になる・元のフォルダに収まらない）、tooLong は長すぎる、noPath はファイルが無い
         failure:
           type: string
           description: 実行して失敗したときの理由。計画だけならキー省略

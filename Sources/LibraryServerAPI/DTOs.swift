@@ -1277,6 +1277,7 @@ public struct RenamePlanRowDTO: Codable, Sendable, Equatable {
     public var oldName: String
     public var newName: String
     /// ok / unchanged / conflictExisting / conflictInBatch / emptyName / tooLong / noPath
+    /// （emptyName は名前を作れない。全トークンが空のときと、元のフォルダに収まらないとき）
     public var status: String
     /// 実行して失敗したときの理由。計画だけのときは nil。
     public var failure: String?

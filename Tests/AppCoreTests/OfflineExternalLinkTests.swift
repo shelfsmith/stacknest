@@ -175,6 +175,25 @@ struct OfflineExternalLinkTests {
         #expect(n.hasSuffix(".zip"))
     }
 
+    @Test("書式文字は落とし、結合子と結合文字は残す")
+    func formatCharactersDroppedJoinersKept() {
+        #expect(OfflineExternalLink.safeFileName(title: "a\u{202E}piz", fallbackID: 1, fileExtension: "exe")
+                == "apiz.exe")
+        #expect(OfflineExternalLink.safeFileName(title: "a\u{200B}b\u{FEFF}", fallbackID: 1, fileExtension: "zip")
+                == "ab.zip")
+        let family = "\u{1F468}\u{200D}\u{1F469}"
+        let kana = "か\u{3099}"
+        #expect(Array(OfflineExternalLink.safeFileName(title: family + kana, fallbackID: 1, fileExtension: "")
+                        .unicodeScalars) == Array((family + kana).unicodeScalars))
+    }
+
+    @Test("先頭のドットに結合文字が続いても置換する")
+    func leadingDotWithCombiningMarkIsReplaced() {
+        let n = OfflineExternalLink.safeFileName(title: ".\u{0301}x", fallbackID: 1, fileExtension: "zip")
+        #expect(n.unicodeScalars.first != ".")
+        #expect(n.utf8.first != UInt8(ascii: "."))
+    }
+
     @Test("先頭のドットは置換する")
     func replacesLeadingDot() {
         let n = OfflineExternalLink.safeFileName(title: "..hidden", fallbackID: 1, fileExtension: "zip")

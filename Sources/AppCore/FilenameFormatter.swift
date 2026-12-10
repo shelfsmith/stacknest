@@ -68,7 +68,8 @@ public enum FilenameFormatter {
 
     /// ファイル名 1 要素に使えない文字を置き換える（Stackroom 互換の全角へ）。
     /// 書記素ではなく Unicode スカラー単位で見るので、区切り文字の後に結合文字が続いても置き換わる。
-    /// 制御文字（一般カテゴリ Cc）は落とす。
+    /// 制御文字（一般カテゴリ Cc）と書式文字（Cf）は落とす。ただし ZWNJ（U+200C）と ZWJ（U+200D）は
+    /// 絵文字の並びや文字の形に要るので残す。
     public static func sanitizeComponent(_ s: String) -> String {
         // Stackroom-compatible substitutions for filesystem-incompatible characters
         let translations: [Unicode.Scalar: Unicode.Scalar] = [
@@ -79,7 +80,14 @@ public enum FilenameFormatter {
         ]
         var out = String.UnicodeScalarView()
         for scalar in s.unicodeScalars {
-            if scalar.properties.generalCategory == .control { continue }
+            switch scalar.properties.generalCategory {
+            case .control:
+                continue
+            case .format where scalar != "\u{200C}" && scalar != "\u{200D}":
+                continue
+            default:
+                break
+            }
             out.append(translations[scalar] ?? scalar)
         }
         return String(out)

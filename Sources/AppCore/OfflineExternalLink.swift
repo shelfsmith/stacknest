@@ -25,8 +25,9 @@ public struct OfflineExternalLink: Sendable {
 
     /// 題名からファイル名を作る。
     /// - パス区切りとコロンを `-` に置換する（Unicode スカラー単位。ディレクトリを掘られないため）。
-    /// - 残りは `FilenameFormatter.sanitizeComponent` に通す（制御文字を落とす）。
-    /// - 先頭のドットを `_` に置換する（隠しファイルにしないため）。
+    /// - 残りは `FilenameFormatter.sanitizeComponent` に通す（`\` と `|` は全角に置換し、
+    ///   制御文字と書式文字を落とす。ZWNJ・ZWJ は残す）。
+    /// - 先頭のドットを `_` に置換する（Unicode スカラー単位。隠しファイルにしないため）。
     /// - UTF-8 で 200 バイトに詰める（拡張子と合わせて 255 バイトに収める）。
     /// - 空になったら書庫の番号に落とす。
     public static func safeFileName(title: String, fallbackID: Int, fileExtension: String) -> String {
@@ -37,7 +38,11 @@ public struct OfflineExternalLink: Sendable {
         }
         var name = FilenameFormatter.sanitizeComponent(String(dashed))
         name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        while name.hasPrefix(".") { name = "_" + name.dropFirst() }
+        // Check the first scalar, not the first grapheme: "." plus a combining mark still starts with 0x2E.
+        var scalars = Array(name.unicodeScalars)
+        var i = 0
+        while i < scalars.count, scalars[i] == "." { scalars[i] = "_"; i += 1 }
+        name = String(String.UnicodeScalarView(scalars))
         name = truncated(name, toUTF8Bytes: 200)
         name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if name.isEmpty { name = "\(fallbackID)" }

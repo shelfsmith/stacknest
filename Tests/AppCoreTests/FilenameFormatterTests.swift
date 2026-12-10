@@ -69,6 +69,26 @@ struct FilenameFormatterForwardTests {
     }
 
     @Test
+    func formatCharactersAreDropped() throws {
+        let f = try FilenameFormat(raw: "@title")
+        let r = makeRecord(title: "a\u{202E}b\u{200B}c\u{FEFF}d\u{00AD}e", bookType: 0)
+        #expect(FilenameFormatter.format(r, with: f) == "abcde")
+    }
+
+    @Test
+    func joinersAndCombiningMarksArePreserved() {
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"
+        #expect(Array(FilenameFormatter.sanitizeComponent(family).unicodeScalars)
+                == Array(family.unicodeScalars))
+        let kana = "か\u{3099}き\u{3099}"
+        #expect(Array(FilenameFormatter.sanitizeComponent(kana).unicodeScalars)
+                == Array(kana.unicodeScalars))
+        let zwnj = "a\u{200C}b"
+        #expect(Array(FilenameFormatter.sanitizeComponent(zwnj).unicodeScalars)
+                == Array(zwnj.unicodeScalars))
+    }
+
+    @Test
     func sanitizeComponentKeepsOrdinaryText() {
         #expect(FilenameFormatter.sanitizeComponent("ハイスコアガール 1") == "ハイスコアガール 1")
         #expect(FilenameFormatter.sanitizeComponent("e\u{0301}") == "e\u{0301}")

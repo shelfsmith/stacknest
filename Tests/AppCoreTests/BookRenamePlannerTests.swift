@@ -151,6 +151,19 @@ struct BookRenamePlannerTests {
         }
     }
 
+    @Test("先頭のドットに結合文字が続いても落とす")
+    func leadingDotWithCombiningMarkIsStripped() throws {
+        let rows = try plan([book(1, path: "/x/old.zip", title: ".\u{0301}x")])
+        #expect(rows[0].newName.unicodeScalars.first != ".")
+        #expect(rows[0].newName.utf8.first != UInt8(ascii: "."))
+    }
+
+    @Test("書式文字は新しい名前から落とす")
+    func formatCharactersDroppedFromNewName() throws {
+        let rows = try plan([book(1, path: "/x/old.zip", title: "a\u{202E}piz\u{200B}\u{FEFF}")])
+        #expect(rows[0].newName == "apiz.zip")
+    }
+
     @Test("新しいパスの親が元と違えば同じ親とみなさない")
     func sameParentCheck() {
         #expect(BookRenamePlanner.staysInSameDirectory(oldPath: "/x/a.zip", newPath: "/x/b.zip"))
