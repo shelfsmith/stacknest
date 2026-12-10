@@ -107,6 +107,7 @@ test("交換が取れないときは EventSource を作らず、onAuthLost も�
 });
 
 test("後の再試行で交換が取れたら、短命の鍵で 1 本だけ張る（間隔）", async () => {
+    doc.visibilityState = "visible";
     const { calls, h } = handlers();
     await live.startLiveSync("U1", h);
     await flush();
@@ -139,6 +140,7 @@ test("タブが見えたときは間隔を待たずに再試行する", async ()
 });
 
 test("再試行でもまだ取れなければ張らず、また後で試す", async () => {
+    doc.visibilityState = "visible";
     const { calls, h } = handlers();
     await live.startLiveSync("U1", h);
     await flush();
@@ -207,6 +209,7 @@ test("交換の途中で stopLiveSync → 同じ書庫で張り直しても、�
 });
 
 test("張った接続が閉じた後の張り直しも短命の鍵だけを使う（取れなければ張らない）", async () => {
+    doc.visibilityState = "visible";
     sessionReply = "SESS-H";
     const { calls, h } = handlers();
     await live.startLiveSync("U1", h);
@@ -235,4 +238,44 @@ test("張った接続が閉じた後の張り直しも短命の鍵だけを使�
 test("livesync.js は永続の鍵を読まない", () => {
     const src = readFileSync(new URL("../Sources/LibraryServer/Resources/web/livesync.js", import.meta.url), "utf8");
     assert.ok(!src.includes("deviceToken"));
+});
+
+test("再試行で張った接続は、開いたときに取りこぼしを 1 回読み直す", async () => {
+    doc.visibilityState = "visible";
+    const { calls, h } = handlers();
+    await live.startLiveSync("U1", h);
+    await flush();
+    sessionReply = "SESS-J";
+    mock.timers.tick(live.LIVE_SYNC_RETRY_MS);
+    await flush();
+    assert.equal(sources.length, 1);
+    sources[0].onopen();
+    mock.timers.tick(500);
+    assert.equal(calls.reload, 1);
+});
+
+test("最初の描画で張った接続は、開いたときに読み直さない（今のまま）", async () => {
+    sessionReply = "SESS-K";
+    const { calls, h } = handlers();
+    await live.startLiveSync("U1", h);
+    await flush();
+    sources[0].onopen();
+    mock.timers.tick(500);
+    assert.equal(calls.reload, 0);
+});
+
+test("タブが隠れている間は間隔のタイマーを置かず、見えたときに 1 回だけ試す", async () => {
+    const { h } = handlers();
+    await live.startLiveSync("U1", h);
+    await flush();
+    assert.equal(exchangeCount, 1);
+    mock.timers.tick(live.LIVE_SYNC_RETRY_MS * 10);
+    await flush();
+    assert.equal(exchangeCount, 1, "隠れている間は交換しない");
+    sessionReply = "SESS-L";
+    setVisible(true);
+    await flush();
+    assert.equal(exchangeCount, 2);
+    assert.equal(sources.length, 1);
+    assert.equal(sources[0].url, "/api/v1/events?token=SESS-L");
 });
