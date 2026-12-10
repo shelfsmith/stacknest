@@ -378,4 +378,58 @@ struct ImportConfigEndpointTests {
         #expect(books.count == 1)
         #expect(books.first?.bookType == 0)
     }
+
+    // MARK: - settings routes and other preferences
+
+    /// HTTP の設定の道（一般設定・全体の取り込み既定・書庫の取り込み設定）は、
+    /// ファイルの場所を指定する操作の設定値と足した拡張子の一覧を書き換えない。
+    /// 全体の取り込み既定の鍵はこの suite（`.serialized`）だけが書く。未設定だった鍵は消して戻す。
+    @Test func httpSettingsRoutesDoNotTouchGateOrUserExtensions() async throws {
+        let standard = UserDefaults.standard
+        let watchedKeys = [ServerPreferences.allowsRemotePathOperationsKey, UserExtensionStore.defaultsKey]
+        func snapshot() -> [String: Data?] {
+            var out: [String: Data?] = [:]
+            for key in watchedKeys {
+                out[key] = standard.object(forKey: key).flatMap {
+                    try? PropertyListSerialization.data(fromPropertyList: $0, format: .binary, options: 0)
+                }
+            }
+            return out
+        }
+        let before = snapshot()
+        let globalKeys = [ImportDefaults.autoClassifyKey, ImportDefaults.thickThresholdKey, ImportDefaults.preferEPUBTitleKey]
+        let savedGlobal: [(String, Any?)] = globalKeys.map { ($0, standard.object(forKey: $0)) }
+        defer {
+            for (key, value) in savedGlobal {
+                if let value { standard.set(value, forKey: key) } else { standard.removeObject(forKey: key) }
+            }
+        }
+
+        let fixture = try TestLibraryFixture(name: "ICSettingsKeys", bookCount: 0)
+        defer { fixture.cleanup() }
+        let lib = fixture.servedLibrary()
+        let app = makeApp(fixture: fixture, adminTier: true)
+        let headers: HTTPFields = [.authorization: "Bearer W", .contentType: "application/json"]
+        let general = try JSONEncoder().encode(
+            GeneralSettingsDTO(displayName: "x", backupEnabled: true, backupGenerations: 5))
+        let global = try JSONEncoder().encode(
+            GlobalImportConfigDTO(autoClassifyEnabled: false, thickBookThreshold: 30, preferEPUBTitle: true))
+        let perLibrary = try JSONEncoder().encode(
+            ImportConfigDTO(autoClassifyEnabled: true, thickBookThreshold: 20))
+        try await app.test(.router) { client in
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/general-settings", method: .put,
+                headers: headers, body: .init(bytes: Array(general))
+            ) { #expect($0.status == .ok) }
+            try await client.execute(
+                uri: "/api/v1/import-config", method: .put,
+                headers: headers, body: .init(bytes: Array(global))
+            ) { #expect($0.status == .ok) }
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/import-config", method: .put,
+                headers: headers, body: .init(bytes: Array(perLibrary))
+            ) { #expect($0.status == .ok) }
+        }
+        #expect(snapshot() == before)
+    }
 }

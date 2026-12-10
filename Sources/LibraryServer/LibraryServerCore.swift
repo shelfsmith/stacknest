@@ -2634,6 +2634,8 @@ private func decodeSidebarScope(scope: String?, scopeId: Int64?, recentDays: Int
 
 // MARK: - G74: add の失敗の理由
 
+// MARK: - ファイルの場所を指定する操作の旗（403）
+
 extension LibraryServerCore {
     /// この口でファイルの場所を指定する操作が許されていないときの 403（code `path_operations_disabled`）。
     /// 文はハンドラの中（`LanguageMiddleware` の言語の内側）で呼んで組む。
