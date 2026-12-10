@@ -8,6 +8,7 @@ import { toLocator, restoreTarget, clampScale } from "./epub-locator.js";
 import { isImageOnlySection, layoutChanges, shouldToggleBar, imageChainAncestors, svgAspectRatioTargets }
     from "./epub-section.js";
 import { t } from "./i18n.js";
+import { installSanitizer, externalLinkTarget } from "./epub-sanitize.js";
 
 const SCALE_KEY = "stacknest.epubFontScale";
 const readScale = () => clampScale(localStorage.getItem(SCALE_KEY));
@@ -208,6 +209,15 @@ export async function renderEPUBReader(uuid, bookId, query, deps, manifest, back
         const file = new File([blob], `${bookId}.epub`, { type: "application/epub+zip" });
         await view.open(file);
         if (torn) return teardown;
+        // 章を読む前に、本の中身（script・on… 属性・javascript: の URL）を落とす受け手を足す（epub-sanitize.js）。
+        installSanitizer(view.book);
+        // 外部リンクは http・https だけを新しいタブで開く（foliate の既定の open を止める）。
+        // foliate の detail は { a, href_ }（vendor/foliate-js/view.js の #handleLinks）。
+        view.addEventListener("external-link", (e) => {
+            e.preventDefault();
+            const url = externalLinkTarget(e.detail?.href_ ?? e.detail?.href);
+            if (url) window.open(url, "_blank", "noopener,noreferrer");
+        });
         applyStyles();
         // G54-S3d: 画像 1 枚だけの章では foliate の枠（余白・段組み）を外し、文字の章で戻す。
         // foliate は章を読み込むたびに load を出し、その直後（同期）に枠の値を読んで描画する
