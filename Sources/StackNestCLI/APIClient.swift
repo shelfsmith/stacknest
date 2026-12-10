@@ -14,9 +14,11 @@ enum APIError: Error, CustomStringConvertible {
     case searchQuery(code: String, message: String)
     /// 403 の本文に、この接続で許されていない操作を示す code があった（message はサーバの文）。
     case refused(code: String, message: String)
+    /// URL のパスの 1 区切りに入れられない値（空・`.`・`..`）。要求は出していない。
+    case invalidPathSegment
 
     /// `refused` として読む 403 の code。
-    static let refusedCodes: Swift.Set<String> = ["path_operations_disabled"]
+    static let refusedCodes: Swift.Set<String> = ["path_operations_disabled", "path_not_acceptable", "trash_not_acceptable"]
 
     var description: String {
         switch self {
@@ -26,6 +28,7 @@ enum APIError: Error, CustomStringConvertible {
         case .decode(let e): return L10n.format("デコードエラー: %@", e.localizedDescription)
         case .searchQuery(let code, let message): return "\(message) [\(code)]"
         case .refused(let code, let message): return "\(message) [\(code)]"
+        case .invalidPathSegment: return L10n.text("エラー: 空の値や「.」「..」は、ここには指定できません。\n")
         }
     }
 }
@@ -92,11 +95,25 @@ struct APIClient {
         try send(makeRequest(url, method: method, body: body, timeout: timeout))
     }
 
+    /// 要求に使う session。リダイレクトは辿らず、3xx の応答をそのまま誤りにする。
+    /// delegate の列は session の既定（主の列ではない）なので、`send` の semaphore の待ちと詰まらない。
+    static let session: URLSession = URLSession(
+        configuration: .ephemeral, delegate: RefuseRedirects(), delegateQueue: nil)
+
+    /// リダイレクトを辿らない delegate。
+    final class RefuseRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
     /// 組み立て済みのリクエストを送る（`request(_:...)` と、組み立てを試験する命令が使う）。
     private func send(_ req: URLRequest) throws -> Data {
         var result: Result<Data, Error>?
         let sema = DispatchSemaphore(value: 0)
-        URLSession.shared.dataTask(with: req) { data, response, error in
+        Self.session.dataTask(with: req) { data, response, error in
             defer { sema.signal() }
             if let error {
                 result = .failure(APIError.network(error))
@@ -137,6 +154,32 @@ struct APIClient {
     /// （`+` はサーバで空白として読まれうる・`&` と `=` は区切りになる）。
     static let queryValueAllowed = CharacterSet(
         charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+
+    /// URL のパスの 1 区切りに入れる値を符号化する（`queryValueAllowed` だけを残す）。
+    /// 空・`.`・`..` は誤り（要求を出さない）。
+    static func pathSegment(_ value: String) throws -> String {
+        guard !value.isEmpty, value != ".", value != ".." else { throw APIError.invalidPathSegment }
+        guard let encoded = value.addingPercentEncoding(withAllowedCharacters: queryValueAllowed) else {
+            throw APIError.invalidPathSegment
+        }
+        return encoded
+    }
+
+    /// GET /libraries/{uuid}/facets/{field} の URL（副作用なし・テスト可能）。
+    func makeFacetsURL(uuid: String, field: String) throws -> URL {
+        makeURL("/libraries/\(uuid)/facets/\(try Self.pathSegment(field))")
+    }
+
+    /// GET /libraries/{uuid}/integrity/list?status=… の URL（副作用なし・テスト可能）。
+    func makeIntegrityListURL(uuid: String, status: String) -> URL {
+        let enc = status.addingPercentEncoding(withAllowedCharacters: Self.queryValueAllowed) ?? status
+        return makeURL("/libraries/\(uuid)/integrity/list?status=\(enc)")
+    }
+
+    /// /grants/{id} の URL（副作用なし・テスト可能）。
+    func makeGrantURL(id: String) throws -> URL {
+        makeURL("/grants/\(try Self.pathSegment(id))")
+    }
 
     // MARK: - Public API
 
@@ -209,8 +252,7 @@ struct APIClient {
 
     /// GET /api/v1/libraries/:uuid/facets/:field → JSON Data（[String]）
     func facets(uuid: String, field: String) throws -> Data {
-        let enc = field.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? field
-        return try request(makeURL("/libraries/\(uuid)/facets/\(enc)"))
+        try request(try makeFacetsURL(uuid: uuid, field: field))
     }
 
     /// GET /api/v1/libraries/:uuid/shelves → JSON Data（[ShelfDTO]）
@@ -309,7 +351,7 @@ struct APIClient {
     // MARK: - 整合性検査（G27a）
 
     /// POST /api/v1/libraries/{uuid}/integrity/scan → JSON Data（IntegrityScanReply）
-    /// 実測 65 候補 ≈ 4 分（1 冊 ≈ 3.46s）。URLSession.shared の既定 60s では確実にタイムアウトし、
+    /// 実測 65 候補 ≈ 4 分（1 冊 ≈ 3.46s）。URLSession の既定 60s では確実にタイムアウトし、
     /// クライアント側が諦めてもサーバ側の走査は続くため、リトライで二重走査が起きる。
     /// この呼び出しだけ長いタイムアウトを与える（他のリクエストの既定は変えない）。
     /// 同期 1 リクエストで待つ形自体は既知の制約 — 非同期ジョブ化＋ポーリングは Phase G27b で検討する。
@@ -324,8 +366,7 @@ struct APIClient {
 
     /// GET /api/v1/libraries/{uuid}/integrity/list?status=… → JSON Data（IntegrityListReply）
     func integrityList(uuid: String, status: String) throws -> Data {
-        let enc = status.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? status
-        return try request(makeURL("/libraries/\(uuid)/integrity/list?status=\(enc)"))
+        try request(makeIntegrityListURL(uuid: uuid, status: status))
     }
 
     // MARK: - フル CRC スキャン（非同期ジョブ・G27b Task5）
@@ -358,21 +399,19 @@ struct APIClient {
 
     // MARK: - グラント CRUD（admin）
 
-    /// GET /api/v1/grants → JSON Data（[GrantDTO]）
+    /// GET /api/v1/grants → JSON Data（[GrantSummaryDTO]・token を含まない）
     func grantList() throws -> Data { try request(makeURL("/grants")) }
     /// POST /api/v1/grants → JSON Data（GrantDTO・token を含む）
     func grantCreate(body: GrantCreateRequest) throws -> Data {
         try request(makeURL("/grants"), method: "POST", body: try encoder.encode(body))
     }
-    /// PATCH /api/v1/grants/:id → JSON Data（GrantDTO）
+    /// PATCH /api/v1/grants/:id → JSON Data（GrantSummaryDTO・token を含まない）
     func grantUpdate(id: String, body: GrantUpdateRequest) throws -> Data {
-        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        return try request(makeURL("/grants/\(enc)"), method: "PATCH", body: try encoder.encode(body))
+        try request(try makeGrantURL(id: id), method: "PATCH", body: try encoder.encode(body))
     }
     /// DELETE /api/v1/grants/:id
     func grantDelete(id: String) throws {
-        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        _ = try request(makeURL("/grants/\(enc)"), method: "DELETE")
+        _ = try request(try makeGrantURL(id: id), method: "DELETE")
     }
 
     // MARK: - stamp / label（per-library）

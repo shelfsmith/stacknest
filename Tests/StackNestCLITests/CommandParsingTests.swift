@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 import Testing
 import ArgumentParser
+import Foundation
+import StackNestL10n
 @testable import StackNestCLI
 
 @Suite("サブコマンドのパース健全性（--help が ArgumentParser 検証を通る）")
@@ -57,5 +59,70 @@ struct CommandParsingTests {
 struct AdminCommandAbstractTests {
     @Test func relinkAbstractSaysAdmin() {
         #expect(Relink.configuration.abstract.hasSuffix("(admin)"))
+    }
+}
+
+@Suite("relink の新しいパス")
+struct RelinkNewPathTests {
+    private func expected(_ relative: String) -> String {
+        URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent(relative).standardizedFileURL.path
+    }
+
+    @Test func relativePathIsSentAsAbsolute() throws {
+        let cmd = try #require(try Stacknest.parseAsRoot(["relink", "7", "--new-path", "rel/x.cbz"]) as? Relink)
+        #expect(cmd.requestNewPath.hasPrefix("/"))
+        #expect(cmd.requestNewPath == expected("rel/x.cbz"))
+    }
+
+    @Test func dotSegmentsAreNormalized() throws {
+        let cmd = try #require(try Stacknest.parseAsRoot(["relink", "7", "--new-path", "/a/b/../c.cbz"]) as? Relink)
+        #expect(cmd.requestNewPath == "/a/c.cbz")
+    }
+}
+
+@Suite("コマンド行の秘密の警告")
+struct SecretArgumentWarningTests {
+    @Test(arguments: [
+        ["--token", "T", "me"], ["me", "--token=T"],
+        ["unlock", "--password", "p"], ["unlock", "--password=p"],
+        ["lock", "clear", "--current-password", "p"], ["lock", "set", "--current-password=p", "--password-stdin"],
+    ])
+    func secretOptionOnTheCommandLineWarns(_ args: [String]) {
+        L10nLang.$requestOverride.withValue(.ja) {
+            let text = secretArgumentWarnings(args)
+            #expect(text.hasPrefix("警告: "))
+            #expect(text.hasSuffix("\n"))
+            #expect(text.split(separator: "\n").count == 1)
+        }
+    }
+
+    @Test(arguments: [
+        ["me"], ["unlock", "--password-stdin"], ["lock", "clear", "--current-password-stdin"],
+        ["set", "1", "--title=--token"], ["add", "--", "--token"], ["list", "--tokens"],
+    ])
+    func otherArgumentsDoNotWarn(_ args: [String]) {
+        #expect(secretArgumentWarnings(args) == "")
+    }
+
+    @Test func warningNamesTheOptionAndTheAlternative() {
+        L10nLang.$requestOverride.withValue(.en) {
+            let token = secretArgumentWarnings(["me", "--token", "T"])
+            #expect(token.hasPrefix("Warning: "))
+            #expect(token.contains("--token"))
+            #expect(token.contains("STACKNEST_TOKEN"))
+            let pw = secretArgumentWarnings(["lock", "set", "--password=p", "--current-password=c"])
+            #expect(pw.contains("--password ") && pw.contains("--password-stdin"))
+            #expect(pw.contains("--current-password ") && pw.contains("--current-password-stdin"))
+            #expect(pw.split(separator: "\n").count == 2)
+        }
+    }
+
+    @Test func eachOptionWarnsOnce() {
+        #expect(secretArgumentWarnings(["--token", "a", "--token=b"]).split(separator: "\n").count == 1)
+    }
+
+    @Test func warningDoesNotRepeatTheValue() {
+        #expect(!secretArgumentWarnings(["me", "--token=SECRETVALUE"]).contains("SECRETVALUE"))
     }
 }

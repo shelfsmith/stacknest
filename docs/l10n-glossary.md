@@ -180,6 +180,8 @@ App の文字列カタログは **1 つの日本語キーに 1 つの英訳**し
 | ファイルの場所を指定する操作 | operations that specify file locations | 本の追加・再リンク・監視フォルダの追加と変更。サーバの 403（`path_operations_disabled`）の文では “File location operations” |
 | ローカルコントロールの受け口（127.0.0.1） | Local Control endpoint (127.0.0.1) | G60。エラーの理由の中では小文字始まり（the Local Control endpoint …） |
 | この Mac の中だけの受け口 | 127.0.0.1 (this Mac only) | G60。設定とヘルプの説明文 |
+| 接続先（CLI の --url・STACKNEST_URL） | server | G81。CLI の誤りの文（When you specify the server (--url or STACKNEST_URL) …）。既存の「接続先を解決できませんでした」は server endpoint |
+| コマンド行で渡す | pass on the command line | G81。CLI の警告（Passing --token on the command line …） |
 | 対応アプリ | supported app | G60 v3。Info.plist の `StackNestViewerSupport` で対応を宣言したアプリ。文中は小文字 |
 | 〈アプリ名〉 が本を読み込んでいません | 〈app〉 hasn't loaded the book. | G60 v3。参照ファイルを渡してから一定時間後のお知らせ |
 | 従来の開き方で開く | Open the Usual Way | G60 v3。そのお知らせのボタン（ローカル＝ファイルのまま、リモート＝内蔵ビューア） |

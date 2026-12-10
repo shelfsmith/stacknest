@@ -108,6 +108,77 @@ struct APIClientURLTests {
         }
     }
 
+    /// 再リンク・ゴミ箱送りの拒否の code も `.refused`（終了コード 3 の「錠の失効」と分ける）。
+    @Test(arguments: ["path_not_acceptable", "trash_not_acceptable"])
+    func relinkAndTrashRefusalsAreReadFrom403Body(_ code: String) throws {
+        let body = try JSONEncoder().encode(SearchQueryErrorBody(message: "Refused", code: code))
+        guard case .refused(let c, let message) = APIClient.apiError(status: 403, body: body) else {
+            Issue.record("expected .refused for \(code)"); return
+        }
+        #expect(c == code)
+        #expect(message == "Refused")
+    }
+
+    // MARK: - Path segments
+
+    static let segmentValues = ["a/b", "a&b", "a=b", "a%b", "a?b", "a#b", "日本"]
+
+    /// The raw last path segment of a URL, still percent-encoded.
+    private func lastRawSegment(_ url: URL) -> String {
+        String(url.path(percentEncoded: true).split(separator: "/", omittingEmptySubsequences: false).last ?? "")
+    }
+
+    @Test(arguments: segmentValues)
+    func facetFieldStaysInOneSegment(_ value: String) throws {
+        let url = try client.makeFacetsURL(uuid: "U", field: value)
+        let raw = lastRawSegment(url)
+        #expect(url.path(percentEncoded: true) == "/api/v1/libraries/U/facets/\(raw)")
+        #expect(raw.removingPercentEncoding == value)
+        #expect(url.query == nil && url.fragment == nil)
+    }
+
+    @Test(arguments: segmentValues)
+    func grantIDStaysInOneSegment(_ value: String) throws {
+        let url = try client.makeGrantURL(id: value)
+        let raw = lastRawSegment(url)
+        #expect(url.path(percentEncoded: true) == "/api/v1/grants/\(raw)")
+        #expect(raw.removingPercentEncoding == value)
+        #expect(url.query == nil && url.fragment == nil)
+    }
+
+    @Test(arguments: segmentValues)
+    func integrityStatusStaysInOneQueryValue(_ value: String) throws {
+        let url = client.makeIntegrityListURL(uuid: "U", status: value)
+        #expect(url.path() == "/api/v1/libraries/U/integrity/list")
+        let comps = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        #expect(comps.queryItems?.count == 1)
+        #expect(comps.queryItems?.first(where: { $0.name == "status" })?.value == value)
+        #expect(url.fragment == nil)
+    }
+
+    @Test(arguments: ["", ".", ".."])
+    func emptyAndDotSegmentsAreRejected(_ value: String) {
+        for build in [{ _ = try client.makeFacetsURL(uuid: "U", field: value) },
+                      { _ = try client.makeGrantURL(id: value) }] {
+            do {
+                try build()
+                Issue.record("expected an error for \(value.debugDescription)")
+            } catch APIError.invalidPathSegment {
+            } catch {
+                Issue.record("unexpected error: \(error)")
+            }
+        }
+    }
+
+    @Test func invalidPathSegmentMessageIsLocalized() {
+        L10nLang.$requestOverride.withValue(.en) {
+            #expect(APIError.invalidPathSegment.description.hasPrefix("Error: "))
+        }
+        L10nLang.$requestOverride.withValue(.ja) {
+            #expect(APIError.invalidPathSegment.description.hasPrefix("エラー: "))
+        }
+    }
+
     /// 標準エラーの文はサーバの文の後に ` [<code>]`（MCP が末尾の code を読む）。
     @Test func searchQueryStderrLineEndsWithCode() {
         let line = searchQueryErrorLine(code: "invalid_pattern", message: "Bad pattern: (ab")

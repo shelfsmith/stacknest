@@ -9,6 +9,11 @@ import StackNestL10n
 
 @main
 struct Stacknest: ParsableCommand {
+    static func main() {
+        fputs(secretArgumentWarnings(Array(CommandLine.arguments.dropFirst())), stderr)
+        main(nil)
+    }
+
     static let configuration = CommandConfiguration(
         commandName: "stacknest-cli",
         abstract: L10n.text("StackNest ライブラリ操作 CLI"),
@@ -35,6 +40,31 @@ struct CommonOptions: ParsableArguments {
 
     @Flag(name: .long, help: ArgumentHelp(L10n.text("JSON 形式で出力する")))
     var json: Bool = false
+}
+
+// MARK: - コマンド行の秘密
+
+/// コマンド行で渡すと同じ Mac のほかの利用者から見えうるオプションと、代わりに使う手段。
+let secretArgumentOptions: [(name: String, alternative: String)] = [
+    ("token", "STACKNEST_TOKEN"),
+    ("password", "--password-stdin"),
+    ("current-password", "--current-password-stdin"),
+]
+
+/// argv に秘密のオプションがあれば、標準エラーに出す警告の文を返す（無ければ空）。動作は変えない。
+/// `--` より後ろは位置引数なので見ない。値は文に含めない。
+func secretArgumentWarnings(_ args: [String]) -> String {
+    var found: Swift.Set<String> = []
+    for arg in args {
+        if arg == "--" { break }
+        for option in secretArgumentOptions where arg == "--\(option.name)" || arg.hasPrefix("--\(option.name)=") {
+            found.insert(option.name)
+        }
+    }
+    return secretArgumentOptions.filter { found.contains($0.name) }.map {
+        L10n.format("警告: --%1$@ をコマンド行で渡すと、同じ Mac のほかの利用者から見えることがあります。%2$@ を使ってください。\n",
+                    $0.name, $0.alternative)
+    }.joined()
 }
 
 // MARK: - エラーマッピング
@@ -73,6 +103,9 @@ extension ParsableCommand {
                 // 錠の失効（exit 3）とは分ける: MCP は exit 3 で解錠し直して再試行するため。
                 fputs(searchQueryErrorLine(code: c, message: message), stderr)
                 code = 2
+            case .invalidPathSegment:
+                fputs(e.description, stderr)
+                code = 2
             }
             throw ExitCode(code)
         }
@@ -88,20 +121,30 @@ func searchQueryErrorLine(code: String, message: String) -> String {
 // MARK: - 接続解決ヘルパ
 
 extension ParsableCommand {
-    /// CommonOptions から接続先を解決する。nil なら stderr に案内してコード 2 で throw。
+    /// CommonOptions から接続先を解決する。解決できなければ stderr に案内してコード 2 で throw。
     func resolveEndpoint(common: CommonOptions) throws -> ResolvedEndpoint {
         let env = ProcessInfo.processInfo.environment
-        guard let ep = EndpointResolver.resolve(
-            urlArg: common.url,
-            tokenArg: common.token,
-            env: env,
-            defaultsPort: AppDefaults.localPort(),
-            defaultsToken: AppDefaults.localToken()
-        ) else {
-            fputs(L10n.text("エラー: 接続先を解決できませんでした。\nStackNest を起動し「ローカルアクセスを許可」が ON か確認してください。\n--url / --token で明示指定することもできます。\n"), stderr)
+        do {
+            return try EndpointResolver.resolve(
+                urlArg: common.url,
+                tokenArg: common.token,
+                env: env,
+                defaultsPort: AppDefaults.localPort(),
+                defaultsToken: AppDefaults.localToken())
+        } catch let e as EndpointResolutionError {
+            fputs(endpointResolutionErrorText(e), stderr)
             throw ExitCode(2)
         }
-        return ep
+    }
+}
+
+/// 接続先を解決できなかったときの標準エラーの文。
+func endpointResolutionErrorText(_ error: EndpointResolutionError) -> String {
+    switch error {
+    case .explicitURLWithoutToken:
+        return L10n.text("エラー: 接続先（--url・STACKNEST_URL）を指定したときは、トークンも STACKNEST_TOKEN か --token で指定してください。\n")
+    case .missingURL, .missingToken:
+        return L10n.text("エラー: 接続先を解決できませんでした。\nStackNest を起動し「ローカルアクセスを許可」が ON か確認してください。\n--url / --token で明示指定することもできます。\n")
     }
 }
 
@@ -864,8 +907,11 @@ struct Relink: ParsableCommand {
     func run() throws { try mappingAPIErrors {
         let ep = try resolveEndpoint(common: common); let client = APIClient(endpoint: ep)
         let lib = try resolveLibrary(client: client, libArg: common.library)
-        try client.relink(uuid: lib.id, id: id, newPath: newPath); print(L10n.format("再リンクしました (id=%lld)", id))
+        try client.relink(uuid: lib.id, id: id, newPath: requestNewPath); print(L10n.format("再リンクしました (id=%lld)", id))
     } }
+
+    /// サーバへ送る新しいパス（`add` と同じく絶対パスにして正規化する）。
+    var requestNewPath: String { URL(fileURLWithPath: newPath).standardizedFileURL.path }
 }
 struct Dedup: ParsableCommand {
     static let configuration = CommandConfiguration(commandName: "dedup", abstract: L10n.text("重複スキャンを実行する"))
@@ -1074,12 +1120,16 @@ struct GrantList: ParsableCommand {
         let ep = try resolveEndpoint(common: common); let client = APIClient(endpoint: ep)
         let data = try client.grantList()
         if common.json { print(String(data: data, encoding: .utf8) ?? ""); return }
-        let grants = try JSONDecoder().decode([GrantDTO].self, from: data)
-        for g in grants { print(Self.humanLine(g)) }
+        for line in try Self.humanLines(from: data) { print(line) }
     } }
 
+    /// 一覧の応答（JSON）から人向けの行を作る。
+    static func humanLines(from data: Data) throws -> [String] {
+        try JSONDecoder().decode([GrantSummaryDTO].self, from: data).map { humanLine($0) }
+    }
+
     /// 人向けの 1 行。既定ラベルは画面と同じく訳す（`--json` は保存値のまま）。
-    static func humanLine(_ g: GrantDTO) -> String {
+    static func humanLine(_ g: GrantSummaryDTO) -> String {
         let scopeStr: String
         switch g.scope {
         case .all: scopeStr = "all"
