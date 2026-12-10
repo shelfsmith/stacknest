@@ -595,55 +595,6 @@ def test_build_argv_list_filter_browse():
     assert "--browse-json=[]" in argv
 
 
-def test_stale_token_auto_reunlock_and_retry(monkeypatch):
-    """exit 3(stale) → password キャッシュ有りなら自動再 unlock＋リトライで成功し、
-    新トークンが STACKNEST_LIBRARY_TOKEN に書き戻される（spec §2.1）。"""
-    cli._library_tokens.clear()
-    cli._library_passwords.clear()
-    monkeypatch.delenv("STACKNEST_LIBRARY_TOKEN", raising=False)
-    cli._library_tokens["Secret"] = "OLD"
-    cli._library_passwords["Secret"] = "pw"
-
-    def fake_exec(argv, *, timeout=60, input=None, library_token=None):
-        class P:
-            stderr = ""
-        if argv[0] == "unlock":
-            P.returncode = 0
-            P.stdout = '{"libraryToken": "NEW"}'
-            return P
-        if library_token == "OLD":
-            P.returncode = 3
-            P.stdout = ""
-            P.stderr = "forbidden"
-            return P
-        P.returncode = 0
-        P.stdout = '{"items": [], "total": 0, "page": 1, "perPage": 100}'
-        return P
-    monkeypatch.setattr(cli, "_exec", fake_exec)
-
-    result = cli.list_books("Secret")
-    assert result["total"] == 0
-    assert cli._library_tokens["Secret"] == "NEW"
-    assert os.environ.get("STACKNEST_LIBRARY_TOKEN") == "NEW"
-
-
-def test_stale_token_without_password_raises(monkeypatch):
-    """exit 3 でも password 未キャッシュなら自動更新せず例外（外部 token を直接渡したケース）。"""
-    cli._library_tokens.clear()
-    cli._library_passwords.clear()
-    def fake_exec(argv, *, timeout=60, input=None, library_token=None):
-        class P:
-            returncode = 3
-            stdout = ""
-            stderr = "forbidden"
-        return P
-    monkeypatch.setattr(cli, "_exec", fake_exec)
-    with pytest.raises(cli.StacknestError) as e:
-        cli.list_books("Secret", library_token="EXTERNAL")
-    assert e.value.exit_code == 3
-    assert "stacknest_unlock" in e.value.stderr
-
-
 def test_stamp_definitions_set_wraps_into_dto_and_unwraps_reply(monkeypatch):
     """MCP は内側マップを受け取り CLI へ StampDefinitionsDTO {"definitions":{...}} で渡す。
     返りは内側マップにアンラップする（スモークで keyNotFound("definitions") を検出した回帰防止）。"""
@@ -767,7 +718,6 @@ def test_path_operations_refusal_is_english_and_not_retried(monkeypatch):
         return FakeProc()
 
     monkeypatch.setattr(cli.subprocess, "run", fake_run)
-    monkeypatch.setitem(cli._library_passwords, "M", "pw")
     with pytest.raises(cli.StacknestError) as e:
         cli.relink("M", 1, "/new/path.cbz")
     assert e.value.exit_code == 2
@@ -972,3 +922,204 @@ def test_refusal_codes_are_english(monkeypatch, code, text):
     with pytest.raises(cli.StacknestError) as e:
         cli.run(["relink", "--json"])
     assert e.value.stderr == f"{text} [{code}]"
+
+
+# --- unlock and per-library tokens ---
+
+_LIBS = [{"id": "U1", "name": "Secret", "locked": True, "bookCount": 1},
+         {"id": "U2", "name": "Other", "locked": False, "bookCount": 1}]
+
+
+@pytest.fixture(autouse=True)
+def _clear_library_tokens():
+    cli._library_tokens.clear()
+    yield
+    cli._library_tokens.clear()
+
+
+class _Proc:
+    def __init__(self, returncode=0, stdout="", stderr=""):
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+def _fake_exec(calls, *, unlock_reply='{"libraryToken": "LT1"}', list_code=0, libs=_LIBS):
+    def fake_exec(argv, *, timeout=60, input=None, library_token=None):
+        calls.append({"argv": argv, "input": input, "token": library_token})
+        if argv[0] == "libraries":
+            return _Proc(stdout=json.dumps(libs))
+        if argv[0] == "unlock":
+            return _Proc(stdout=unlock_reply)
+        if list_code:
+            return _Proc(returncode=list_code, stderr="forbidden")
+        return _Proc(stdout='{"items": [], "total": 0, "page": 1, "perPage": 100}')
+    return fake_exec
+
+
+def test_unlock_returns_only_success(monkeypatch):
+    calls = []
+    monkeypatch.setattr(cli, "_exec", _fake_exec(calls))
+    before = os.environ.get("STACKNEST_LIBRARY_TOKEN")
+    reply = cli.unlock("Secret", "pw")
+    assert reply == {"unlocked": True, "library": "Secret"}
+    assert "LT1" not in json.dumps(reply)
+    assert os.environ.get("STACKNEST_LIBRARY_TOKEN") == before
+    assert not hasattr(cli, "_library_passwords")
+    assert "pw" not in json.dumps(cli._library_tokens)
+    unlock_call = next(c for c in calls if c["argv"][0] == "unlock")
+    assert unlock_call["input"] == "pw" and "pw" not in unlock_call["argv"]
+
+
+@pytest.mark.parametrize("reply", ['{}', '{"libraryToken": ""}', '[]', '"x"'])
+def test_unlock_without_token_is_an_error(monkeypatch, reply):
+    monkeypatch.setattr(cli, "_exec", _fake_exec([], unlock_reply=reply))
+    with pytest.raises(cli.StacknestError):
+        cli.unlock("Secret", "pw")
+    assert cli._library_tokens == {}
+
+
+@pytest.mark.parametrize("unlock_as, read_as", [("Secret", "U1"), ("U1", "Secret"), ("Secret", "Secret")])
+def test_unlock_token_is_passed_to_the_same_library(monkeypatch, unlock_as, read_as):
+    calls = []
+    monkeypatch.setattr(cli, "_exec", _fake_exec(calls))
+    cli.unlock(unlock_as, "pw")
+    assert cli._library_tokens == {"U1": "LT1"}
+    cli.list_books(read_as)
+    lists = [c for c in calls if c["argv"][0] == "list"]
+    assert [c["token"] for c in lists] == ["LT1"]
+
+
+def test_unlock_token_is_not_passed_to_another_library(monkeypatch):
+    calls = []
+    monkeypatch.setattr(cli, "_exec", _fake_exec(calls))
+    cli.unlock("Secret", "pw")
+    cli.list_books("Other")
+    cli.list_books("U2")
+    assert [c["token"] for c in calls if c["argv"][0] == "list"] == [None, None]
+
+
+def test_unlock_of_an_unknown_library_keeps_no_token(monkeypatch):
+    monkeypatch.setattr(cli, "_exec", _fake_exec([], libs=[]))
+    with pytest.raises(cli.StacknestError):
+        cli.unlock("Secret", "pw")
+    assert cli._library_tokens == {}
+
+
+def test_ambiguous_library_name_is_not_resolved(monkeypatch):
+    libs = [{"id": "U1", "name": "Same"}, {"id": "U2", "name": "Same"}]
+    monkeypatch.setattr(cli, "_exec", _fake_exec([], libs=libs))
+    assert cli._resolve_library_id("Same") is None
+    assert cli._resolve_library_id("U2") == "U2"
+    assert cli._resolve_library_id("Nope") is None
+
+
+def test_resolve_library_id_on_cli_failure(monkeypatch):
+    monkeypatch.setattr(cli, "_exec", lambda *a, **k: _Proc(returncode=2, stderr="down"))
+    assert cli._resolve_library_id("Secret") is None
+
+
+def test_locked_exit_is_not_retried(monkeypatch):
+    calls = []
+    monkeypatch.setattr(cli, "_exec", _fake_exec(calls, list_code=3))
+    cli.unlock("Secret", "pw")
+    with pytest.raises(cli.StacknestError) as e:
+        cli.list_books("Secret")
+    assert e.value.exit_code == 3
+    assert e.value.stderr.endswith(
+        "The library may be locked (unlock it again with stacknest_unlock), "
+        "or the request may need a higher tier or have been refused.")
+    assert len([c for c in calls if c["argv"][0] == "list"]) == 1
+    assert len([c for c in calls if c["argv"][0] == "unlock"]) == 1
+
+
+def test_locked_exit_with_explicit_token_makes_one_call(monkeypatch):
+    calls = []
+    monkeypatch.setattr(cli, "_exec", _fake_exec(calls, list_code=3))
+    with pytest.raises(cli.StacknestError) as e:
+        cli.list_books("Secret", library_token="EXTERNAL")
+    assert e.value.exit_code == 3
+    assert "stacknest_unlock" in e.value.stderr
+    assert [c["argv"][0] for c in calls] == ["list"]
+    assert calls[0]["token"] == "EXTERNAL"
+
+
+# --- grant keys ---
+
+_GRANT = {"id": "g1", "label": "L", "tier": "read", "scope": {}, "token": "SECRET"}
+
+
+def test_grant_list_has_no_token(monkeypatch):
+    monkeypatch.setattr(cli, "run", lambda argv, **k: json.dumps([_GRANT, {**_GRANT, "id": "g2"}]))
+    reply = cli.grant_list()
+    assert [g["id"] for g in reply] == ["g1", "g2"]
+    assert all("token" not in g for g in reply)
+    assert "SECRET" not in json.dumps(reply)
+
+
+def test_grant_create_has_no_token_and_a_note(monkeypatch):
+    monkeypatch.setattr(cli, "run", lambda argv, **k: json.dumps(_GRANT))
+    reply = cli.grant_create("L", "read")
+    assert "token" not in reply and "SECRET" not in json.dumps(reply)
+    assert reply["tokenNote"] == ("The token is not returned here. "
+                                  "Open StackNest's sharing settings to view or copy it.")
+    assert reply["id"] == "g1"
+
+
+def test_grant_update_has_no_token(monkeypatch):
+    monkeypatch.setattr(cli, "run", lambda argv, **k: json.dumps(_GRANT))
+    reply = cli.grant_update("g1", label="M")
+    assert "token" not in reply and reply["label"] == "L"
+
+
+@pytest.mark.parametrize("raw", ['"SECRET"', '42', '[1, 2]', '[{"id": "g1"}, "SECRET"]', 'null'])
+@pytest.mark.parametrize("call", [
+    lambda: cli.grant_list(),
+    lambda: cli.grant_create("L", "read"),
+    lambda: cli.grant_update("g1", label="M"),
+])
+def test_grant_reply_of_unexpected_shape_is_an_error(monkeypatch, raw, call):
+    monkeypatch.setattr(cli, "run", lambda argv, **k: raw)
+    with pytest.raises(cli.StacknestError) as e:
+        call()
+    assert "SECRET" not in str(e.value)
+
+
+# --- grant update: tier and scope may only stay or shrink ---
+
+def _grant(tier="edit", scope=None):
+    return {"id": "g1", "label": "L", "tier": tier, "scope": {} if scope is None else scope}
+
+
+@pytest.mark.parametrize("current, tier, scope", [
+    (_grant("read"), "edit", None),
+    (_grant("edit"), "admin", None),
+    (_grant("read"), "admin", None),
+    (_grant(scope={"libraries": ["U1"]}), None, {}),
+    (_grant(scope={"libraries": ["U1"]}), None, {"libraries": None}),
+    (_grant(scope={"libraries": ["U1"]}), None, {"libraries": ["U1", "U2"]}),
+    (_grant(scope={"libraries": ["U1"]}), None, {"libraries": ["U2"]}),
+    (_grant(), "superuser", None),
+    (_grant(tier="unknown"), "read", None),
+    (_grant(scope={"libraries": ["U1"]}), None, {"libraries": "U1"}),
+    (_grant(scope={"libraries": ["U1"]}), None, "all"),
+    ({"id": "g1", "tier": "edit"}, None, {"libraries": ["U1"]}),
+])
+def test_grant_update_that_raises_or_widens_is_refused(current, tier, scope):
+    assert cli.grant_update_allowed(current, tier, scope) is False
+
+
+@pytest.mark.parametrize("current, tier, scope", [
+    (_grant("admin"), "edit", None),
+    (_grant("edit"), "read", None),
+    (_grant("edit"), "edit", None),
+    (_grant("edit"), None, None),
+    (_grant(scope={"libraries": ["U1", "U2"]}), None, {"libraries": ["U1"]}),
+    (_grant(scope={"libraries": ["U1"]}), None, {"libraries": []}),
+    (_grant(scope={"libraries": ["U1"]}), None, {"libraries": ["U1"]}),
+    (_grant(), None, {"libraries": ["U9"]}),
+    (_grant(), None, {}),
+    (_grant(scope={"libraries": ["U1"]}), "read", None),
+])
+def test_grant_update_that_keeps_or_narrows_is_allowed(current, tier, scope):
+    assert cli.grant_update_allowed(current, tier, scope) is True

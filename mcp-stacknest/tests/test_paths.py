@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: MIT
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import paths  # noqa: E402
+
+
+def test_parse_roots_unset_or_empty():
+    assert paths.parse_roots(None) == []
+    assert paths.parse_roots("") == []
+
+
+def test_parse_roots_resolves_each_root(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    assert paths.parse_roots(f"{real}:{link}") == [os.path.realpath(real), os.path.realpath(real)]
+
+
+def test_parse_roots_drops_relative_and_empty_entries(tmp_path, capsys):
+    roots = paths.parse_roots(f"::relative/dir:{tmp_path}:")
+    assert roots == [os.path.realpath(tmp_path)]
+    err = capsys.readouterr().err
+    assert "relative/dir" in err
+    assert err.count("\n") == 4
+
+
+def test_parse_roots_all_dropped_is_unset(capsys):
+    assert paths.parse_roots("a:b/c:") == []
+
+
+@pytest.fixture
+def root(tmp_path):
+    r = tmp_path / "comic"
+    r.mkdir()
+    return os.path.realpath(r)
+
+
+def test_root_itself_is_allowed(root):
+    assert paths.check_under_roots(root, [root]) == root
+
+
+def test_file_under_root_is_allowed(root):
+    target = os.path.join(root, "a", "b.cbz")
+    assert paths.check_under_roots(target, [root]) == target
+
+
+def test_file_under_second_root_is_allowed(root, tmp_path):
+    other = os.path.realpath(tmp_path)
+    assert paths.check_under_roots(os.path.join(other, "x"), [root, other]) == os.path.join(other, "x")
+
+
+def test_sibling_with_same_prefix_is_refused(root):
+    with pytest.raises(paths.PathNotAllowed):
+        paths.check_under_roots(root + "2/x", [root])
+    with pytest.raises(paths.PathNotAllowed):
+        paths.check_under_roots("/Volumes/ecomic2/x", ["/Volumes/ecomic"])
+
+
+def test_dotdot_leaving_root_is_refused(root):
+    with pytest.raises(paths.PathNotAllowed) as e:
+        paths.check_under_roots(os.path.join(root, "..", "x"), [root])
+    assert str(e.value).startswith("Path is outside the allowed roots (STACKNEST_MCP_PATH_ROOTS): ")
+
+
+def test_dotdot_staying_under_root_is_resolved(root):
+    assert paths.check_under_roots(os.path.join(root, "a", "..", "b"), [root]) == os.path.join(root, "b")
+
+
+def test_symlink_under_root_pointing_outside_is_refused(root, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    os.symlink(outside, os.path.join(root, "link"))
+    with pytest.raises(paths.PathNotAllowed):
+        paths.check_under_roots(os.path.join(root, "link", "f.cbz"), [root])
+
+
+def test_symlink_under_root_pointing_inside_returns_resolved_path(root):
+    os.mkdir(os.path.join(root, "real"))
+    os.symlink(os.path.join(root, "real"), os.path.join(root, "link"))
+    got = paths.check_under_roots(os.path.join(root, "link", "f.cbz"), [root])
+    assert got == os.path.join(root, "real", "f.cbz")
+
+
+def test_relative_path_is_refused(root, monkeypatch):
+    monkeypatch.chdir(root)
+    with pytest.raises(paths.PathNotAllowed):
+        paths.check_under_roots("x.cbz", [root])
+
+
+def test_empty_path_is_refused(root):
+    with pytest.raises(paths.PathNotAllowed):
+        paths.check_under_roots("", [root])
+
+
+def test_no_roots_refuses_everything(root):
+    with pytest.raises(paths.PathNotAllowed):
+        paths.check_under_roots(root, [])
+
+
+def test_filesystem_root_allows_absolute_paths(root):
+    assert paths.check_under_roots(os.path.join(root, "x"), ["/"]) == os.path.join(root, "x")

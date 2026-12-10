@@ -240,35 +240,50 @@ def run(argv: list[str], *, timeout: int = 60, input: str | None = None,
     return proc.stdout
 
 
-# --- ロック庫トークンのセッションキャッシュ（MCP サーバプロセス生存期間のみ・永続化しない） ---
-# spec §2.1: STACKNEST_LIBRARY_TOKEN が stale(TTL/再起動で失効) になったら自動で再 unlock し、
-# 新トークンを書き戻して処理を継続する。再 unlock には password が要るため、unlock 実行時に
-# password も（セッション中のみ）保持する。
-_library_tokens: dict[str, str] = {}      # library -> 現在の libraryToken
-_library_passwords: dict[str, str] = {}   # library -> unlock 用 password
-_LOCKED_EXIT_CODE = 3                      # CLI が 403(locked/stale) を返す専用 exit code
+# --- Per-library unlock tokens (kept only for the life of this MCP server process; never persisted) ---
+# Keyed by library UUID. A token is passed only to calls that target that library, through the child's env;
+# os.environ is never written and the password is not kept, so an expired unlock is not renewed automatically.
+_library_tokens: dict[str, str] = {}      # library UUID -> libraryToken
+_LOCKED_EXIT_CODE = 3                      # the CLI's exit code for a 403 (locked library, tier, or refusal)
+_LOCKED_HINT = ("The library may be locked (unlock it again with stacknest_unlock), "
+                "or the request may need a higher tier or have been refused.")
+
+
+def _resolve_library_id(library: str) -> str | None:
+    """Resolve a library name or UUID to its UUID the way the CLI does (exactly one match on id or name).
+    None when there is no match, more than one, or the library list can't be read."""
+    try:
+        libs = libraries()
+    except (StacknestError, json.JSONDecodeError):
+        return None
+    if not isinstance(libs, list):
+        return None
+    matches = [lib.get("id") for lib in libs
+               if isinstance(lib, dict) and (lib.get("id") == library or lib.get("name") == library)]
+    if len(matches) == 1 and isinstance(matches[0], str) and matches[0]:
+        return matches[0]
+    return None
+
+
+def _cached_token(library: str | None) -> str | None:
+    if not library or not _library_tokens:
+        return None
+    uuid = _resolve_library_id(library)
+    return _library_tokens.get(uuid) if uuid else None
 
 
 def _with_library(library: str | None, explicit_token: str | None, call):
-    """Wrapper for operations that target a library.
-    - Uses explicit_token if given; otherwise the cached token (None if neither is set).
-    - On a failure with exit 3 (locked/stale), if that library's password is cached,
-      automatically re-unlocks -> caches the new token and writes it back (STACKNEST_LIBRARY_TOKEN) -> retries once.
-    - If no password is cached (e.g. an externally obtained token was passed directly), does not auto-refresh and raises instead.
+    """Run an operation that targets a library.
+    - Uses explicit_token if given; otherwise the token cached by unlock for that library (None if neither).
+    - Does not unlock again: on exit 3 the error gets a hint naming the possible causes.
     call is a callable (token: str | None) -> str (run()'s stdout)."""
-    token = explicit_token or (_library_tokens.get(library) if library else None)
+    token = explicit_token or _cached_token(library)
     try:
         return call(token)
     except StacknestError as e:
         if e.exit_code != _LOCKED_EXIT_CODE or not library:
             raise
-        password = _library_passwords.get(library)
-        if not password:
-            raise StacknestError(
-                e.exit_code,
-                (e.stderr or "") + "\n(If this is a locked library, unlock it again with stacknest_unlock. It could also be insufficient permissions (tier).)")
-        unlock(library, password)                 # re-unlock (caches and writes back STACKNEST_LIBRARY_TOKEN)
-        return call(_library_tokens[library])     # retry once with the new token
+        raise StacknestError(e.exit_code, (e.stderr or "").rstrip("\n") + "\n" + _LOCKED_HINT) from None
 
 
 # --- 高レベル操作（CLI 1:1） ---
@@ -310,7 +325,7 @@ def add(library: str, paths: list[str], preset: str | None = None,
     # CLI add は failed が1件でもあると exit 1（reply JSON は stdout）。部分成功も
     # 構造化結果（addedIDs/alreadyPresent/failed/failures）として返し、LLM が成否を正しく扱えるようにする。
     # 接続/認証など exit>=2、または stdout が解釈不能のときだけ例外にする。
-    # exit 3（locked/stale）は _with_library が拾って自動再 unlock＋リトライする。
+    # exit 3（locked/stale）は _with_library が案内文を付けて誤りにする（解錠し直さない）。
     def _do(tok: str | None) -> str:
         proc = _exec(build_argv("add", library=library, paths=paths, preset=preset), library_token=tok)
         if proc.returncode in (0, 1) and proc.stdout.strip():
@@ -355,17 +370,25 @@ def me() -> Any:
 
 
 def unlock(library: str, password: str) -> Any:
-    """Unlock a locked library and return {"libraryToken": ...} (the password is passed via stdin, never in argv).
-    On success, caches the token/password for the session and writes back STACKNEST_LIBRARY_TOKEN (spec §2.1)."""
-    out = run(build_argv("unlock", library=library, flags={"password-stdin": True}),
-              input=password)
-    reply = json.loads(out)
-    token = reply.get("libraryToken")
-    if token:
-        _library_tokens[library] = token
-        _library_passwords[library] = password
-        os.environ["STACKNEST_LIBRARY_TOKEN"] = token
-    return reply
+    """Unlock a locked library for this MCP session and return {"unlocked": True, "library": library}.
+    The password goes via stdin (never argv) and is not kept; the token is kept under the library's UUID
+    and is never returned."""
+    uuid = _resolve_library_id(library)
+    out = run(build_argv("unlock", library=library, flags={"password-stdin": True}), input=password)
+    try:
+        reply = json.loads(out)
+    except json.JSONDecodeError:
+        reply = None
+    token = reply.get("libraryToken") if isinstance(reply, dict) else None
+    if not isinstance(token, str) or not token:
+        raise StacknestError(1, "The unlock reply had no library token, so the library is not unlocked.")
+    if uuid is None:
+        uuid = _resolve_library_id(library)
+    if uuid is None:
+        raise StacknestError(1, "The library was unlocked, but it could not be identified among the open "
+                                "libraries, so the unlock can't be used. Pass the library's UUID.")
+    _library_tokens[uuid] = token
+    return {"unlocked": True, "library": library}
 
 
 # --- Shelf CRUD ---
@@ -615,15 +638,74 @@ def integrity_cancel(library: str, *, library_token: str | None = None) -> str:
 
 # --- Grant CRUD (admin) ---
 
+_GRANT_TOKEN_NOTE = "The token is not returned here. Open StackNest's sharing settings to view or copy it."
+_TIER_RANK = {"read": 0, "edit": 1, "admin": 2}
+
+
+def _strip_grant_keys(reply: Any) -> Any:
+    """Return a grant reply (a dict or a list of dicts) without its `token`. Any other shape is an error
+    whose text includes none of the reply."""
+    if isinstance(reply, dict):
+        return {k: v for k, v in reply.items() if k != "token"}
+    if isinstance(reply, list) and all(isinstance(g, dict) for g in reply):
+        return [{k: v for k, v in g.items() if k != "token"} for g in reply]
+    raise StacknestError(1, "The grant reply had an unexpected shape, so it is not shown.")
+
+
+def _load_grant_reply(out: str) -> Any:
+    try:
+        reply = json.loads(out)
+    except json.JSONDecodeError:
+        raise StacknestError(1, "The grant reply had an unexpected shape, so it is not shown.") from None
+    return _strip_grant_keys(reply)
+
+
+def _scope_libraries(scope: Any) -> list[str] | None | bool:
+    """A GrantScope as JSON: `{}` (or any object without a `libraries` array) means every library and gives
+    None; `{"libraries": [...]}` gives the list. False for anything that isn't a valid GrantScope."""
+    if not isinstance(scope, dict):
+        return False
+    libs = scope.get("libraries")
+    if libs is None:
+        return None
+    if isinstance(libs, list) and all(isinstance(u, str) for u in libs):
+        return libs
+    return False
+
+
+def grant_update_allowed(current: dict, tier: str | None, scope: dict | None) -> bool:
+    """True if updating the grant `current` to `tier`/`scope` neither raises its tier (read < edit < admin)
+    nor widens its scope. None for tier or scope leaves it unchanged. Unknown or malformed values give False."""
+    if not isinstance(current, dict):
+        return False
+    if tier is not None:
+        if tier not in _TIER_RANK or current.get("tier") not in _TIER_RANK:
+            return False
+        if _TIER_RANK[tier] > _TIER_RANK[current["tier"]]:
+            return False
+    if scope is not None:
+        new_libs = _scope_libraries(scope)
+        cur_libs = _scope_libraries(current.get("scope"))
+        if new_libs is False or cur_libs is False:
+            return False
+        if cur_libs is not None and (new_libs is None or not set(new_libs) <= set(cur_libs)):
+            return False
+    return True
+
+
 def grant_list() -> Any:
-    return json.loads(run(build_argv("grant", sub="list")))
+    return _load_grant_reply(run(build_argv("grant", sub="list")))
 
 
 def grant_create(label: str, tier: str, scope: dict | None = None) -> Any:
     flags: dict[str, Any] = {"label": label, "tier": tier}
     if scope is not None:
         flags["scope-json"] = json.dumps(scope)
-    return json.loads(run(build_argv("grant", sub="create", flags=flags)))
+    reply = _load_grant_reply(run(build_argv("grant", sub="create", flags=flags)))
+    if not isinstance(reply, dict):
+        raise StacknestError(1, "The grant reply had an unexpected shape, so it is not shown.")
+    reply["tokenNote"] = _GRANT_TOKEN_NOTE
+    return reply
 
 
 def grant_update(grant_id: str, *, label: str | None = None,
@@ -635,7 +717,7 @@ def grant_update(grant_id: str, *, label: str | None = None,
         flags["tier"] = tier
     if scope is not None:
         flags["scope-json"] = json.dumps(scope)
-    return json.loads(run(build_argv("grant", sub="update", flags=flags, json_output=False, text=grant_id)))
+    return _load_grant_reply(run(build_argv("grant", sub="update", flags=flags, json_output=False, text=grant_id)))
 
 
 def grant_delete(grant_id: str) -> None:
@@ -689,8 +771,8 @@ def label_set(library: str, settings: dict, *, library_token: str | None = None)
 # --- Open/close a library (local control only, G27b Task7) ---
 #
 # The server only has /local/libraries/open,close under local control on 127.0.0.1 (a CLI connected
-# to a shared server via --url gets a 404). This doesn't use _with_library (the locked-library
-# auto-reunlock) -- the library being opened/closed isn't a library_token-style target (open has no
+# to a shared server via --url gets a 404). This doesn't use _with_library (per-library unlock
+# tokens) -- the library being opened/closed isn't a library_token-style target (open has no
 # target yet; close takes a uuid and isn't about unlocking at all).
 
 def library_open(path: str) -> Any:
