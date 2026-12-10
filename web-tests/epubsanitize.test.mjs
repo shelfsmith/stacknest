@@ -68,8 +68,11 @@ class Doc extends Node {
     get documentElement() { return this.children[0] ?? null; }
 }
 
-/// 整形式の XML だけを読む。閉じタグの食い違い・閉じ忘れは DOMParser と同じく parsererror 要素を入れる。
-function stubParse(text) {
+/// XML の型では整形式だけを読み、閉じタグの食い違い・閉じ忘れは DOMParser と同じく parsererror 要素を入れる。
+/// text/html では失敗しない（食い違う閉じタグは開いている祖先まで閉じるか無視し、閉じ忘れは最後に閉じ、
+/// <?…?> はコメントにし、根の要素が無ければ html で包む）。DTD の実体は扱わない。
+function stubParse(text, type = "application/xml") {
+    if (type === "text/html") return stubParseHTML(text);
     const doc = new Doc();
     let cur = doc;
     let error = false;
@@ -107,6 +110,44 @@ function stubParse(text) {
     return doc;
 }
 
+function stubParseHTML(text) {
+    const doc = new Doc();
+    const root = new Element("html");
+    let cur = root;
+    const re = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<![^>]*>|<\/([^\s>]+)\s*>|<([^\s/>!?]+)((?:\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|[^<]+|</g;
+    let m;
+    let sawRoot = false;
+    while ((m = re.exec(text)) !== null) {
+        const [tok, endName, startName, attrText, selfClose] = m;
+        if (endName !== undefined) {
+            let open = cur;
+            while (open && open !== root) {
+                const el = open.nodeType === 11 ? open.host : open;
+                if (el.tagName === endName) { cur = el.parentNode; break; }
+                open = el.parentNode;
+            }
+        } else if (startName !== undefined) {
+            if (startName === "html" && !sawRoot) { sawRoot = true; continue; }
+            const el = new Element(startName);
+            for (const a of attrText.matchAll(/([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+                el._attrs.push(new Attr(a[1], decodeEntities(a[2] ?? a[3])));
+            }
+            cur.append(el);
+            if (!selfClose) cur = el.content ?? el;
+        } else if (tok === "<") {
+            cur.append(new Text(tok));
+        } else if (tok.startsWith("<!--") || tok.startsWith("<?")) {
+            cur.append(new Raw(tok.startsWith("<?") ? `<!--${tok.slice(1, -1)}-->` : tok, 8));
+        } else if (tok.startsWith("<!")) {
+            // doctype: dropped
+        } else {
+            cur.append(new Text(tok));
+        }
+    }
+    doc.append(root);
+    return doc;
+}
+
 function stubSerialize(node) {
     if (node.nodeType === 9 || node.nodeType === 11) return node.childNodes.map(stubSerialize).join("");
     if (node.nodeType !== 1) return node.raw;
@@ -118,7 +159,7 @@ function stubSerialize(node) {
 
 const parsedTypes = [];
 const dom = {
-    parse: (text, type) => { parsedTypes.push(type); return stubParse(text); },
+    parse: (text, type) => { parsedTypes.push(type); return stubParse(text, type); },
     serialize: stubSerialize,
 };
 const clean = (text, type = "application/xhtml+xml") => sanitizeMarkup(text, type, dom);
@@ -227,7 +268,7 @@ test("sanitizeMarkup: template の中身も掃除し、shadowrootmode・shadowro
 test("sanitizeMarkup: text/html の文書ではコメントを落とし、XML の文書では残す", () => {
     const body = `<noscript><!-- </noscript><img src="x" onerror="y()"/> --></noscript><p>a</p>`;
     assert.equal(clean(`<!-- top --><html><body>${body}</body></html>`, "text/html"),
-        `<html><body><noscript/><p>a</p></body></html>`);
+        `<html><body><p>a</p></body></html>`);
     assert.equal(clean(wrap(body)), wrap(body));
 });
 
@@ -249,10 +290,37 @@ test("sanitizeMarkup: XHTML・SVG・XML は同じ型で、HTML は text/html で
         ["application/xhtml+xml", "image/svg+xml", "application/xml", "text/html", "application/xml"]);
 });
 
-test("sanitizeMarkup: 読めない文書は入力と同じ文字列を返す", () => {
-    const broken = `<html><body><p>a<script>x()</script></body></html>`;
-    assert.equal(clean(broken), broken);
+test("sanitizeMarkup: XML として読めない文書は text/html で読み直して掃除する", () => {
+    const broken = `<html><body><p onclick="x()">a<script>y()</script></body></html>`;
+    for (const type of ["application/xhtml+xml", "application/xml", "text/xml", "image/svg+xml", "application/x-dtbncx+xml"]) {
+        parsedTypes.length = 0;
+        assert.equal(clean(broken, type), `<html><body><p>a</p></body></html>`, type);
+        assert.equal(parsedTypes.at(-1), "text/html", type);
+    }
 });
+
+test("sanitizeMarkup: parsererror の語を含む読めない文書も text/html で読み直して掃除する", () => {
+    const broken = `<html><body><parsererror/><p onclick="x()">a<script>y()</script></body></html>`;
+    assert.equal(clean(broken), `<html><body><parsererror/><p>a</p></body></html>`);
+});
+
+test("sanitizeMarkup: 文書の型でないものは、読めなければ入力と同じ文字列を返す", () => {
+    const broken = `<html><body><p onclick="x()">a<script>y()</script></body></html>`;
+    assert.equal(clean(broken, "application/octet-stream"), broken);
+    assert.equal(clean(broken, ""), broken);
+});
+
+test("sanitizeMarkup: text/html の文書では noscript を中身ごと落とす", () => {
+    assert.equal(clean(`<html><body><noscript><p>n</p></noscript><p>a</p></body></html>`, "text/html"),
+        `<html><body><p>a</p></body></html>`);
+});
+
+test("sanitizeMarkup: 接頭辞付きの parsererror 要素を含む文書も掃除する", () => {
+    const body = `<x:parsererror xmlns:x="urn:x"/><p onclick="x()">a</p><script>y()</script>`;
+    assert.equal(clean(wrap(body)), wrap(`<x:parsererror xmlns:x="urn:x"/><p>a</p>`));
+});
+
+// Node のスタブが構造を読めない文書（DTD を使うものなど）は、ブラウザでだけ確かめる。
 
 test("sanitizeMarkup: parse や serialize が投げたら入力と同じ文字列を返す", () => {
     const input = wrap("<script>x()</script>");
@@ -306,6 +374,17 @@ test("installSanitizer: 読めない Blob 相当は元の Blob のまま返す",
     installSanitizer(book);
     const blobLike = { text: async () => "\u0000\u0001 not markup" };
     assert.equal(await book.emitData(Promise.resolve(blobLike), "application/octet-stream"), blobLike);
+    const brokenMarkup = { text: async () => `<html><body><p onclick="x()">a<script>y()</script></body></html>` };
+    assert.equal(await book.emitData(Promise.resolve(brokenMarkup), "application/octet-stream"), brokenMarkup);
+});
+
+test("installSanitizer: 文字列で渡された読めない文書は、型によらず text/html で読み直して掃除する", async () => {
+    const book = fakeBook();
+    installSanitizer(book);
+    const broken = `<html><body><p onclick="x()">a<script>y()</script></body></html>`;
+    assert.equal(await book.emitData(broken, "application/octet-stream"), `<html><body><p>a</p></body></html>`);
+    const blob = { text: async () => broken };
+    assert.equal(await book.emitData(Promise.resolve(blob), "Application/XHTML+XML"), `<html><body><p>a</p></body></html>`);
 });
 
 test("installSanitizer: 中身の無い資源（null）・読めない Blob はそのまま返す", async () => {

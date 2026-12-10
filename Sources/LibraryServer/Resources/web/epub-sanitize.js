@@ -2,7 +2,8 @@
 // StackNest Web — EPUB の章の中身の掃除と外部リンクの判定（純粋な関数。epub-reader.js から使う）。
 // foliate-js の transformTarget（data・load イベント）に受け手を足し、CSS・画像・フォント・音声・動画
 // 以外の資源から script 要素・on… 属性・javascript:／data:text/html の URL を落とす。
-// 読めない文書や例外のときは手を付けずに返す（本が読めなくなる方を避ける）。
+// XML として読めない文書は text/html で読み直して掃除する。文書の型でない資源が読めないときや例外のときは
+// 手を付けずに返す（本が読めなくなる方を避ける）。
 
 /// 型を小文字にし、`;` 以降のパラメータと前後の空白を落とす。
 export function normalizeMediaType(type) {
@@ -20,6 +21,12 @@ export function isPassthroughType(type) {
 }
 
 const XML_PARSE_TYPES = new Set(["application/xhtml+xml", "image/svg+xml", "application/xml", "text/xml"]);
+
+/// 文書の型（XHTML・HTML・XML・SVG・+xml）なら true。読めないときに text/html で読み直す対象。
+export function isMarkupType(type) {
+    const t = normalizeMediaType(type);
+    return t === "text/html" || XML_PARSE_TYPES.has(t) || t.endsWith("+xml");
+}
 
 /// DOMParser に渡す型。HTML は text/html、既知の XML 系はそのまま、ほかは application/xml で読む。
 function parseTypeFor(type) {
@@ -50,7 +57,8 @@ function containsElementNamed(node, localName) {
 /// XML として読んで parsererror 要素があるとき、それが読み込みの失敗か本の中身かを見分ける。
 /// 本の中の名前を別の名前に置き換えて読み直し、それでも parsererror が出れば読み込みの失敗。
 function isParseFailure(text, parseType, dom) {
-    const renamed = `parsererror-${Math.random().toString(36).slice(2)}`;
+    // Starts with a fixed letter so the result can never spell "parsererror" again.
+    const renamed = `pxe${Math.random().toString(36).slice(2)}`;
     const probe = dom.parse(text.split("parsererror").join(renamed), parseType);
     return !probe?.documentElement || containsElementNamed(probe, "parsererror");
 }
@@ -58,9 +66,11 @@ function isParseFailure(text, parseType, dom) {
 const ANIMATION_ELEMENTS = new Set(["animate", "set", "animatemotion", "animatetransform"]);
 const DROPPED_ATTRS = new Set(["srcdoc", "shadowrootmode", "shadowroot"]);
 
-function isBlockedElement(el) {
+function isBlockedElement(el, isHTML) {
     const name = baseName(el.localName);
     if (name === "script") return true;
+    // The reader parses with scripting on, so noscript content is never shown there and may split differently.
+    if (isHTML && name === "noscript") return true;
     if (ANIMATION_ELEMENTS.has(name)) {
         const target = Array.from(el.attributes ?? [])
             .find((a) => baseName(a.localName ?? a.name) === "attributename");
@@ -90,7 +100,7 @@ function cleanChildren(node, isHTML) {
             // split comments differently, so comments are not kept in HTML documents.
             if (isHTML) node.removeChild(child);
         } else if (child.nodeType === 1) {
-            if (isBlockedElement(child)) {
+            if (isBlockedElement(child, isHTML)) {
                 node.removeChild(child);
                 continue;
             }
@@ -108,16 +118,21 @@ const defaultDOM = {
 
 /// 文書（XHTML・HTML・SVG・XML）から script 要素・on… 属性・javascript:／data:text/html の URL・srcdoc・
 /// href や on… を書き換える SVG のアニメーションを落として直列化し直す。HTML の文書ではコメントも落とす。
-/// 読めない文書（parsererror）や例外のときは `text` をそのまま返す。
+/// XML として読めない文書は、文書（`markup`。既定は型が isMarkupType）なら text/html で読み直して掃除し、
+/// そうでなければ `text` をそのまま返す。例外のときも `text` をそのまま返す。
 /// `dom` は DOMParser・XMLSerializer の代わり（試験用）。
-export function sanitizeMarkup(text, type, dom = defaultDOM) {
+export function sanitizeMarkup(text, type, dom = defaultDOM, { markup = isMarkupType(type) } = {}) {
     try {
-        const parseType = parseTypeFor(type);
-        const isHTML = parseType === "text/html";
-        const doc = dom.parse(text, parseType);
+        let parseType = parseTypeFor(type);
+        let doc = dom.parse(text, parseType);
+        if (parseType !== "text/html" && (!doc?.documentElement
+            || (containsElementNamed(doc, "parsererror") && isParseFailure(text, parseType, dom)))) {
+            if (!markup) return text;
+            parseType = "text/html";
+            doc = dom.parse(text, parseType);
+        }
         if (!doc?.documentElement) return text;
-        if (!isHTML && containsElementNamed(doc, "parsererror") && isParseFailure(text, parseType, dom)) return text;
-        cleanChildren(doc, isHTML);
+        cleanChildren(doc, parseType === "text/html");
         return dom.serialize(doc);
     } catch {
         return text;
@@ -138,7 +153,7 @@ export function installSanitizer(book) {
             if (!isString && typeof d?.text !== "function") return d;   // e.g. null for a missing file
             try {
                 const text = isString ? d : await d.text();
-                const out = sanitizeMarkup(text, type);
+                const out = sanitizeMarkup(text, type, undefined, { markup: isString || isMarkupType(type) });
                 // Keep the original bytes when nothing was parsed (e.g. binary data under an unexpected type).
                 return !isString && out === text ? d : out;
             } catch {
