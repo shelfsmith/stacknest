@@ -24,16 +24,18 @@ public struct OfflineExternalLink: Sendable {
     public static func roomKey(for book: DownloadedBook) -> String { book.id }
 
     /// 題名からファイル名を作る。
-    /// - パス区切りとコロンを `-` に置換する（ディレクトリを掘られないため）。
-    /// - 制御文字を落とす。
+    /// - パス区切りとコロンを `-` に置換する（Unicode スカラー単位。ディレクトリを掘られないため）。
+    /// - 残りは `FilenameFormatter.sanitizeComponent` に通す（制御文字を落とす）。
     /// - 先頭のドットを `_` に置換する（隠しファイルにしないため）。
     /// - UTF-8 で 200 バイトに詰める（拡張子と合わせて 255 バイトに収める）。
     /// - 空になったら書庫の番号に落とす。
     public static func safeFileName(title: String, fallbackID: Int, fileExtension: String) -> String {
-        var name = title.replacingOccurrences(of: "/", with: "-")
-                        .replacingOccurrences(of: ":", with: "-")
-        name = String(String.UnicodeScalarView(
-            name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }))
+        // Map separators to "-" per scalar first, then share the formatter's per-scalar cleanup.
+        var dashed = String.UnicodeScalarView()
+        for scalar in title.unicodeScalars {
+            dashed.append(scalar == "/" || scalar == ":" ? "-" : scalar)
+        }
+        var name = FilenameFormatter.sanitizeComponent(String(dashed))
         name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         while name.hasPrefix(".") { name = "_" + name.dropFirst() }
         name = truncated(name, toUTF8Bytes: 200)

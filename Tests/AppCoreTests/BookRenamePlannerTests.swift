@@ -140,6 +140,24 @@ struct BookRenamePlannerTests {
         #expect(BookRenamePlanner.rowsToApply(plan: rows, apply: true).count == 1)
     }
 
+    @Test("改名しても元のフォルダから出ない（区切りに結合文字が続いても）")
+    func renameNeverChangesParentDirectory() throws {
+        let rows = try plan([book(1, path: "/x/old.zip", title: "a/\u{0301}b"),
+                             book(2, path: "/x/old2.zip", title: "c/d")])
+        for row in rows {
+            #expect(row.status == .ok)
+            #expect(URL(fileURLWithPath: row.newPath).deletingLastPathComponent().path == "/x")
+            #expect(!row.newName.unicodeScalars.contains("/"))
+        }
+    }
+
+    @Test("新しいパスの親が元と違えば同じ親とみなさない")
+    func sameParentCheck() {
+        #expect(BookRenamePlanner.staysInSameDirectory(oldPath: "/x/a.zip", newPath: "/x/b.zip"))
+        #expect(!BookRenamePlanner.staysInSameDirectory(oldPath: "/x/a.zip", newPath: "/x/y/b.zip"))
+        #expect(!BookRenamePlanner.staysInSameDirectory(oldPath: "/x/a.zip", newPath: "/x/../b.zip"))
+    }
+
     @Test("拡張子が無いファイルでも壊れない")
     func noExtension() throws {
         let rows = try plan([book(1, path: "/x/old", title: "新")])

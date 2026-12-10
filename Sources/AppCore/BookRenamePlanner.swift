@@ -9,7 +9,7 @@ public enum RenameStatus: String, Equatable, Sendable, Codable {
     case unchanged          // 既に同じ名前
     case conflictExisting   // 同名のファイルが実在する
     case conflictInBatch    // 同じ回の中で新しい名前がぶつかる
-    case emptyName          // 全トークンが空で名前が作れない
+    case emptyName          // 名前が作れない（全トークンが空、または元のフォルダに収まらない）
     case tooLong            // 255 バイトを超える
     case noPath             // path が無い（未リンク）
     case missingFile        // 元のファイルが見つからない（リンク切れ）
@@ -94,6 +94,12 @@ public enum BookRenamePlanner {
             }
 
             let newPath = url.deletingLastPathComponent().appendingPathComponent(newName).path
+            // A rename only changes the last path component; never move the file to another folder.
+            guard staysInSameDirectory(oldPath: rawPath, newPath: newPath) else {
+                rows.append(RenamePlanRow(id: book.id, oldPath: rawPath, newPath: "",
+                                          oldName: oldName, newName: "", status: .emptyName))
+                continue
+            }
             let status: RenameStatus
             if newPath == rawPath {
                 status = .unchanged
@@ -119,6 +125,13 @@ public enum BookRenamePlanner {
     /// コントローラは `AppState` を要するので、そちらの分岐は自動テストが届かない。
     public static func rowsToApply(plan: [RenamePlanRow], apply: Bool) -> [RenamePlanRow] {
         apply ? plan.filter { $0.status == .ok } : []
+    }
+
+    /// 新しいパスの親フォルダが元の親フォルダと同じか（`..` などは正規化して比べる）。
+    static func staysInSameDirectory(oldPath: String, newPath: String) -> Bool {
+        let oldParent = URL(fileURLWithPath: oldPath).deletingLastPathComponent().standardizedFileURL.path
+        let newURL = URL(fileURLWithPath: newPath).standardizedFileURL
+        return newURL.deletingLastPathComponent().standardizedFileURL.path == oldParent
     }
 
     /// 先頭のドットと空白を落とす（隠しファイルを作らない）。

@@ -66,24 +66,27 @@ public enum FilenameFormatter {
         return false
     }
 
-    private static func sanitize(_ s: String) -> String {
+    /// ファイル名 1 要素に使えない文字を置き換える（Stackroom 互換の全角へ）。
+    /// 書記素ではなく Unicode スカラー単位で見るので、区切り文字の後に結合文字が続いても置き換わる。
+    /// 制御文字（一般カテゴリ Cc）は落とす。
+    public static func sanitizeComponent(_ s: String) -> String {
         // Stackroom-compatible substitutions for filesystem-incompatible characters
-        let translations: [Character: Character] = [
+        let translations: [Unicode.Scalar: Unicode.Scalar] = [
             ":": "：",
             "/": "／",
             "\\": "￥",
             "|": "｜"
         ]
-        var out = ""
-        for ch in s {
-            if ch == "\0" { continue }
-            if let replacement = translations[ch] {
-                out.append(replacement)
-            } else {
-                out.append(ch)
-            }
+        var out = String.UnicodeScalarView()
+        for scalar in s.unicodeScalars {
+            if scalar.properties.generalCategory == .control { continue }
+            out.append(translations[scalar] ?? scalar)
         }
-        return out
+        return String(out)
+    }
+
+    private static func sanitize(_ s: String) -> String {
+        sanitizeComponent(s)
     }
 
     private static func collapseWhitespace(_ s: String) -> String {

@@ -167,6 +167,14 @@ struct OfflineExternalLinkTests {
         #expect(n == "a-b-c.zip")
     }
 
+    @Test("区切りに結合文字が続いても区切りが残らない・制御文字は落とす")
+    func offlineLinkNameHasNoSlash() {
+        let n = OfflineExternalLink.safeFileName(title: "a/\u{0301}b\nc", fallbackID: 1, fileExtension: "zip")
+        #expect(!n.unicodeScalars.contains("/"))
+        #expect(!n.unicodeScalars.contains("\n"))
+        #expect(n.hasSuffix(".zip"))
+    }
+
     @Test("先頭のドットは置換する")
     func replacesLeadingDot() {
         let n = OfflineExternalLink.safeFileName(title: "..hidden", fallbackID: 1, fileExtension: "zip")

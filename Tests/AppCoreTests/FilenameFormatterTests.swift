@@ -52,6 +52,28 @@ struct FilenameFormatterForwardTests {
         #expect(FilenameFormatter.format(r, with: f) == "ab")
     }
 
+    @Test
+    func slashWithCombiningMarkIsReplaced() throws {
+        let f = try FilenameFormat(raw: "@title")
+        let r = makeRecord(title: "a/\u{0301}b", bookType: 0)
+        let out = FilenameFormatter.format(r, with: f)
+        #expect(!out.unicodeScalars.contains("/"))
+        #expect(out.unicodeScalars.contains("／"))
+    }
+
+    @Test
+    func controlCharactersAreDropped() throws {
+        let f = try FilenameFormat(raw: "@title")
+        let r = makeRecord(title: "a\nb\tc\u{7F}d", bookType: 0)
+        #expect(FilenameFormatter.format(r, with: f) == "abcd")
+    }
+
+    @Test
+    func sanitizeComponentKeepsOrdinaryText() {
+        #expect(FilenameFormatter.sanitizeComponent("ハイスコアガール 1") == "ハイスコアガール 1")
+        #expect(FilenameFormatter.sanitizeComponent("e\u{0301}") == "e\u{0301}")
+    }
+
     private func makeRecord(
         title: String,
         author: String? = nil,
