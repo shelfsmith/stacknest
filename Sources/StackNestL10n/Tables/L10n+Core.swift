@@ -180,6 +180,8 @@ extension L10nTable {
         "検索の書き方が正しくありません（%@）": L10nEntry("The search couldn't be read (%@)."),
         "共有サーバの設定で、ファイルの場所を指定する操作が許可されていません":
             L10nEntry("File location operations are not allowed in the shared server settings."),
+        "この場所のファイルには再リンクできません": L10nEntry("A book can't be relinked to this location."),
+        "この本のファイルはゴミ箱へ送れません": L10nEntry("This book's file can't be moved to the Trash."),
 
         // MARK: - StackNestL10n/Tables/L10n+Core.swift (G74 add failure reasons; `L10n.addBookFailureMessage`)
         "ファイルまたはフォルダが見つかりません": L10nEntry("The file or folder could not be found."),

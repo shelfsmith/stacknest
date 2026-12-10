@@ -1096,7 +1096,7 @@ public struct LibraryServerCore: Sendable {
                     // 元の場所の記録も動かした場所（restore はそこへ戻す）。
                     let servedBundles = await dataSource.servedBundleURLs()
                     guard let target = BookFileGuard.trashTarget(forPath: row.path) else {
-                        throw HTTPError(.forbidden)
+                        throw Self.trashNotAcceptable()
                     }
                     // Other books' paths matter only when a real directory is moved; a read failure moves nothing.
                     let type = (try? FileManager.default.attributesOfItem(atPath: target.path))?[.type] as? FileAttributeType
@@ -1113,7 +1113,7 @@ public struct LibraryServerCore: Sendable {
                     guard BookFileGuard.trashIsAcceptable(
                         target, watchedFolders: watchedFolders,
                         otherBookPaths: otherBookPaths, servedBundles: servedBundles) else {
-                        throw HTTPError(.forbidden)
+                        throw Self.trashNotAcceptable()
                     }
                     let resultingURL: URL?
                     do { resultingURL = try trashFile(target) }
@@ -1861,7 +1861,7 @@ public struct LibraryServerCore: Sendable {
             guard await BookFileGuard.relinkTargetIsAcceptable(
                 newPath: body.newPath, rootsProvider: { localControl ? nil : allowedRestoreRoots(lib: lib) },
                 servedBundles: servedBundles, userExtensions: userExtensions) else {
-                throw HTTPError(.forbidden)
+                throw Self.pathNotAcceptable()
             }
             try lib.db.relinkBook(id: bookID, newPath: body.newPath)
             // G21 #5: relink はファイルが別物になったということなので、自動表紙は作り直し、
@@ -2787,7 +2787,7 @@ private func decodeSidebarScope(scope: String?, scopeId: Int64?, recentDays: Int
     }
 }
 
-// MARK: - ファイルの場所を指定する操作の旗（403）
+// MARK: - ファイルの場所を指定する操作の旗・受け入れない場所（403）
 
 extension LibraryServerCore {
     /// この口でファイルの場所を指定する操作が許されていないときの 403（code `path_operations_disabled`）。
@@ -2796,6 +2796,20 @@ extension LibraryServerCore {
         CodedErrorResponse(
             status: .forbidden, code: "path_operations_disabled",
             message: L10n.text("共有サーバの設定で、ファイルの場所を指定する操作が許可されていません"))
+    }
+
+    /// 再リンクの差し替え先を受け入れないときの 403（code `path_not_acceptable`）。文はハンドラの中で組む。
+    static func pathNotAcceptable() -> CodedErrorResponse {
+        CodedErrorResponse(
+            status: .forbidden, code: "path_not_acceptable",
+            message: L10n.text("この場所のファイルには再リンクできません"))
+    }
+
+    /// ゴミ箱へ送る対象を受け入れないときの 403（code `trash_not_acceptable`）。文はハンドラの中で組む。
+    static func trashNotAcceptable() -> CodedErrorResponse {
+        CodedErrorResponse(
+            status: .forbidden, code: "trash_not_acceptable",
+            message: L10n.text("この本のファイルはゴミ箱へ送れません"))
     }
 
     /// 監視フォルダの設定を読む。設定が無ければ空。読めない・解釈できないときは投げる
