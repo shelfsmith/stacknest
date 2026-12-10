@@ -19,7 +19,7 @@ struct RelinkTruncatedPageCountTests {
 
     private func makeApp(_ fixture: TestLibraryFixture) -> some ApplicationProtocol {
         LibraryServerCore(
-            config: .init(port: 0, token: "R", editToken: "W"),
+            config: fixture.openConfig(adminTier: true),
             dataSource: StaticLibraryDataSource(libraries: [fixture.servedLibrary()])
         ).buildApplication()
     }
@@ -41,11 +41,11 @@ struct RelinkTruncatedPageCountTests {
     @Test func relinkToHealthyCopyUpdatesPageCount() async throws {
         let fixture = try TestLibraryFixture(name: "RelinkPagesOK", bookCount: 0)
         defer { fixture.cleanup() }
-        let oldPath = fixture.bundleURL.appendingPathComponent("old.zip").path
+        let oldPath = fixture.outsideDirectory.appendingPathComponent("old.zip").path
         let bookID = try fixture.db.insertBookReturningID(BookRecord(
             id: 0, title: "Relinkable", path: oldPath, dateAdded: Date()))
         try fixture.db.updateBookPages(id: bookID, newPages: 40)
-        let healthy = try fixture.copyFixtureZip(named: "three_pages")
+        let healthy = try fixture.copyFixtureZipOutside(named: "three_pages")
 
         try await relink(fixture, bookID: bookID, to: healthy.path)
 
@@ -56,11 +56,11 @@ struct RelinkTruncatedPageCountTests {
     @Test func relinkToDamagedCopyKeepsTheOldPageCount() async throws {
         let fixture = try TestLibraryFixture(name: "RelinkPagesDamaged", bookCount: 0)
         defer { fixture.cleanup() }
-        let oldPath = fixture.bundleURL.appendingPathComponent("old.zip").path
+        let oldPath = fixture.outsideDirectory.appendingPathComponent("old.zip").path
         let bookID = try fixture.db.insertBookReturningID(BookRecord(
             id: 0, title: "Relinkable", path: oldPath, dateAdded: Date()))
         try fixture.db.updateBookPages(id: bookID, newPages: 40)
-        let damaged = try fixture.copyFixtureZip(named: "damaged")
+        let damaged = try fixture.copyFixtureZipOutside(named: "damaged")
 
         try await relink(fixture, bookID: bookID, to: damaged.path)
 

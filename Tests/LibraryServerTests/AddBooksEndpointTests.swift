@@ -13,7 +13,7 @@ struct AddBooksEndpointTests {
 
     private func makeApp(fixture: TestLibraryFixture, editToken: String? = "W", adminTier: Bool = false) -> some ApplicationProtocol {
         LibraryServerCore(
-            config: .init(port: 0, token: "R", editToken: editToken, adminTier: adminTier),
+            config: fixture.openConfig(editToken: editToken, adminTier: adminTier),
             dataSource: StaticLibraryDataSource(libraries: [fixture.servedLibrary()])
         ).buildApplication()
     }
@@ -135,7 +135,7 @@ struct AddBooksEndpointTests {
         let lib = fixture.servedLibrary()
         let app = LibraryServerCore(
             config: .init(port: 0, token: "R", editToken: "W", adminTier: true,
-                          userExtensions: { ["foo": .image] }),
+                          userExtensions: { ["foo": .image] }, allowsPathOperations: { true }),
             dataSource: StaticLibraryDataSource(libraries: [lib])
         ).buildApplication()
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("g64-add-\(UUID().uuidString).foo")

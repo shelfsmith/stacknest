@@ -13,7 +13,7 @@ import StackNestL10n
 struct AddBooksFailuresTests {
     private func makeApp(fixture: TestLibraryFixture) -> some ApplicationProtocol {
         LibraryServerCore(
-            config: .init(port: 0, token: "R", editToken: "W", adminTier: true),
+            config: fixture.openConfig(adminTier: true),
             dataSource: StaticLibraryDataSource(libraries: [fixture.servedLibrary()])
         ).buildApplication()
     }

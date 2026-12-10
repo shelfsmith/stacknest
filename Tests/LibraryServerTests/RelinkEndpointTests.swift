@@ -13,18 +13,17 @@ struct RelinkEndpointTests {
 
     private func makeApp(fixture: TestLibraryFixture) -> some ApplicationProtocol {
         LibraryServerCore(
-            config: .init(port: 0, token: "R", editToken: "W"),
+            config: fixture.openConfig(adminTier: true),
             dataSource: StaticLibraryDataSource(libraries: [fixture.servedLibrary()])
         ).buildApplication()
     }
 
     /// relink → path 更新＋contentHash が NULL 化。
-    /// newPath はライブラリバンドル配下（許可ルートの一つ）を使う — セキュリティ修正
-    /// （newPath の許可ルート検証）後もこの正当な入力は回帰なく成功する必要がある。
+    /// 本と差し替え先はバンドルの外の同じディレクトリに置く（差し替え先は実在する zip）。
     @Test func relinkUpdatesPathAndClearsHash() async throws {
         let fixture = try TestLibraryFixture(name: "RelinkOK", bookCount: 0)
         defer { fixture.cleanup() }
-        let oldPath = fixture.bundleURL.appendingPathComponent("old/path.zip").path
+        let oldPath = fixture.outsideDirectory.appendingPathComponent("path.zip").path
         // path 付きの本を挿入し、content_hash を別途セットする（BookRecord に hash フィールドはない）。
         let bookID = try fixture.db.insertBookReturningID(BookRecord(
             id: 0, title: "Relinkable", path: oldPath, dateAdded: Date()
@@ -32,7 +31,7 @@ struct RelinkEndpointTests {
         try fixture.db.updateBookContentHash(id: bookID, hash: "deadbeef", size: 123, mtime: 456)
         let lib = fixture.servedLibrary()
         let app = makeApp(fixture: fixture)
-        let newPath = fixture.bundleURL.appendingPathComponent("new/path.zip").path
+        let newPath = try fixture.copyFixtureZipOutside(named: "three_pages", as: "new-path.zip").path
         let body = try JSONEncoder().encode(RelinkRequest(newPath: newPath))
         try await app.test(.router) { client in
             try await client.execute(

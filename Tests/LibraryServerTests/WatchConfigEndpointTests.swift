@@ -14,7 +14,7 @@ struct WatchConfigEndpointTests {
                           onScanNowRequested: (@Sendable (String) -> Void)? = nil) -> some ApplicationProtocol {
         LibraryServerCore(
             config: .init(port: 0, token: "R", editToken: "W", adminTier: adminTier,
-                          onScanNowRequested: onScanNowRequested),
+                          onScanNowRequested: onScanNowRequested, allowsPathOperations: { true }),
             dataSource: StaticLibraryDataSource(libraries: [fixture.servedLibrary()])
         ).buildApplication()
     }

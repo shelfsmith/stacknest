@@ -17,7 +17,8 @@ struct UserExtensionServerTests {
     private func app(_ fixture: TestLibraryFixture) -> some ApplicationProtocol {
         let list = added
         return LibraryServerCore(
-            config: .init(port: 0, token: "R", editToken: "W", adminTier: true, userExtensions: { list }),
+            config: .init(port: 0, token: "R", editToken: "W", adminTier: true, userExtensions: { list },
+                          allowsPathOperations: { true }),
             dataSource: StaticLibraryDataSource(libraries: [fixture.servedLibrary()])
         ).buildApplication()
     }

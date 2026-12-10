@@ -48,6 +48,8 @@ final class TestLibraryFixture: @unchecked Sendable {
             .appendingPathComponent("lsrv-\(UUID().uuidString).stacknest")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.bundleURL = dir
+        self.outsideDirectoryPath = dir.deletingLastPathComponent()
+            .appendingPathComponent("lsrv-outside-\(UUID().uuidString)")
         // LibraryBundle 規約に従い library.sqlite を作成して migrate
         self.db = try Database.openFile(
             at: dir.appendingPathComponent("library.sqlite"), mode: .createOrFail)
@@ -70,6 +72,42 @@ final class TestLibraryFixture: @unchecked Sendable {
             try db.setLibrarySetting(key: "lock_password_hash", value: hash)
             try db.setLibrarySetting(key: "lock_password_salt", value: salt)
         }
+    }
+
+    /// ファイルの場所を指定する操作（追加・再リンク・復元・監視の PUT）を開けた config。
+    /// 既定の config は閉じているので、これらの道の中身を確かめる試験はこれを使う。
+    func openConfig(token: String = "R", editToken: String? = "W", adminTier: Bool = false) -> LibraryServerConfig {
+        LibraryServerConfig(port: 0, token: token, editToken: editToken, adminTier: adminTier,
+                            allowsPathOperations: { true })
+    }
+
+    /// バンドルの外（バンドルと同じ一時ディレクトリの兄弟）に置く、この fixture 専用のディレクトリ。
+    /// 本の実体をライブラリのパッケージの外に置く試験で使う。`cleanup()`・deinit で消える。
+    var outsideDirectory: URL {
+        try? FileManager.default.createDirectory(at: outsideDirectoryPath, withIntermediateDirectories: true)
+        return outsideDirectoryPath
+    }
+    private let outsideDirectoryPath: URL
+
+    /// zip fixture を `outsideDirectory` へコピーし、その URL を返す。
+    @discardableResult
+    func copyFixtureZipOutside(named name: String, as fileName: String? = nil) throws -> URL {
+        guard let src = Bundle.module.url(
+            forResource: name, withExtension: "zip", subdirectory: "Fixtures") else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let dst = outsideDirectory.appendingPathComponent(fileName ?? "\(name).zip")
+        try? FileManager.default.removeItem(at: dst)
+        try FileManager.default.copyItem(at: src, to: dst)
+        return dst
+    }
+
+    /// zip fixture を `outsideDirectory` へコピーし、その path を持つ本を登録して id を返す。
+    func addRealBookOutside(zipFixtureNamed name: String) throws -> Int {
+        let dst = try copyFixtureZipOutside(named: name)
+        return try db.insertBookReturningID(BookRecord(
+            id: 0, title: name, path: dst.path, dateAdded: Date()
+        ))
     }
 
     func servedLibrary() -> ServedLibrary {
@@ -258,9 +296,11 @@ final class TestLibraryFixture: @unchecked Sendable {
     /// `removeItem` は `try?` なので二重削除でも安全に no-op になる。
     deinit {
         try? FileManager.default.removeItem(at: bundleURL)
+        try? FileManager.default.removeItem(at: outsideDirectoryPath)
     }
 
     func cleanup() {
         try? FileManager.default.removeItem(at: bundleURL)
+        try? FileManager.default.removeItem(at: outsideDirectoryPath)
     }
 }

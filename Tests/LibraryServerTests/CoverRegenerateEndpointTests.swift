@@ -18,6 +18,14 @@ struct CoverRegenerateEndpointTests {
         ).buildApplication()
     }
 
+    /// 再リンク（admin・ファイルの場所を指定する操作を開けた口）を叩く試験用。
+    private func makeRelinkApp(_ fixture: TestLibraryFixture, _ lib: ServedLibrary) -> some ApplicationProtocol {
+        LibraryServerCore(
+            config: fixture.openConfig(adminTier: true),
+            dataSource: StaticLibraryDataSource(libraries: [lib])
+        ).buildApplication()
+    }
+
     /// POST cover/regenerate は auto カバーの本の thumbnail.jpg を実際に作る。
     @Test func regeneratesCoverForAutoCoverBook() async throws {
         let fixture = try TestLibraryFixture(name: "CR", bookCount: 0)
@@ -115,7 +123,7 @@ struct CoverRegenerateEndpointTests {
     @Test func relinkRegeneratesAutoCoverAndUpdatesPageCount() async throws {
         let fixture = try TestLibraryFixture(name: "CRRL", bookCount: 0)
         defer { fixture.cleanup() }
-        let bookID = try fixture.addRealBook(zipFixtureNamed: "two_pages")
+        let bookID = try fixture.addRealBookOutside(zipFixtureNamed: "two_pages")
         try fixture.addCover(bookID: bookID)   // 旧ファイル由来の初期表紙（プレースホルダ）
         let lib = fixture.servedLibrary()
         let thumb = lib.bundleURL.appendingPathComponent("Thumbnails/\(bookID)/thumbnail.jpg")
@@ -123,12 +131,12 @@ struct CoverRegenerateEndpointTests {
         let oldDate = Date(timeIntervalSince1970: 0)
         try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: thumb.path)
 
-        let app = makeApp(lib)
+        let app = makeRelinkApp(fixture, lib)
         guard let src = Bundle.module.url(
             forResource: "three_pages", withExtension: "zip", subdirectory: "Fixtures") else {
             throw CocoaError(.fileNoSuchFile)
         }
-        let dst = lib.bundleURL.appendingPathComponent("relinked-three.zip")
+        let dst = fixture.outsideDirectory.appendingPathComponent("relinked-three.zip")
         try FileManager.default.copyItem(at: src, to: dst)
         let body = try JSONEncoder().encode(RelinkRequest(newPath: dst.path))
 
@@ -153,7 +161,7 @@ struct CoverRegenerateEndpointTests {
     @Test func relinkPreservesExternalCoverButStillUpdatesPageCount() async throws {
         let fixture = try TestLibraryFixture(name: "CRRLX", bookCount: 0)
         defer { fixture.cleanup() }
-        let bookID = try fixture.addRealBook(zipFixtureNamed: "two_pages")
+        let bookID = try fixture.addRealBookOutside(zipFixtureNamed: "two_pages")
         var patch = BookPatch(); patch.coverImageName = CoverSource.externalSentinel
         try fixture.db.updateBook(id: bookID, patch: patch)
         let lib = fixture.servedLibrary()
@@ -163,12 +171,12 @@ struct CoverRegenerateEndpointTests {
         let sentinelBytes = Data(repeating: 0xCD, count: 96)
         try sentinelBytes.write(to: thumb)
 
-        let app = makeApp(lib)
+        let app = makeRelinkApp(fixture, lib)
         guard let src = Bundle.module.url(
             forResource: "three_pages", withExtension: "zip", subdirectory: "Fixtures") else {
             throw CocoaError(.fileNoSuchFile)
         }
-        let dst = lib.bundleURL.appendingPathComponent("relinked-three-ext.zip")
+        let dst = fixture.outsideDirectory.appendingPathComponent("relinked-three-ext.zip")
         try FileManager.default.copyItem(at: src, to: dst)
         let body = try JSONEncoder().encode(RelinkRequest(newPath: dst.path))
 
@@ -191,12 +199,13 @@ struct CoverRegenerateEndpointTests {
     @Test func relinkSucceedsEvenIfCoverExtractionWouldFail() async throws {
         let fixture = try TestLibraryFixture(name: "CRRLF", bookCount: 0)
         defer { fixture.cleanup() }
-        let bookID = try fixture.addRealBook(zipFixtureNamed: "two_pages")
+        let bookID = try fixture.addRealBookOutside(zipFixtureNamed: "two_pages")
         let lib = fixture.servedLibrary()
-        let app = makeApp(lib)
-        // 存在しないファイルへ relink（抽出もページ数取得も失敗するはず）。
-        let missingPath = lib.bundleURL.appendingPathComponent("does-not-exist.zip").path
-        let body = try JSONEncoder().encode(RelinkRequest(newPath: missingPath))
+        let app = makeRelinkApp(fixture, lib)
+        // 中身が壊れた zip へ relink（抽出もページ数取得も失敗するはず）。
+        let brokenPath = fixture.outsideDirectory.appendingPathComponent("broken.zip").path
+        try Data("not a zip".utf8).write(to: URL(fileURLWithPath: brokenPath))
+        let body = try JSONEncoder().encode(RelinkRequest(newPath: brokenPath))
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/relink",
@@ -207,7 +216,7 @@ struct CoverRegenerateEndpointTests {
                 #expect(response.status == .noContent)   // relink 自体は成功扱い
             }
         }
-        #expect(try fixture.db.fetchBook(id: bookID)?.path == missingPath)
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == brokenPath)
     }
 
     // MARK: - Review follow-up Important #2: PDF / 単独画像 / 非対応形式
@@ -279,19 +288,19 @@ struct CoverRegenerateEndpointTests {
     @Test func relinkOntoPDFRegeneratesCoverAndUpdatesPageCount() async throws {
         let fixture = try TestLibraryFixture(name: "CRRLPDF", bookCount: 0)
         defer { fixture.cleanup() }
-        let bookID = try fixture.addRealBook(zipFixtureNamed: "two_pages")
+        let bookID = try fixture.addRealBookOutside(zipFixtureNamed: "two_pages")
         try fixture.addCover(bookID: bookID)
         let lib = fixture.servedLibrary()
         let thumb = lib.bundleURL.appendingPathComponent("Thumbnails/\(bookID)/thumbnail.jpg")
         let oldDate = Date(timeIntervalSince1970: 0)
         try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: thumb.path)
 
-        let app = makeApp(lib)
+        let app = makeRelinkApp(fixture, lib)
         guard let src = Bundle.module.url(
             forResource: "1page", withExtension: "pdf", subdirectory: "Fixtures") else {
             throw CocoaError(.fileNoSuchFile)
         }
-        let dst = lib.bundleURL.appendingPathComponent("relinked.pdf")
+        let dst = fixture.outsideDirectory.appendingPathComponent("relinked.pdf")
         try FileManager.default.copyItem(at: src, to: dst)
         let body = try JSONEncoder().encode(RelinkRequest(newPath: dst.path))
 

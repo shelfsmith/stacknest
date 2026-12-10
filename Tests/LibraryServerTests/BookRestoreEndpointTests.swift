@@ -21,7 +21,8 @@ struct BookRestoreEndpointTests {
         trashFile: (@Sendable (URL) throws -> URL?)? = nil
     ) -> some ApplicationProtocol {
         LibraryServerCore(
-            config: .init(port: 0, token: "R", editToken: "W", trashFile: trashFile, adminTier: adminTier),
+            config: .init(port: 0, token: "R", editToken: "W", trashFile: trashFile, adminTier: adminTier,
+                          allowsPathOperations: { true }),
             dataSource: StaticLibraryDataSource(libraries: [fixture.servedLibrary()])
         ).buildApplication()
     }
@@ -709,14 +710,14 @@ struct BookRestoreEndpointTests {
 
     // MARK: - G16 Codex High: restore の path 検証（許可ルート／deletedPathTracker）
 
-    /// 正当な delete→undo: addRealBook の path はライブラリバンドル配下（許可ルートの一つ）。
-    /// 同一セッションでの delete→restore は deletedPathTracker の記録とも一致するため、
-    /// path 検証を追加しても path・表紙とも完全に復元される（回帰なし）。
-    @Test func restorePreservesPathForRealBookWithinBundleTree() async throws {
+    /// delete→undo: 本の実体はバンドルの外（バンドルの兄弟のディレクトリ）。
+    /// 同じコアでの delete→restore はサーバの記録（deletedPathTracker）で path を戻すので、
+    /// path・表紙ともそのまま復元される。
+    @Test func restorePreservesPathForBookOutsideBundle() async throws {
         let fx = try TestLibraryFixture(name: "RestoreRootsLegit", bookCount: 0)
         defer { fx.cleanup() }
         let lib = fx.servedLibrary()
-        let id = try fx.addRealBook(zipFixtureNamed: "three_pages")
+        let id = try fx.addRealBookOutside(zipFixtureNamed: "three_pages")
         try fx.db.updateBook(id: id, patch: BookPatch(coverImageName: "p10.png"))
         try fx.addCover(bookID: id)
         let beforeOpt = try fx.db.fetchBook(id: id)
@@ -747,7 +748,7 @@ struct BookRestoreEndpointTests {
         }
         let afterOpt = try fx.db.fetchBook(id: id)
         let after = try #require(afterOpt)
-        // path 検証を通過し、path も表紙もそのまま復元されている（回帰なし）。
+        // path も表紙もそのまま復元されている。
         #expect(after.path == originalPath)
         let thumb = coverURL(bundleURL: fx.bundleURL, bookID: id)
         #expect(FileManager.default.fileExists(atPath: thumb.path))
