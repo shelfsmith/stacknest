@@ -52,6 +52,8 @@ function cleanElement(el) {
         return;
     }
     for (const attr of Array.from(el.attributes ?? [])) {
+        // Namespace declarations (xmlns, xmlns:prefix) are kept whatever the prefix is.
+        if (/^xmlns(:|$)/i.test(String(attr.name ?? ""))) continue;
         const name = baseName(attr.localName ?? attr.name);
         if (name.startsWith("on") || (URL_ATTRS.has(name) && isBlockedURL(attr.value))) {
             el.removeAttributeNode(attr);

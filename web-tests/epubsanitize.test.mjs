@@ -182,6 +182,11 @@ test("sanitizeMarkup: 体裁の属性・要素とふつうのリンクを残す"
     assert.equal(out, input);
 });
 
+test("sanitizeMarkup: 名前空間の宣言は接頭辞の名前によらず残す", () => {
+    const input = `<package xmlns="http://www.idpf.org/2007/opf" xmlns:onix="urn:x-onix"><onix:item onix:id="1"/></package>`;
+    assert.equal(clean(input, "application/xml"), input);
+});
+
 test("sanitizeMarkup: XHTML・SVG・XML は同じ型で、HTML は text/html で読み、ほかの +xml は application/xml で読む", () => {
     parsedTypes.length = 0;
     clean(wrap("<p>a</p>"), "Application/XHTML+XML; charset=utf-8");
