@@ -135,6 +135,15 @@ enum BookFileGuard {
         return true
     }
 
+    /// `path` を解いた先に実体（リンクでないもの）があれば、その解いた URL。無ければ nil。
+    /// 先の無いリンクは `resolved` がリンク自身の綴りを返すので、ここで落とす。
+    static func existingResolvedEntry(_ path: String) -> URL? {
+        guard let url = resolved(path),
+              let type = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType,
+              type != .typeSymbolicLink else { return nil }
+        return url
+    }
+
     /// `target`（解いたもの）が、解いたどれかのルートより構成要素が多く、前が一致するなら true。
     /// 許す側の比較なので、構成要素は畳まずにそのまま比べる。
     private static func isStrictlyBelowAnyRoot(_ target: URL, roots: [String]) -> Bool {

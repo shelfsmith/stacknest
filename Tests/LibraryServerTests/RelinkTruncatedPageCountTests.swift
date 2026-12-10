@@ -41,7 +41,7 @@ struct RelinkTruncatedPageCountTests {
     @Test func relinkToHealthyCopyUpdatesPageCount() async throws {
         let fixture = try TestLibraryFixture(name: "RelinkPagesOK", bookCount: 0)
         defer { fixture.cleanup() }
-        let oldPath = fixture.outsideDirectory.appendingPathComponent("old.zip").path
+        let oldPath = try fixture.copyFixtureZipOutside(named: "three_pages", as: "old.zip").path
         let bookID = try fixture.db.insertBookReturningID(BookRecord(
             id: 0, title: "Relinkable", path: oldPath, dateAdded: Date()))
         try fixture.db.updateBookPages(id: bookID, newPages: 40)
@@ -56,7 +56,7 @@ struct RelinkTruncatedPageCountTests {
     @Test func relinkToDamagedCopyKeepsTheOldPageCount() async throws {
         let fixture = try TestLibraryFixture(name: "RelinkPagesDamaged", bookCount: 0)
         defer { fixture.cleanup() }
-        let oldPath = fixture.outsideDirectory.appendingPathComponent("old.zip").path
+        let oldPath = try fixture.copyFixtureZipOutside(named: "three_pages", as: "old.zip").path
         let bookID = try fixture.db.insertBookReturningID(BookRecord(
             id: 0, title: "Relinkable", path: oldPath, dateAdded: Date()))
         try fixture.db.updateBookPages(id: bookID, newPages: 40)

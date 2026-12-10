@@ -384,6 +384,26 @@ struct Listeners {
         #expect(try fx.db.fetchBook(id: 601)?.path == nil)
     }
 
+    @Test func localListenerRestoreStillChecksTypeOfExistingFile() async throws {
+        let fx = try TestLibraryFixture(name: "LocalRestoreType", bookCount: 0); defer { fx.cleanup() }
+        let text = fx.outsideDirectory.appendingPathComponent("anywhere/notes")
+        try FileManager.default.createDirectory(at: text.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("plain text".utf8).write(to: text)
+        let row = BookRestoreDTO(
+            id: 610, title: "R", author: nil, genre: nil, path: text.path,
+            dateAdded: Date().timeIntervalSince1970, playDate: nil,
+            bookType: 0, fileType: 2, pages: nil, rating: 0, unseen: false,
+            keywordA: nil, keywordB: nil, keywordC: nil,
+            neta: nil, memo: nil, series: nil, volume: nil,
+            coverImageName: nil, hasCover: false)
+        let uuid = fx.servedLibrary().uuid
+        let reply = try await send(core(fx, open: true, local: true).buildApplication(), .post,
+                                   "/libraries/\(uuid)/books/restore", body: try JSONEncoder().encode([row]))
+        let result = try JSONDecoder().decode(RestoreResultDTO.self, from: reply.body)
+        #expect(result.restoredIDs == [610])
+        #expect(try fx.db.fetchBook(id: 610)?.path == nil)
+    }
+
     @Test func localListenerAddsBooks() async throws {
         let fx = try TestLibraryFixture(name: "LocalAdd", bookCount: 0); defer { fx.cleanup() }
         let png = try pngFile(in: fx.outsideDirectory)

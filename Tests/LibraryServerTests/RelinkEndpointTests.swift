@@ -24,7 +24,7 @@ struct RelinkEndpointTests {
     @Test func relinkUpdatesPathAndClearsHash() async throws {
         let fixture = try TestLibraryFixture(name: "RelinkOK", bookCount: 0)
         defer { fixture.cleanup() }
-        let oldPath = fixture.outsideDirectory.appendingPathComponent("path.zip").path
+        let oldPath = try fixture.copyFixtureZipOutside(named: "three_pages", as: "path.zip").path
         // path 付きの本を挿入し、content_hash を別途セットする（BookRecord に hash フィールドはない）。
         let bookID = try fixture.db.insertBookReturningID(BookRecord(
             id: 0, title: "Relinkable", path: oldPath, dateAdded: Date()
@@ -77,9 +77,13 @@ struct RelinkEndpointTests {
         try fixture.db.setLibrarySetting(key: "watched_folders", value: String(decoding: data, as: UTF8.self))
     }
 
-    /// 本を登録する。
+    /// 本を登録する。ファイルが無ければ zip を置く（本の親がルートになるのは、ファイルが実在するときだけ）。
     private func insertBook(_ fixture: TestLibraryFixture, path: URL) throws -> Int {
-        try fixture.db.insertBookReturningID(BookRecord(id: 0, title: "Relinkable", path: path.path, dateAdded: Date()))
+        if (try? FileManager.default.attributesOfItem(atPath: path.path)) == nil {
+            try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: try fixture.copyFixtureZipOutside(named: "three_pages", as: "seed.zip"), to: path)
+        }
+        return try fixture.db.insertBookReturningID(BookRecord(id: 0, title: "Relinkable", path: path.path, dateAdded: Date()))
     }
 
     /// どのルートの下にもない場所（本の親でも監視フォルダでもない）の zip へは 403。DB は変わらない。
@@ -227,7 +231,7 @@ struct RelinkEndpointTests {
         let bookID = try insertBook(fixture, path: current)
         let lib = fixture.servedLibrary()
         let renamed = dir.appendingPathComponent("b.zip")
-        try FileManager.default.moveItem(at: current, to: renamed)
+        try FileManager.default.copyItem(at: current, to: renamed)
         #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: bookID, to: renamed.path) == .noContent)
         #expect(try fixture.db.fetchBook(id: bookID)?.path == renamed.path)
     }
@@ -352,6 +356,49 @@ struct RelinkEndpointTests {
 
         #expect(try await relink(app, lib: lib, bookID: bookID, to: link.path) == .noContent)
         #expect(try fixture.db.fetchBook(id: bookID)?.path == link.path)
+        #expect(try await relink(app, lib: lib, bookID: bookID, to: sibling.path) == .forbidden)
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == link.path)
+    }
+
+    /// ルートになるのはファイルが実在する本の親だけ: 1 冊だけのディレクトリで本のファイルが無くなると、
+    /// そのディレクトリ（監視フォルダの外）はルートでなくなり、同じディレクトリへの付け替えは 403。
+    @Test func relinkFromMissingLoneBookOutsideRootsIsRejected() async throws {
+        let fixture = try TestLibraryFixture(name: "RelinkMissingLone", bookCount: 0)
+        defer { fixture.cleanup() }
+        let dir = fixture.outsideDirectory.appendingPathComponent("solo")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let gone = dir.appendingPathComponent("a.zip").path
+        let bookID = try fixture.db.insertBookReturningID(BookRecord(id: 0, title: "B", path: gone, dateAdded: Date()))
+        let target = dir.appendingPathComponent("b.zip")
+        try FileManager.default.copyItem(at: try fixture.copyFixtureZipOutside(named: "three_pages"), to: target)
+        let lib = fixture.servedLibrary()
+        #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: bookID, to: target.path) == .forbidden)
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == gone)
+    }
+
+    /// リンクの綴りで付け替えた後にリンクの先が無くなっても、リンクのあるディレクトリはルートにならない。
+    @Test func relinkThroughLinkWithMissingTargetDoesNotAddRoot() async throws {
+        let fixture = try TestLibraryFixture(name: "RelinkDanglingRoot", bookCount: 0)
+        defer { fixture.cleanup() }
+        let root = fixture.outsideDirectory.appendingPathComponent("root")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let src = try fixture.copyFixtureZipOutside(named: "three_pages")
+        let current = root.appendingPathComponent("a.zip")
+        try FileManager.default.copyItem(at: src, to: current)
+        let linkTarget = root.appendingPathComponent("b.zip")
+        try FileManager.default.copyItem(at: src, to: linkTarget)
+        let bookID = try insertBook(fixture, path: current)
+        let other = fixture.outsideDirectory.appendingPathComponent("other")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        let link = other.appendingPathComponent("L.zip")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: linkTarget)
+        let sibling = other.appendingPathComponent("sibling.zip")
+        try FileManager.default.copyItem(at: src, to: sibling)
+        let lib = fixture.servedLibrary()
+        let app = makeApp(fixture: fixture)
+
+        #expect(try await relink(app, lib: lib, bookID: bookID, to: link.path) == .noContent)
+        try FileManager.default.removeItem(at: linkTarget)
         #expect(try await relink(app, lib: lib, bookID: bookID, to: sibling.path) == .forbidden)
         #expect(try fixture.db.fetchBook(id: bookID)?.path == link.path)
     }
