@@ -8,6 +8,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import cli  # noqa: E402
 
 
+def _has_opt(argv, name):
+    """True if argv carries option `name`, alone or as `name=value` (exact name match)."""
+    return any(a.split("=", 1)[0] == name for a in argv)
+
+
 def test_build_argv_list():
     argv = cli.build_argv("list", library="Manga", query="ナルト", limit=200)
     assert argv == ["list", "--library=Manga", "--query=ナルト", "--limit=200", "--json"]
@@ -20,7 +25,7 @@ def test_build_argv_set_only_given_fields_and_dashes():
     assert "--title=T" in argv
     assert "--keyword-a=A" in argv
     assert "--volume=3" in argv
-    assert "--author" not in argv          # None は付かない
+    assert not _has_opt(argv, "--author")  # None は付かない
     assert argv[-1] == "12"                # 位置 id は末尾（--json の後）
     assert "--json" in argv
 
@@ -324,7 +329,7 @@ def test_build_argv_lock_set_uses_stdin_flag():
     argv = cli.build_argv("lock", sub="set", library="M", flags={"password-stdin": True})
     assert argv[:2] == ["lock", "set"]
     assert "--password-stdin" in argv
-    assert "--password" not in argv
+    assert not _has_opt(argv, "--password")
 
 
 def test_high_level_shelf_delete_uses_rm(monkeypatch):
@@ -383,7 +388,7 @@ def test_high_level_import_config_set_prefer_epub_title_unspecified(monkeypatch)
     monkeypatch.setattr(cli, "run", fake_run)
     cli.import_config_set("M")
     assert captured["argv"][:2] == ["import-config", "set"]
-    assert "--prefer-epub-title" not in captured["argv"]
+    assert not _has_opt(captured["argv"], "--prefer-epub-title")
 
 
 # --- 整合性検査（integrity・G27a）---
@@ -477,7 +482,7 @@ def test_high_level_lock_set_passes_stdin(monkeypatch):
     monkeypatch.setattr(cli, "run", fake_run)
     cli.lock_set("M", "secret")
     assert "--password-stdin" in captured["argv"]
-    assert "--password" not in captured["argv"]
+    assert not _has_opt(captured["argv"], "--password")
     assert captured["input"] == "secret"
     # G27a Task6: 新規設定（current_password 省略）は --current-password-stdin を付けない。
     assert "--current-password-stdin" not in captured["argv"]
@@ -560,7 +565,7 @@ def test_run_no_env_override_when_token_absent(monkeypatch):
 def test_build_argv_unchanged_for_library_token():
     argv = cli.build_argv("list", library="M")
     assert "STACKNEST_LIBRARY_TOKEN" not in " ".join(argv)
-    assert "--library-token" not in argv
+    assert not _has_opt(argv, "--library-token")
 
 
 def test_build_argv_grant_create():
@@ -776,21 +781,29 @@ def test_path_operations_refusal_is_english_and_not_retried(monkeypatch):
 
 # --- Option values travel as single `--opt=value` arguments; positionals follow `--` ---
 
-@pytest.mark.parametrize("value", ["-x", "", "a=b", "日本語"])
+@pytest.mark.parametrize("value", ["-x", "a=b", "日本語"])
 def test_option_value_is_a_single_argument(value):
     argv = cli.build_argv("list", library="M", query=value)
     assert f"--query={value}" in argv
     assert "--query" not in argv
 
 
-@pytest.mark.parametrize("value", ["-x", "", "a=b", "日本語"])
+def test_empty_option_value_is_passed_after_the_option():
+    # The CLI's parser reads `--opt=` as a missing value, so an empty value is its own (empty) argument.
+    argv = cli.build_argv("set", library="M", book_id=1, fields={"memo": ""})
+    i = argv.index("--memo")
+    assert argv[i + 1] == ""
+    assert cli._opt("--title", "") == ["--title", ""]
+
+
+@pytest.mark.parametrize("value", ["-x", "a=b", "日本語"])
 def test_set_field_value_is_a_single_argument(value):
     argv = cli.build_argv("set", library="M", book_id=1, fields={"memo": value, "direction": value})
     assert f"--memo={value}" in argv and f"--direction={value}" in argv
     assert "--memo" not in argv and "--direction" not in argv
 
 
-@pytest.mark.parametrize("value", ["-x", "", "a=b", "日本語"])
+@pytest.mark.parametrize("value", ["-x", "a=b", "日本語"])
 def test_flag_value_is_a_single_argument(value):
     argv = cli.build_argv("shelf", sub="create", library="M", flags={"title": value})
     assert f"--title={value}" in argv

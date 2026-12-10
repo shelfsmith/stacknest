@@ -141,8 +141,12 @@ def cli_path() -> str:
 
 
 def _opt(flag: str, value: Any) -> list[str]:
-    # One argument per option (`--opt=value`), so a value that starts with `-` or is empty stays a value.
-    return [] if value is None else [f"{flag}={value}"]
+    # One argument per option (`--opt=value`), so a value that starts with `-` stays a value.
+    # The CLI's parser reads `--opt=` as a missing value, so an empty value goes as its own (empty) argument.
+    if value is None:
+        return []
+    text = str(value)
+    return [flag, ""] if text == "" else [f"{flag}={text}"]
 
 
 def build_argv(subcommand: str, *, library: str | None = None, query: str | None = None,
