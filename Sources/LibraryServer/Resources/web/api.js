@@ -3,6 +3,7 @@
 // デバイストークンは localStorage（端末永続）、ライブラリトークンは sessionStorage（タブ寿命）。
 
 import { LANG } from "./i18n.js";
+import { registerResetHook, resetSession } from "./session-reset.js";
 
 const TOKEN_KEY = "stacknest.token";
 
@@ -49,11 +50,12 @@ export async function ensureSessionToken() {
 
 /// 期限切れ（401）を検出したら捨てて次回再取得させる。
 export function invalidateSessionToken() { sessionTokenValue = null; }
+registerResetHook(invalidateSessionToken);
 
 export function libToken(uuid) { return sessionStorage.getItem(`stacknest.libtoken.${uuid}`); }
 export function saveLibToken(uuid, t) { sessionStorage.setItem(`stacknest.libtoken.${uuid}`, t); }
 
-/// 401 はトークン破棄してペアリング画面へ飛ばす際に投げる番兵エラー。
+/// 401 はセッションを片付けてペアリング画面へ飛ばす際に投げる番兵エラー。
 export class UnauthorizedError extends Error {
     constructor() { super("unauthorized"); this.name = "UnauthorizedError"; }
 }
@@ -77,8 +79,8 @@ export async function api(path, { libraryUUID, ...options } = {}) {
         throw new NetworkError(e);
     }
     if (res.status === 401) {
-        clearDeviceToken();
-        location.hash = "#/pair";
+        // Only 401 resets the session; network failures and 5xx keep the tokens and the cache.
+        await resetSession();
         throw new UnauthorizedError();
     }
     return res;

@@ -28,6 +28,11 @@ export const EN = {
     "このライブラリのパスワードを入力してください。": "Enter the password for this library.",
     "パスワード": "Password",
     "戻る": "Back",
+    "この端末のペアリングを解除": "Unpair This Device",
+    "この端末のペアリングを解除しますか？ 読んだページのキャッシュも消えます。":
+        "Unpair this device? Cached pages will also be removed.",
+    "解除する": "Unpair",
+    "やめる": "Cancel",
     "解錠": "Unlock",
     "パスワードを入力してください": "Enter the password",
     "パスワードが違います": "The password is incorrect",

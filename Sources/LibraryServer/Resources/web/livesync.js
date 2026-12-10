@@ -3,6 +3,7 @@
 // ライブラリの変更を検知したら onReload（内部で ~250ms デバウンス）を呼ぶ。
 // EventSource は Authorization ヘッダを付けられないため ?token= クエリで認証する。
 import { deviceToken, ensureSessionToken, invalidateSessionToken } from "./api.js";
+import { registerResetHook } from "./session-reset.js";
 
 const EVENT_NAMES = ["bookChanged", "structureChanged", "settingsChanged"];
 const DEBOUNCE_MS = 250;
@@ -73,3 +74,5 @@ export function stopLiveSync() {
     curUuid = null;
     firstOpen = true;
 }
+
+registerResetHook(stopLiveSync);

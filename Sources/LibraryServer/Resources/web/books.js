@@ -642,7 +642,7 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash,
         throw e;
     }
     // G8b: ライブ同期。現在ライブラリの変更を ~250ms デバウンスで現在ビュー全体に反映する。
-    // onAuthLost はリロードを試み、既存 api() の 401→clearDeviceToken＋#/pair 導線に流す。
+    // onAuthLost はリロードを試み、既存 api() の 401→片付け（session-reset.js）＋#/pair 導線に流す。
     // G76: 古い応答（取得の間に hash が動いた）は描かない。
     if (isStale()) return;
     // G76 (smoke 4-3): 取得の間に検索欄で変換が始まっていたら、ここで描くと欄が作り直されて

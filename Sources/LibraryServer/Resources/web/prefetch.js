@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT
 import { cacheKey, getPage, putPage, evictToLimit, deletePage } from "./idb.js";
+import { registerResetHook } from "./session-reset.js";
 
 const CONCURRENCY = 3;
+
+// Engines that have not been stopped yet; a session reset stops them all.
+const liveEngines = new Set();
+registerResetHook(() => { for (const engine of [...liveEngines]) engine.stop(); });
 
 export class PrefetchEngine {
     /// ctx: { uuid, bookId, pageCount, maxw, book, version, tier3Enabled, cacheLimitBytes,
@@ -28,10 +33,12 @@ export class PrefetchEngine {
         this.stopped = false;
         this.activeWindow = new Set();
         this._queue = [];
+        liveEngines.add(this);
     }
 
     stop() {
         this.stopped = true;
+        liveEngines.delete(this);
         for (const { controller } of this.inFlight.values()) controller.abort();
         this.inFlight.clear();
     }
@@ -70,7 +77,8 @@ export class PrefetchEngine {
         // ままになり「半分だけ版管理された」状態（本 bug の再発パターン）になる。
         const { blob, noStore } = await this.ctx.fetchPageBlob(this.ctx.uuid, this.ctx.bookId, apiIndex, undefined, undefined, this.ctx.version);
         // review follow-up Finding 1: no-store（版食い違い）応答は IndexedDB に残さない。
-        if (!noStore) await this._putPage(key, this.ctx.book, blob);
+        // stop() の後に届いた応答も残さない（片付けの後に書き戻さないため）。
+        if (!noStore && !this.stopped) await this._putPage(key, this.ctx.book, blob);
         return blob;
     }
 
@@ -127,7 +135,8 @@ export class PrefetchEngine {
                 const { blob, noStore } = await this.ctx.fetchPageBlob(
                     this.ctx.uuid, this.ctx.bookId, apiIndex, this.ctx.maxw, controller.signal, this.ctx.version);
                 // review follow-up Finding 1: no-store（版食い違い）応答は IndexedDB に残さない。
-                if (!noStore) {
+                // stop() の後に届いた応答は保存しない（片付けの後に書き戻さないため）。
+                if (!noStore && !this.stopped) {
                     await this._putPage(key, this.ctx.book, blob);
                     await evictToLimit(this.ctx.cacheLimitBytes, this.activeWindow);
                 }

@@ -3,12 +3,13 @@
 // Task 6: 基盤 + ペアリング + ライブラリ一覧（books 画面は Task 7。今は「準備中」）。
 
 import {
-    api, apiJSON, hasDeviceToken, saveDeviceToken, clearDeviceToken,
+    api, apiJSON, hasDeviceToken, saveDeviceToken,
     listLibraries, unlockLibrary, UnauthorizedError, NetworkError,
 } from "./api.js";
 import { renderBooks, buildBooksSkeleton, openLibraryRoute } from "./books.js";
 import { renderReader, resolveBackHash } from "./reader.js";
 import { stopLiveSync } from "./livesync.js";
+import { resetSession, watchOtherTabs } from "./session-reset.js";
 import { spring } from "./anim.js";
 import { applyI18n, t } from "./i18n.js";
 
@@ -349,8 +350,11 @@ function renderPair() {
 async function renderLibraries() {
     const libraries = await listLibraries();
     if (!Array.isArray(libraries) || libraries.length === 0) {
-        render(t("ライブラリ"), el("div", { class: "empty" },
-            t("Mac 側で「リモート共有を許可」したライブラリがここに表示されます。")));
+        render(t("ライブラリ"), el("div", {}, [
+            el("div", { class: "empty" },
+                t("Mac 側で「リモート共有を許可」したライブラリがここに表示されます。")),
+            unpairFooter(),
+        ]));
         return;
     }
     const list = el("div", { class: "card-list" });
@@ -367,7 +371,40 @@ async function renderLibraries() {
         ]);
         list.append(card);
     }
-    render(t("ライブラリ"), list);
+    render(t("ライブラリ"), el("div", {}, [list, unpairFooter()]));
+}
+
+/// ライブラリ一覧の下の「この端末のペアリングを解除」（0 件の画面にも出す）。
+function unpairFooter() {
+    return el("div", { class: "unpair-footer" }, [
+        el("button", {
+            type: "button", class: "btn-secondary unpair-btn",
+            text: t("この端末のペアリングを解除"),
+            onClick: () => confirmUnpair(),
+        }),
+    ]);
+}
+
+/// 解除の確かめ。オーバーレイは #app の外（document.body）に置き、render() の clear で消えないようにする。
+function confirmUnpair() {
+    if (document.querySelector(".unpair-overlay")) return;
+    const overlay = el("div", { class: "modal-overlay unpair-overlay" });
+    const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey); };
+    const onKey = (ev) => { if (ev.key === "Escape") close(); };
+    const confirmBtn = el("button", { type: "button", class: "btn-primary", text: t("解除する") });
+    confirmBtn.addEventListener("click", () => {
+        confirmBtn.disabled = true;
+        resetSession();
+    });
+    const cancelBtn = el("button", { type: "button", class: "btn-secondary", text: t("やめる"), onClick: close });
+    const dialog = el("div", { class: "modal", role: "alertdialog", "aria-modal": "true" }, [
+        el("p", { class: "modal-lead", text: t("この端末のペアリングを解除しますか？ 読んだページのキャッシュも消えます。") }),
+        el("div", { class: "modal-actions" }, [cancelBtn, confirmBtn]),
+    ]);
+    overlay.append(dialog);
+    document.body.append(overlay);
+    document.addEventListener("keydown", onKey);
+    cancelBtn.focus();
 }
 
 // ---- ライブラリ内（books ブラウズ + ロック庫の unlock フロー） ----------------
@@ -533,6 +570,8 @@ function init() {
         else location.hash = "#/libraries";
     });
     window.addEventListener("hashchange", route);
+    // ほかのタブで永続の鍵が消えた・変わったら、このタブも片付けて読み直す。
+    watchOtherTabs(window);
     // 幅が iPhone↔iPad/PC の境界（767px）を跨いだら再描画する。
     // column モードの stepper（狭幅）↔横並び（広幅）を live に切り替えるため。
     // 跨いだときだけ route() を呼ぶ（毎リサイズでの再描画＝入力 focus 喪失を避ける）。
