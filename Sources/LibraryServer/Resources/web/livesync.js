@@ -2,22 +2,52 @@
 // G8b: リモート即時同期（Web）。EventSource で /api/v1/events を購読し、現在開いている
 // ライブラリの変更を検知したら onReload（内部で ~250ms デバウンス）を呼ぶ。
 // EventSource は Authorization ヘッダを付けられないため ?token= クエリで認証する。
-import { deviceToken, ensureSessionToken, invalidateSessionToken } from "./api.js";
+import { ensureSessionToken, invalidateSessionToken } from "./api.js";
 import { registerResetHook } from "./session-reset.js";
 
 const EVENT_NAMES = ["bookChanged", "structureChanged", "settingsChanged"];
 const DEBOUNCE_MS = 250;
+/// 短命の鍵が取れなかったとき、次に交換を試すまでの間隔（タブが見えたときはこれを待たない）。
+export const LIVE_SYNC_RETRY_MS = 30_000;
 
 let es = null;
 let curUuid = null;
 let firstOpen = true;
 let handlers = { onReload: () => {}, onAuthLost: () => {} };
 let reloadTimer = null;
+// 接続の試みごとに進む番号。stopLiveSync・張り直しで進み、古い試みの交換の結果を捨てる。
+let attempt = 0;
+let retryTimer = null;
+let visibilityListener = null;
 
 // バースト（ホストの一括編集＝多数のイベント）を ~250ms 窓で 1 回の反映に集約する。
 function scheduleReload() {
     if (reloadTimer) clearTimeout(reloadTimer);
     reloadTimer = setTimeout(() => { reloadTimer = null; handlers.onReload(); }, DEBOUNCE_MS);
+}
+
+function clearRetry() {
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    if (visibilityListener) {
+        try { document.removeEventListener("visibilitychange", visibilityListener); } catch {}
+        visibilityListener = null;
+    }
+}
+
+/// 短命の鍵が取れなかったときの再試行。一定の間隔の後か、タブが見えたときの早い方で 1 回試す。
+/// 同じ試み（stopLiveSync・別の書庫への切り替えが起きていない）のときだけ張る。
+function scheduleRetry(uuid, myAttempt) {
+    clearRetry();
+    const retry = () => {
+        clearRetry();
+        if (myAttempt !== attempt || curUuid !== uuid || es) return;
+        open(uuid, ++attempt);
+    };
+    retryTimer = setTimeout(retry, LIVE_SYNC_RETRY_MS);
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        visibilityListener = () => { if (document.visibilityState === "visible") retry(); };
+        document.addEventListener("visibilitychange", visibilityListener);
+    }
 }
 
 /// 指定ライブラリの購読を開始する。既に同一 uuid で接続中なら handlers 更新のみ（張り替えない）。
@@ -30,10 +60,19 @@ export async function startLiveSync(uuid, h) {
     stopLiveSync();
     curUuid = uuid;
     firstOpen = true;
-    // 交換に失敗した場合だけ従来どおり永続トークンへフォールバックする（同期が止まる方が困るため）。
-    const token = (await ensureSessionToken()) || deviceToken() || "";
-    // await 中に stopLiveSync()／別ライブラリへの切り替えが起きていたら、この接続は張らない。
-    if (curUuid !== uuid) return;
+    await open(uuid, ++attempt);
+}
+
+async function open(uuid, myAttempt) {
+    // URL に載せるのは短命の鍵だけ。取れなければ張らずに後で試す（onAuthLost は呼ばない。
+    // 呼ぶと route() → 再描画 → startLiveSync → 交換の失敗、と繰り返すため）。
+    const token = await ensureSessionToken();
+    // await 中に stopLiveSync()／別ライブラリへの切り替え・張り直しが起きていたら、この接続は張らない。
+    if (myAttempt !== attempt || curUuid !== uuid) return;
+    if (!token) {
+        scheduleRetry(uuid, myAttempt);
+        return;
+    }
     es = new EventSource(`/api/v1/events?token=${encodeURIComponent(token)}`);
     for (const name of EVENT_NAMES) {
         es.addEventListener(name, (ev) => {
@@ -60,15 +99,17 @@ export async function startLiveSync(uuid, h) {
             const cb = handlers.onAuthLost;
             stopLiveSync();
             // G23 (#9/#10): 恒久 fail の原因が短命トークンの期限切れである可能性があるため捨てる。
-            // 次回の startLiveSync が再交換する。永続トークンが生きていれば復旧経路はそのまま働く。
+            // 次回の startLiveSync が再交換する（取れなければ張らずに後で試す）。
             invalidateSessionToken();
             cb();
         }
     };
 }
 
-/// 購読を停止する（ビュー離脱時）。保留中のデバウンスもクリア。
+/// 購読を停止する（ビュー離脱時・片付け）。保留中のデバウンスと再試行（タイマー・visibilitychange）もクリア。
 export function stopLiveSync() {
+    attempt += 1;
+    clearRetry();
     if (reloadTimer) { clearTimeout(reloadTimer); reloadTimer = null; }
     if (es) { es.close(); es = null; }
     curUuid = null;
