@@ -16,8 +16,9 @@ export function hasDeviceToken() {
 }
 
 // G23 (#9/#10): URL クエリに載せる用の短命セッショントークン。
-// EventSource と <img> はカスタムヘッダを送れないため認証情報を URL に置かざるを得ないが、
+// EventSource はカスタムヘッダを送れないため認証情報を URL に置かざるを得ないが、
 // 永続トークンを載せるとブラウザ履歴やプロキシログに残る。メモリのみで保持し永続化しない。
+// （表紙はヘッダ付きの fetch で取るので、これを使わない。fetchCoverBlob）
 let sessionTokenValue = null;
 let sessionTokenPromise = null;
 // invalidateSessionToken で進む世代。交換の途中で世代が変わったら、その交換の結果は捨てる。
@@ -176,7 +177,7 @@ export function pageQuery(maxw, version) {
 /// HTTP キャッシュ追随修正（G4d 見落とし fix）: ページ画像は `Cache-Control: immutable` の
 /// 長期キャッシュ対象だが、URL がバージョンレスだと relink 後もブラウザの HTTP キャッシュが
 /// 古いバイトを immutable として返し続け、それが新しい IndexedDB バージョンキーの下に固定
-/// されてしまう（stale が sticky になる＝本 bug の core）。cover（books.js coverURL の `?v=`）
+/// されてしまう（stale が sticky になる＝本 bug の core）。cover（fetchCoverBlob の `?v=`）
 /// と同じ設計で、version がある時は `?v=` を URL に織り込んで immutable を健全化し
 /// （同じ URL の中身は本当に変わらない＝未変更版は無料でキャッシュヒットする）、version が
 /// 無い（manifest 取得失敗等のフォールバック）ときだけ `cache: "reload"` でブラウザキャッシュを
@@ -185,7 +186,24 @@ export async function fetchPageBlob(uuid, bookId, apiIndex, maxw, signal, versio
     const q = pageQuery(maxw, version);
     const opts = { libraryUUID: uuid, signal };
     if (!version) opts.cache = "reload";   // 版不明フォールバック: 今日の URL 形のまま HTTP キャッシュだけ避ける
+    // 施錠した書庫のページはブラウザの HTTP キャッシュに残さない（版の有無より優先）。
+    // 要求の側の指定なので、応答の no-store（版の食い違いの合図）の読み取りとはぶつからない。
+    if (libToken(uuid)) opts.cache = "no-store";
     const res = await api(`/libraries/${encodeURIComponent(uuid)}/books/${bookId}/pages/${apiIndex}${q}`, opts);
+    if (!res.ok) { const e = new Error(`HTTP ${res.status}`); e.status = res.status; throw e; }
+    const noStore = (res.headers.get("cache-control") || "").toLowerCase().includes("no-store");
+    return { blob: await res.blob(), noStore };
+}
+
+/// 表紙を取得する。鍵は api() がヘッダ（Authorization・X-Library-Token）で送り、URL には載せない。
+/// `?maxw=`・`?v=` は HTTP キャッシュのキー。施錠した書庫は `cache: "no-store"`（HTTP キャッシュに残さない）。
+/// 戻り値は `{ blob, noStore }`（noStore は応答の `Cache-Control: no-store`＝版の食い違い。
+/// 呼び出し側はメモリのキャッシュに入れない）。!ok は status 付き Error。
+export async function fetchCoverBlob(uuid, bookId, { maxw, version, signal } = {}) {
+    const q = pageQuery(maxw, version);
+    const opts = { libraryUUID: uuid, signal };
+    if (libToken(uuid)) opts.cache = "no-store";
+    const res = await api(`/libraries/${encodeURIComponent(uuid)}/books/${bookId}/cover${q}`, opts);
     if (!res.ok) { const e = new Error(`HTTP ${res.status}`); e.status = res.status; throw e; }
     const noStore = (res.headers.get("cache-control") || "").toLowerCase().includes("no-store");
     return { blob: await res.blob(), noStore };

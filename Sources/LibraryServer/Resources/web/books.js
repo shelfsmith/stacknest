@@ -2,8 +2,9 @@
 // StackNest Web — books ブラウズ（list/grid・ページ切替・検索・ソート・表紙・詳細モーダル）。
 // 状態は URL（#/lib/<uuid>?page=&q=&sort=）に反映し、表示モード/per/sort は localStorage に記憶する。
 
-import { api, apiJSON, deviceToken, libToken, browseParam, fetchFacet,
-         ensureSessionToken, currentSessionToken, fetchManifest, isSearchError } from "./api.js";
+import { api, apiJSON, browseParam, fetchFacet, fetchManifest, isSearchError } from "./api.js";
+import { CoverCache, CoverLoader } from "./cover-loader.js";
+import { registerResetHook } from "./session-reset.js";
 import { startLiveSync, stopLiveSync } from "./livesync.js";
 import { offersEPUBResume, isEPUBFilename } from "./epub-locator.js";
 import { t } from "./i18n.js";
@@ -234,18 +235,30 @@ function columnIconSVG() {
     }, [outer, mk(7.3), mk(12.7)]);
 }
 
-function coverURL(uuid, book, maxw = 320) {
+// 表紙は鍵をヘッダに載せた fetch で取り、blob: の URL をメモリのキャッシュに持つ（cover-loader.js）。
+// 描画のたびに coverLoader.cancelAll() で前の描画の取得を止める（キャッシュは残す）。
+// 片付け（ペアリングの解除・401）ではキャッシュの URL を全部返す。
+const coverCache = new CoverCache();
+const coverLoader = new CoverLoader({ cache: coverCache });
+registerResetHook(() => {
+    coverLoader.cancelAll({ all: true });
+    coverCache.clear();
+});
+
+/// 表紙の <img> を作る（版が無ければ null＝呼び出し側がプレースホルダを出す）。
+/// src は画面の近くに来てから（キャッシュにあればすぐ）入り、入った後に materializeCover で出す。
+/// 失敗したときは空の枠のまま（cover-materialize の不透明度 0 のまま）。
+/// keep: 描画のやり直しで取得を止めない（詳細の表紙）。
+function coverImage(uuid, book, maxw, attrs, { keep = false } = {}) {
     if (!book.coverVersion) return null;
-    // ?v= が immutable キャッシュのキー。乱数は付けない（同じ v は再取得されない）。
-    // G23 (#9/#10): クエリに載せるのは短命セッショントークン。renderBooks が事前に確保する。
-    // 交換に失敗した場合だけ従来どおり永続トークンへフォールバックする（表紙が出ない方が困るため）。
-    const queryToken = currentSessionToken() || deviceToken() || "";
-    let url = `/api/v1/libraries/${encodeURIComponent(uuid)}/books/${book.id}/cover`
-        + `?maxw=${maxw}&v=${encodeURIComponent(book.coverVersion)}`
-        + `&token=${encodeURIComponent(queryToken)}`;
-    const lt = libToken(uuid);
-    if (lt) url += `&lt=${encodeURIComponent(lt)}`;
-    return url;
+    const img = document.createElement("img");
+    for (const [k, v] of Object.entries(attrs)) img.setAttribute(k, v);
+    img.classList.add("cover-materialize");
+    coverLoader.attach(img, {
+        uuid, bookId: book.id, maxw, version: book.coverVersion, keep,
+        onReady: materializeCover,
+    });
+    return img;
 }
 
 // ---- books 取得（ページ単位） ----------------------------------------------
@@ -602,10 +615,6 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash,
     // G76: 取得の間に hash が動いたら（検索を直した等）、この描画は古いので捨てる。
     const isStale = hashGuard(() => location.hash, routeHash);
 
-    // G23 (#9/#10): 表紙 URL は <img> 用にクエリ認証が必要。描画前に短命トークンを用意し、
-    // 永続トークンが URL に載らないようにする（coverURL は同期関数なので事前に確保しておく）。
-    await ensureSessionToken();
-
     // URL の query を最優先、無ければ localStorage の記憶を使う。
     const page = Math.max(1, parseInt(query.page || "1", 10) || 1);
     const q = query.q || "";
@@ -633,6 +642,7 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash,
         if (isStale()) return;
         // G76: observer は取得の後で切るようにしたので、描かずに抜けるここでも切る（今までどおり）。
         resetInfiniteScroll();
+        coverLoader.cancelAll();
         // 404 = 閲覧中に Mac 側でこのライブラリの配信が OFF にされた。
         // （ページャ/検索/ソート操作の再取得でも起こりうる）一覧へフォールバックする。
         if (e && e.status === 404 && typeof deps.onLibraryUnshared === "function") {
@@ -652,6 +662,8 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash,
     // 描画をやり直すので、前回の無限スクロール observer は必ず切る（リーク防止）。
     // G76: 描くと決めた後で切る（保留の間は古い画面の無限スクロールを生かしておく）。
     resetInfiniteScroll();
+    // 前の描画の表紙の取得も同じ時点で止める（キャッシュにある表紙は新しい画面で同期に出る）。
+    coverLoader.cancelAll();
     // G76: 検索の打ち切りのあとは、同じ重い検索を通知のたびにかけ直さないようライブ同期を止める。
     // 文字を直して検索し直すと、次の描画でまた始まる。
     if (keepsLiveSync(searchErrorCode)) {
@@ -986,14 +998,8 @@ function listView(uuid, items, deps) {
         if (book.rating > 0) right.push(el("span", { class: "book-rating", "aria-label": t("星{n}", { n: book.rating, count: book.rating }), text: "★".repeat(book.rating) }));
 
         // 4.2c: list 行にも小さな表紙サムネ（遅延読み込み・縮小・キャッシュ）。表紙なしはプレースホルダ。
-        const thumbURL = coverURL(uuid, book, 120);
-        let thumb;
-        if (thumbURL) {
-            thumb = el("img", { class: "book-row-thumb", src: thumbURL, loading: "lazy", decoding: "async", alt: "" });
-            materializeCover(thumb);
-        } else {
-            thumb = el("div", { class: "book-row-thumb book-row-thumb-empty" });
-        }
+        const thumb = coverImage(uuid, book, 120, { class: "book-row-thumb", decoding: "async", alt: "" })
+            || el("div", { class: "book-row-thumb book-row-thumb-empty" });
         const row = el("button", {
             type: "button", class: "book-row",
             onClick: () => openDetail(uuid, book, deps),
@@ -1016,19 +1022,11 @@ function gridView(uuid, items, deps) {
     const { el } = deps;
     const grid = el("div", { class: "book-grid" });
     for (const book of items) {
-        const url = coverURL(uuid, book, 320);
-        let cover;
-        if (url) {
-            cover = el("img", {
-                class: "grid-cover", src: url, loading: "lazy", decoding: "async",
-                alt: book.title || "", draggable: "false",
-            });
-            materializeCover(cover);
-        } else {
-            // 表紙なし: タイトル文字のプレースホルダ枠。
-            cover = el("div", { class: "grid-cover grid-cover-empty" },
-                [el("span", { class: "grid-cover-text", text: book.title || t("(無題)") })]);
-        }
+        // 表紙なし: タイトル文字のプレースホルダ枠。
+        const cover = coverImage(uuid, book, 320, {
+            class: "grid-cover", decoding: "async", alt: book.title || "", draggable: "false",
+        }) || el("div", { class: "grid-cover grid-cover-empty" },
+            [el("span", { class: "grid-cover-text", text: book.title || t("(無題)") })]);
         const badges = [];
         if (book.unseen) badges.push(el("span", { class: "grid-unseen", "aria-label": t("未読") }));
         const tile = el("button", {
@@ -1245,10 +1243,9 @@ function openDetail(uuid, book, deps) {
     window.addEventListener("hashchange", onHashChange);
     overlay.addEventListener("click", (ev) => { if (ev.target === overlay) close(); });
 
-    const url = coverURL(uuid, book, 320);
-    const coverEl = url
-        ? el("img", { class: "detail-cover", src: url, alt: book.title || "", decoding: "async" })
-        : el("div", { class: "detail-cover detail-cover-empty" },
+    const coverEl = coverImage(uuid, book, 320,
+        { class: "detail-cover", alt: book.title || "", decoding: "async" }, { keep: true })
+        || el("div", { class: "detail-cover detail-cover-empty" },
             [el("span", { class: "grid-cover-text", text: book.title || t("(無題)") })]);
 
     const rows = [];
