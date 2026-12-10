@@ -413,7 +413,9 @@ components:
           type: [string, 'null']
         path:
           type: [string, 'null']
-          description: 常に null（パスはサーバ秘匿）
+          description: >-
+            本のファイルのパス。127.0.0.1 の口（ローカル制御）で admin のときだけ返す。
+            共有の口では tier にかかわらず常に null（省略）。
         dateAdded:
           type: string
           format: date-time

@@ -834,9 +834,16 @@ public struct LibraryServerCore: Sendable {
         }
         // BookRow → BookDetailDTO 変換ヘルパ（/detail と PATCH エンドポイントで共用）。
         // G16 A2: previous は PATCH エンドポイント限定（それ以外の呼び出しは省略=nil のまま）。
-        @Sendable func makeBookDetailDTO(from row: BookRow, lastPage: Int? = nil, epubLocator: EPUBLocatorDTO? = nil, previous: BookPatchDTO? = nil) -> BookDetailDTO {
+        // G81: path は 127.0.0.1 の口（ローカル制御）の admin にだけ載せる（MCP がゴミ箱へ送る前に本の場所を確かめるため）。
+        // 共有の口では tier にかかわらず載せない。
+        let localControlRevealsPath = config.enableLocalLibraryControl
+        @Sendable func revealsBookPath(_ context: LibraryRequestContext) -> Bool {
+            localControlRevealsPath && context.tier >= .admin
+        }
+        @Sendable func makeBookDetailDTO(from row: BookRow, revealPath: Bool, lastPage: Int? = nil, epubLocator: EPUBLocatorDTO? = nil, previous: BookPatchDTO? = nil) -> BookDetailDTO {
             BookDetailDTO(
-                id: row.id, title: row.title, author: row.author, genre: row.genre, path: nil,
+                id: row.id, title: row.title, author: row.author, genre: row.genre,
+                path: revealPath ? row.path : nil,
                 dateAdded: row.dateAdded, playDate: row.playDate, bookType: row.bookType,
                 fileType: row.fileType, pages: row.pages, lastPage: lastPage,
                 epubLocator: epubLocator,
@@ -945,7 +952,8 @@ public struct LibraryServerCore: Sendable {
             let epubLocator = viewerState?.epubLocatorJSON
                 .flatMap { $0.data(using: .utf8) }
                 .flatMap { try? JSONDecoder().decode(EPUBLocatorDTO.self, from: $0) }
-            return makeBookDetailDTO(from: row, lastPage: viewerState?.lastPage, epubLocator: epubLocator)
+            return makeBookDetailDTO(from: row, revealPath: revealsBookPath(context),
+                                     lastPage: viewerState?.lastPage, epubLocator: epubLocator)
         }
         // 書籍メタデータ更新（RW トークン専用・表紙フィールドは対象外）。
         // role=write でなければ 403、resolve で 404/401 を返す既存ルーティングを再利用。
@@ -1007,7 +1015,7 @@ public struct LibraryServerCore: Sendable {
                 try lib.db.updateBook(id: row.id, patch: patch)
                 self.notifyBookChanged(lib.uuid, row.id)
                 let updated = (try? lib.db.fetchBook(id: row.id)) ?? row
-                return makeBookDetailDTO(from: updated, previous: previous)
+                return makeBookDetailDTO(from: updated, revealPath: revealsBookPath(context), previous: previous)
             }
         }
         // 4.2c-6a: スタンプ定義の取得（R）。配信バンドル設定DB の stamp_definitions を返す。
@@ -1370,7 +1378,7 @@ public struct LibraryServerCore: Sendable {
             }
             self.notifyBookChanged(lib.uuid, row.id)
             let updated = (try? lib.db.fetchBook(id: row.id)) ?? row
-            return makeBookDetailDTO(from: updated)
+            return makeBookDetailDTO(from: updated, revealPath: revealsBookPath(context))
         }
         // G21 #5: 1 冊だけ表紙を今のファイルから作り直す（RW）。庫全体の再生成
         // （maintenance/compress-covers）は 12,000 冊規模で現実的でないため、単冊経路を用意する。
@@ -1381,7 +1389,7 @@ public struct LibraryServerCore: Sendable {
             let (lib, row) = try await resolver.resolveBook(request, context)
             guard !CoverSource.isExternal(row.coverImageName) else {
                 // 外部表紙は再抽出対象外。現状を返して no-op とする（エラーにはしない）。
-                return makeBookDetailDTO(from: row)
+                return makeBookDetailDTO(from: row, revealPath: revealsBookPath(context))
             }
             try await Self.regenerateThumbnail(
                 bookID: row.id, sourceURLPath: row.path, preferredName: row.coverImageName,
@@ -1389,7 +1397,7 @@ public struct LibraryServerCore: Sendable {
                 servedBundles: await dataSource.servedBundleURLs())
             self.notifyBookChanged(lib.uuid, row.id)
             let updated = (try? lib.db.fetchBook(id: row.id)) ?? row
-            return makeBookDetailDTO(from: updated)
+            return makeBookDetailDTO(from: updated, revealPath: revealsBookPath(context))
         }
         // G4b: 外部画像を表紙に（RW）。画像バイトを thumbnail.jpg として保存＋coverImageName="@external"＋crop。
         api.put("libraries/:lib/books/:id/cover-image") { [self] request, context in
@@ -1418,7 +1426,7 @@ public struct LibraryServerCore: Sendable {
             try lib.db.updateBookCoverCropRect(id: row.id, json: request.uri.queryParameters.get("crop"))
             self.notifyBookChanged(lib.uuid, row.id)
             let updated = (try? lib.db.fetchBook(id: row.id)) ?? row
-            return makeBookDetailDTO(from: updated)
+            return makeBookDetailDTO(from: updated, revealPath: revealsBookPath(context))
         }
         // 4.2c-8: ラベルカスタマイズ取得（R 可）。未設定キーは空マップ。
         api.get("libraries/:lib/label-settings") { request, context in
