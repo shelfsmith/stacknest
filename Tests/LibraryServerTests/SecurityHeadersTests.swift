@@ -120,6 +120,21 @@ struct SecurityHeadersTests {
         }
     }
 
+    /// 末尾に / を付けた `/docs/` も同じ API の説明を返すので、同じ CSP にする（Redoc の worker が動くように）。
+    @Test func docsWithTrailingSlashUsesRelaxedPolicy() async throws {
+        for apiOnly in [false, true] {
+            try await makeApp(apiOnly: apiOnly).test(.router) { client in
+                try await client.execute(uri: "/docs/", method: .get) { response in
+                    #expect(response.status == .ok)
+                    expectHeaders(response.headers, csp: SecurityHeaders.docsContentSecurityPolicy, "/docs/ apiOnly=\(apiOnly)")
+                }
+                try await client.execute(uri: "/app.js/", method: .get) { response in
+                    #expect(response.headers[.contentSecurityPolicy] == SecurityHeaders.webContentSecurityPolicy, "/app.js/ apiOnly=\(apiOnly)")
+                }
+            }
+        }
+    }
+
     /// `nosniff` の下で読まれるよう、スクリプトとスタイルが正しい型で返る。
     @Test func scriptAndStyleTypes() async throws {
         let expectations: [(String, String)] = [

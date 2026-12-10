@@ -29,8 +29,15 @@ enum SecurityHeaders {
         headers[referrerPolicy] = "no-referrer"
         headers[frameOptions] = "DENY"
         headers[.crossOriginResourcePolicy] = "same-origin"
-        headers[.contentSecurityPolicy] = relaxedPaths.contains(path)
+        headers[.contentSecurityPolicy] = relaxedPaths.contains(trimmingTrailingSlashes(path))
             ? docsContentSecurityPolicy : webContentSecurityPolicy
+    }
+
+    /// 末尾の / を外す（`/docs/` は `/docs` と同じ道に当たるため）。`/` だけはそのまま。
+    static func trimmingTrailingSlashes(_ path: String) -> String {
+        var trimmed = Substring(path)
+        while trimmed.count > 1, trimmed.hasSuffix("/") { trimmed = trimmed.dropLast() }
+        return String(trimmed)
     }
 }
 
