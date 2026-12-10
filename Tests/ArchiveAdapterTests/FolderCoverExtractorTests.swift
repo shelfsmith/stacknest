@@ -226,4 +226,47 @@ struct FolderCoverExtractorEntryLinkTests {
         #expect(!FolderCoverExtractor.isContained(link, in: resolvedBook))
         #expect(!FolderCoverExtractor.isContained(book.appendingPathComponent("missing.png"), in: resolvedBook))
     }
+    @Test
+    func linkToNonImageInsideFolderIsNotListed() async throws {
+        let (base, book, _) = try makeLayout()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let sub = book.appendingPathComponent("sub")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try Data([0x44]).write(to: sub.appendingPathComponent("anything.dat"))
+        try FileManager.default.createSymbolicLink(
+            atPath: book.appendingPathComponent("a.png").path, withDestinationPath: "sub/anything.dat")
+
+        let extractor = FolderCoverExtractor()
+        let listing = try await extractor.listImageEntries(in: book)
+        #expect(listing.names == ["page01.png"])
+        #expect(throws: (any Error).self) {
+            _ = try FolderCoverExtractor.readEntry(named: "a.png", in: book)
+        }
+    }
+
+    @Test
+    func pdfLinkOutsideFolderIsNotRead() async throws {
+        let (base, book, _) = try makeLayout()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let outsidePDF = base.appendingPathComponent("other/any.pdf")
+        try Data("%PDF-outside".utf8).write(to: outsidePDF)
+        try FileManager.default.createSymbolicLink(
+            at: book.appendingPathComponent("x.pdf"), withDestinationURL: outsidePDF)
+
+        let extractor = FolderCoverExtractor()
+        let data = try await extractor.extractFirstPDFData(in: book)
+        #expect(data == nil)
+    }
+
+    @Test
+    func pdfInsideFolderIsRead() async throws {
+        let (base, book, _) = try makeLayout()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let pdf = Data("%PDF-inside".utf8)
+        try pdf.write(to: book.appendingPathComponent("doc.pdf"))
+
+        let extractor = FolderCoverExtractor()
+        let data = try await extractor.extractFirstPDFData(in: book)
+        #expect(data == pdf)
+    }
 }

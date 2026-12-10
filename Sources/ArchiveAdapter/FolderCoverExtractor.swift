@@ -47,19 +47,20 @@ public struct FolderCoverExtractor: CoverImageExtractor {
     /// 読み出し失敗時は OSLog warning を残して nil を返す (caller は「PDF なし」と区別できない)。
     public func extractFirstPDFData(in url: URL) async throws -> Data? {
         return try await Task.detached(priority: .userInitiated) {
-            let fm = FileManager.default
-            guard let entries = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil) else {
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: url.path),
+                  let folder = ResolvedFolder(url) else {
                 return nil
             }
-            let pdf = entries
-                .filter { $0.pathExtension.lowercased() == "pdf" }
-                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            let pdf = names
+                .filter { ($0 as NSString).pathExtension.lowercased() == "pdf" }
+                .filter { folder.contains(name: $0, extensions: Self.pdfExtensions) }
+                .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
                 .first
             guard let pdf else { return nil }
             do {
-                return try Data(contentsOf: pdf)
+                return try Self.readEntry(named: pdf, in: url, extensions: Self.pdfExtensions)
             } catch {
-                Self.logger.warning("extractFirstPDFData: read failed for \(pdf.path, privacy: .public): \(String(describing: error), privacy: .public)")
+                Self.logger.warning("extractFirstPDFData: read failed for \(url.appendingPathComponent(pdf).path, privacy: .public): \(String(describing: error), privacy: .public)")
                 return nil
             }
         }.value
@@ -69,39 +70,86 @@ public struct FolderCoverExtractor: CoverImageExtractor {
         try listImageFiles(at: url).count
     }
 
+    private static let pdfExtensions: Set<String> = ["pdf"]
+
     /// `url` を実体に解いた場所（`realpath(3)`）。解けなければ nil。
     package static func resolvedLocation(_ url: URL) -> URL? {
-        guard let pointer = realpath(url.path, nil) else { return nil }
+        realPath(url.path).map { URL(fileURLWithPath: $0) }
+    }
+
+    private static func realPath(_ path: String) -> String? {
+        guard let pointer = realpath(path, nil) else { return nil }
         defer { free(pointer) }
-        return URL(fileURLWithPath: String(cString: pointer))
+        return String(cString: pointer)
     }
 
-    /// 項目 `entry` を実体に解いた場所が、解いたフォルダ `folderResolved` の真に下にあり、通常のファイルなら true。
-    /// 解けない項目（壊れたリンクなど）は false。比べるのはパスの構成要素。
+    private static func components(_ path: String) -> [Substring] {
+        path.split(separator: "/", omittingEmptySubsequences: true)
+    }
+
+    /// 実体に解いたフォルダ本のディレクトリ。1 回の一覧・読み出しの中で使い回す。
+    private struct ResolvedFolder {
+        let original: URL
+        let components: [Substring]
+
+        init?(_ url: URL) {
+            guard let real = FolderCoverExtractor.realPath(url.path) else { return nil }
+            original = url
+            components = FolderCoverExtractor.components(real)
+        }
+
+        /// 直下の項目 `name` が、このフォルダの中の通常のファイルで、拡張子が `extensions` にあれば、その実体のパス。
+        /// 直下の通常のファイル（リンクでない）はそれ自体が中にある。リンクは実体に解き、解いた先の名前の拡張子も見る。
+        func containedTarget(name: String, extensions: Set<String>) -> String? {
+            guard !name.isEmpty, !name.contains("/"), name != ".", name != "..",
+                  extensions.contains((name as NSString).pathExtension.lowercased()) else { return nil }
+            let path = original.appendingPathComponent(name).path
+            var info = stat()
+            guard lstat(path, &info) == 0 else { return nil }
+            switch info.st_mode & S_IFMT {
+            case S_IFREG:
+                // A plain (non-link) file listed directly in the folder is inside it by construction.
+                return "/" + (components + [Substring(name)]).joined(separator: "/")
+            case S_IFLNK:
+                guard let target = FolderCoverExtractor.realPath(path) else { return nil }
+                let targetComponents = FolderCoverExtractor.components(target)
+                guard targetComponents.count > components.count,
+                      targetComponents.starts(with: components),
+                      extensions.contains((target as NSString).pathExtension.lowercased()) else { return nil }
+                var targetInfo = stat()
+                guard stat(target, &targetInfo) == 0, (targetInfo.st_mode & S_IFMT) == S_IFREG else { return nil }
+                return target
+            default:
+                return nil
+            }
+        }
+
+        func contains(name: String, extensions: Set<String>) -> Bool {
+            containedTarget(name: name, extensions: extensions) != nil
+        }
+    }
+
+    /// 項目 `entry` を実体に解いた場所が、解いたフォルダ `folderResolved` の真に下にある画像の通常のファイルなら true。
+    /// リンクは解いた先の名前も画像の拡張子であること。解けない項目（壊れたリンクなど）は false。比べるのはパスの構成要素。
     static func isContained(_ entry: URL, in folderResolved: URL) -> Bool {
-        containedTarget(entry, in: folderResolved) != nil
-    }
-
-    /// `isContained` の本体。通るときは解いた実体を返す。
-    private static func containedTarget(_ entry: URL, in folderResolved: URL) -> URL? {
-        guard let target = resolvedLocation(entry) else { return nil }
-        let folderComponents = folderResolved.standardizedFileURL.pathComponents
-        let targetComponents = target.standardizedFileURL.pathComponents
-        guard targetComponents.count > folderComponents.count,
-              Array(targetComponents.prefix(folderComponents.count)) == folderComponents,
-              (try? target.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
-        return target
+        guard let folder = ResolvedFolder(folderResolved),
+              let parent = realPath(entry.deletingLastPathComponent().path),
+              components(parent) == folder.components else { return false }
+        return folder.contains(name: entry.lastPathComponent, extensions: imageExtensions)
     }
 
     /// フォルダ本の項目 `name` を読む。読む直前に、項目がフォルダの中の通常のファイルを指していることを確かめ直し、
     /// 解いた実体をリンクを辿らずに開く。確かめに通らなければ `archiveUnreadable` を投げる。
     package static func readEntry(named name: String, in folder: URL) throws -> Data {
-        guard !name.isEmpty, !name.contains("/"), name != ".", name != "..",
-              let folderResolved = resolvedLocation(folder),
-              let target = containedTarget(folder.appendingPathComponent(name), in: folderResolved) else {
+        try readEntry(named: name, in: folder, extensions: imageExtensions)
+    }
+
+    private static func readEntry(named name: String, in folder: URL, extensions: Set<String>) throws -> Data {
+        guard let resolved = ResolvedFolder(folder),
+              let target = resolved.containedTarget(name: name, extensions: extensions) else {
             throw ArchiveAdapterError.archiveUnreadable(folder, reason: "entry is not inside the folder")
         }
-        let fd = open(target.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        let fd = open(target, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else {
             throw ArchiveAdapterError.archiveUnreadable(folder, reason: "entry could not be opened")
         }
@@ -117,19 +165,17 @@ public struct FolderCoverExtractor: CoverImageExtractor {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue,
-              let folderResolved = resolvedLocation(url) else {
+              let folder = ResolvedFolder(url) else {
             throw ArchiveAdapterError.archiveUnreadable(url, reason: "not a directory")
         }
         let names = try fm.contentsOfDirectory(atPath: url.path)
         var skipped = 0
         let kept = names.filter { name in
-            let ext = (name as NSString).pathExtension.lowercased()
-            guard imageExtensions.contains(ext) else { return false }
-            // Keep only regular files whose resolved location is inside the resolved folder
-            // (this also excludes subdirectories and links to them).
-            let entry = url.appendingPathComponent(name)
-            if isContained(entry, in: folderResolved) { return true }
-            if (try? entry.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
+            guard imageExtensions.contains((name as NSString).pathExtension.lowercased()) else { return false }
+            // Keep only regular files inside the resolved folder (this also excludes subdirectories).
+            if folder.contains(name: name, extensions: imageExtensions) { return true }
+            var info = stat()
+            if lstat(url.appendingPathComponent(name).path, &info) == 0, (info.st_mode & S_IFMT) == S_IFLNK {
                 skipped += 1
             }
             return false
@@ -141,6 +187,10 @@ public struct FolderCoverExtractor: CoverImageExtractor {
     }
 
     private static func extract(from url: URL, preferredName: String?) throws -> Data {
+        // readEntry re-checks the entry, so a preferred name can be read without listing the folder.
+        if let pref = preferredName, let data = try? readEntry(named: pref, in: url), !data.isEmpty {
+            return data
+        }
         let names = try listImageFiles(at: url)
         let sorted = names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         guard !sorted.isEmpty else { throw ArchiveAdapterError.noImageEntry(url) }
