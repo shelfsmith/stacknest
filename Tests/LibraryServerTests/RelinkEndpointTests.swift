@@ -127,9 +127,9 @@ struct RelinkEndpointTests {
         #expect(try fixture.db.fetchBook(id: bookID)?.path == dir.appendingPathComponent("a.zip").path)
     }
 
-    /// 監視フォルダ W の中の本を、W そのものへも W の親へも付け替えられない（どちらもフォルダ本の形）。
-    /// 同じ W の中の別の zip へは付け替えられる（準備が正しいことの確かめ）。
-    @Test func relinkCannotClimbAboveRoots() async throws {
+    /// 監視フォルダ W の中の本の付け替え先は W より下の場所: W の中の別の zip は 204、W そのものと W の親は 403
+    /// （どちらもフォルダ本の形）。
+    @Test func relinkTargetStaysBelowWatchedFolder() async throws {
         let fixture = try TestLibraryFixture(name: "RelinkClimb", bookCount: 0)
         defer { fixture.cleanup() }
         let parent = fixture.outsideDirectory.appendingPathComponent("parent")
@@ -158,7 +158,7 @@ struct RelinkEndpointTests {
     @Test func relinkRejectsLibraryPackageContents() async throws {
         let fixture = try TestLibraryFixture(name: "RelinkPackage", bookCount: 0)
         defer { fixture.cleanup() }
-        // A book whose parent is the bundle makes the bundle a root, so only the package rule can reject.
+        // A book stored in the bundle makes the bundle a root; the package rule still applies.
         let bundleBookID = try insertBook(fixture, path: fixture.bundleURL.appendingPathComponent("old.zip"))
         try fixture.addLargeCover(bookID: bundleBookID)
         let bundleImage = fixture.bundleURL.appendingPathComponent("Thumbnails/\(bundleBookID)/thumbnail.jpg")
@@ -278,7 +278,7 @@ struct RelinkEndpointTests {
         let bookID = try insertBook(fixture, path: oldURL)
         let lib = fixture.servedLibrary()
 
-        // A readable book outside every root, reached through a link placed inside the root.
+        // A book outside every root, and a link to its directory inside the root.
         let elsewhere = fixture.outsideDirectory.appendingPathComponent("elsewhere")
         try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
         try FileManager.default.copyItem(
@@ -334,9 +334,8 @@ struct RelinkEndpointTests {
         #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: bookID, to: image.path) == .noContent)
     }
 
-    /// 最後の構成要素がリンクの場所へ付け替えても、ルートはリンクの先の親のまま（リンクのあるディレクトリは
-    /// ルートにならない）: リンクの綴りの付け替えは 204、その後そのディレクトリの別のファイルへは 403。
-    @Test func relinkThroughLinkDoesNotAddLinkDirectoryAsRoot() async throws {
+    /// 本のパスがリンクのとき、その本から作るルートはリンクの先の親。
+    @Test func relinkRootFromLinkedBookIsTargetParent() async throws {
         let fixture = try TestLibraryFixture(name: "RelinkLinkRoot", bookCount: 0)
         defer { fixture.cleanup() }
         let root = fixture.outsideDirectory.appendingPathComponent("root")
@@ -361,9 +360,8 @@ struct RelinkEndpointTests {
         #expect(try fixture.db.fetchBook(id: bookID)?.path == link.path)
     }
 
-    /// ルートになるのはファイルが実在する本の親だけ: 1 冊だけのディレクトリで本のファイルが無くなると、
-    /// そのディレクトリ（監視フォルダの外）はルートでなくなり、同じディレクトリへの付け替えは 403。
-    @Test func relinkFromMissingLoneBookOutsideRootsIsRejected() async throws {
+    /// ルートになるのはファイルが実在する本の親だけ（監視フォルダの外の、ファイルの無い本の親はルートでない）。
+    @Test func relinkRootRequiresExistingBookFile() async throws {
         let fixture = try TestLibraryFixture(name: "RelinkMissingLone", bookCount: 0)
         defer { fixture.cleanup() }
         let dir = fixture.outsideDirectory.appendingPathComponent("solo")
@@ -377,8 +375,8 @@ struct RelinkEndpointTests {
         #expect(try fixture.db.fetchBook(id: bookID)?.path == gone)
     }
 
-    /// リンクの綴りで付け替えた後にリンクの先が無くなっても、リンクのあるディレクトリはルートにならない。
-    @Test func relinkThroughLinkWithMissingTargetDoesNotAddRoot() async throws {
+    /// 本のパスがリンクで、その先が無いとき、その本はルートを作らない。
+    @Test func relinkRootRequiresLinkedBookTarget() async throws {
         let fixture = try TestLibraryFixture(name: "RelinkDanglingRoot", bookCount: 0)
         defer { fixture.cleanup() }
         let root = fixture.outsideDirectory.appendingPathComponent("root")
@@ -428,9 +426,8 @@ struct RelinkEndpointTests {
         #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: bookID, to: target.path) == .noContent)
     }
 
-    /// 保存した綴りが「リンクの後ろに `..`」の形でリンクの先が無くなったとき、字面で畳んだ先のディレクトリは
-    /// ルートにならない（OS が綴り全体を解けない本はルートを作らない）。
-    @Test func storedLinkParentSpellingDoesNotAddRootAfterTargetIsGone() async throws {
+    /// OS が保存した綴り全体を解けない本は、ルートを作らない。
+    @Test func relinkRootRequiresResolvableStoredPath() async throws {
         let fixture = try TestLibraryFixture(name: "RelinkLinkDots", bookCount: 0)
         defer { fixture.cleanup() }
         let src = try fixture.copyFixtureZipOutside(named: "three_pages")
@@ -444,7 +441,7 @@ struct RelinkEndpointTests {
         try FileManager.default.copyItem(at: src, to: xDir.appendingPathComponent("y.zip"))
         let sibling = xDir.appendingPathComponent("sibling.zip")
         try FileManager.default.copyItem(at: src, to: sibling)
-        // A row stored with the link-then-parent spelling (seeded directly).
+        // Row seeded directly with this spelling.
         let stored = xDir.path + "/L/../y.zip"
         let bookID = try fixture.db.insertBookReturningID(BookRecord(id: 0, title: "B", path: stored, dateAdded: Date()))
         try FileManager.default.removeItem(at: rSub)

@@ -167,7 +167,7 @@ struct OfflineExternalLinkTests {
         #expect(n == "a-b-c.zip")
     }
 
-    @Test("区切りに結合文字が続いても区切りが残らない・制御文字は落とす")
+    @Test("名前に区切りと制御文字が残らない")
     func offlineLinkNameHasNoSlash() {
         let n = OfflineExternalLink.safeFileName(title: "a/\u{0301}b\nc", fallbackID: 1, fileExtension: "zip")
         #expect(!n.unicodeScalars.contains("/"))
@@ -187,7 +187,7 @@ struct OfflineExternalLinkTests {
                         .unicodeScalars) == Array((family + kana).unicodeScalars))
     }
 
-    @Test("先頭のドットに結合文字が続いても置換する")
+    @Test("名前の先頭はドットでない（結合文字を含む題）")
     func leadingDotWithCombiningMarkIsReplaced() {
         let n = OfflineExternalLink.safeFileName(title: ".\u{0301}x", fallbackID: 1, fileExtension: "zip")
         #expect(n.unicodeScalars.first != ".")

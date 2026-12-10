@@ -34,7 +34,7 @@ struct FolderBookContentTests {
     }
 
     @Test
-    func entryReplacedAfterListingIsNotRead() async throws {
+    func pageReadUsesEntryAtReadTime() async throws {
         let (base, book, outside) = try makeLayout()
         defer { try? FileManager.default.removeItem(at: base) }
 

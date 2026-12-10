@@ -140,7 +140,7 @@ struct BookRenamePlannerTests {
         #expect(BookRenamePlanner.rowsToApply(plan: rows, apply: true).count == 1)
     }
 
-    @Test("改名しても元のフォルダから出ない（区切りに結合文字が続いても）")
+    @Test("改名後の親は元のフォルダ（結合文字を含む題）")
     func renameNeverChangesParentDirectory() throws {
         let rows = try plan([book(1, path: "/x/old.zip", title: "a/\u{0301}b"),
                              book(2, path: "/x/old2.zip", title: "c/d")])
@@ -151,14 +151,14 @@ struct BookRenamePlannerTests {
         }
     }
 
-    @Test("先頭のドットに結合文字が続いても落とす")
+    @Test("新しい名前の先頭はドットでない（結合文字を含む題）")
     func leadingDotWithCombiningMarkIsStripped() throws {
         let rows = try plan([book(1, path: "/x/old.zip", title: ".\u{0301}x")])
         #expect(rows[0].newName.unicodeScalars.first != ".")
         #expect(rows[0].newName.utf8.first != UInt8(ascii: "."))
     }
 
-    @Test("先頭のドットの間に別の空白があっても落とす",
+    @Test("新しい名前の先頭はドットでない（空白を含む題）",
           arguments: [".\u{00A0}.x", ". \u{00A0}.x", ".\u{2003}.x"])
     func leadingDotsSeparatedByOtherSpacesAreStripped(title: String) throws {
         let rows = try plan([book(1, path: "/x/old.zip", title: title)])
