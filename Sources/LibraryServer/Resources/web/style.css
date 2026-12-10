@@ -605,6 +605,13 @@ body {
   transform: scale(1);
 }
 
+/* 表紙の <img> は blob: の src が入って decode が済むまで（取得に失敗したときも）見せない
+   （src の無い img の代替テキストや壊れた画像の印を出さず、空の枠にする。
+   reduced-motion で opacity を 1 にしても効くよう visibility で隠す）。 */
+.cover-materialize:not(.cover-ready) {
+  visibility: hidden;
+}
+
 .grid-cover-empty {
   display: flex;
   align-items: center;

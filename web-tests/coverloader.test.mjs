@@ -321,6 +321,18 @@ test("CoverLoader: 結果より先に同じ img へ別の依頼が来たら、�
     assert.equal(img.src, "");
 });
 
+test("CoverLoader: 取得中の img に別の依頼が来たら、空いた枠で列の次を取りに行く", async () => {
+    const { obs, f, loader } = makeLoader();
+    const imgs = Array.from({ length: 5 }, () => fakeImg());
+    imgs.forEach((img, i) => { loader.attach(img, { uuid: "A", bookId: i + 1, maxw: 320, version: "v" }); obs.near(img); });
+    await flush();
+    assert.equal(f.calls.length, 4);
+    loader.attach(imgs[0], { uuid: "A", bookId: 99, maxw: 320, version: "v" });
+    await flush();
+    assert.equal(f.calls.length, 5);
+    assert.equal(f.calls[4].bookId, 5);
+});
+
 test("CoverLoader: キャッシュにある表紙は attach の中で同期に src と onReady が済む", async () => {
     const { obs, f, loader } = makeLoader();
     const img1 = fakeImg();

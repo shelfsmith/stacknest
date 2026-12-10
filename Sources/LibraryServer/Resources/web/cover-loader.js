@@ -116,7 +116,7 @@ export class CoverLoader {
         const id = ++requestSeq;
         img.dataset.coverReq = String(id);
         const prev = this.byImg.get(img);
-        if (prev) this.drop(prev);
+        if (prev) { this.drop(prev); this.pump(); }
 
         const key = this.cache.key(uuid, bookId, maxw, version);
         const hit = this.cache.get(key);
