@@ -366,7 +366,8 @@ struct Listeners {
         let fx = try TestLibraryFixture(name: "LocalRestore", bookCount: 0); defer { fx.cleanup() }
         let outside = fx.outsideDirectory.appendingPathComponent("anywhere/gone.zip").path
         let inside = fx.bundleURL.appendingPathComponent("library.sqlite").path
-        let rows = [(600, outside), (601, inside)].map { id, path in
+        let dotted = fx.outsideDirectory.path + "/anywhere/../dotted.zip"
+        let rows = [(600, outside), (601, inside), (602, dotted)].map { id, path in
             BookRestoreDTO(
                 id: id, title: "R", author: nil, genre: nil, path: path,
                 dateAdded: Date().timeIntervalSince1970, playDate: nil,
@@ -379,9 +380,10 @@ struct Listeners {
         let reply = try await send(core(fx, open: true, local: true).buildApplication(), .post,
                                    "/libraries/\(uuid)/books/restore", body: try JSONEncoder().encode(rows))
         let result = try JSONDecoder().decode(RestoreResultDTO.self, from: reply.body)
-        #expect(result.restoredIDs == [600, 601])
+        #expect(result.restoredIDs == [600, 601, 602])
         #expect(try fx.db.fetchBook(id: 600)?.path == outside)
         #expect(try fx.db.fetchBook(id: 601)?.path == nil)
+        #expect(try fx.db.fetchBook(id: 602)?.path == nil)
     }
 
     @Test func localListenerRestoreStillChecksTypeOfExistingFile() async throws {

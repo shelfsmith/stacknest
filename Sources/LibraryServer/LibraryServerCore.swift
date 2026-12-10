@@ -904,9 +904,9 @@ public struct LibraryServerCore: Sendable {
         // 再リンクと、サーバの記録が無い復元で使う「許可ルート」。本はローカルの任意の場所から
         // 取り込めるので、このライブラリが実際に参照しているディレクトリを集める:
         //   1. 監視フォルダの各パス（watched_folders 設定）
-        //   2. 本（対象の本を含む全冊）の実体（`BookFileGuard.existingResolvedEntry`）の親ディレクトリ
-        //      （保存した綴りの親ではない: 最後の構成要素がリンクでも、ルートはリンクの先の親になる）。
-        //      ファイルが無い本（先の無いリンクを含む）はルートにしない。
+        //   2. 本（対象の本を含む全冊）の実体（`BookFileGuard.existingResolvedEntry`＝OS が保存した綴り全体を
+        //      解けたときの realpath）の親ディレクトリ。保存した綴りの親ではない（最後の構成要素がリンクでも、
+        //      ルートはリンクの先の親になる）。ファイルが無い本（先の無いリンクを含む）はルートにしない。
         // バンドルは入れない（パッケージの中は `BookFileGuard` が名指しで断る）。
         // 判定は `BookFileGuard.relinkTargetIsAcceptable` / `restorePathIsAcceptable`（ルートより真に下）。
         @Sendable func allowedRestoreRoots(lib: ServedLibrary) -> [String] {

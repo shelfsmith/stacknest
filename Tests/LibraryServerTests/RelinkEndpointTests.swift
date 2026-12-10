@@ -244,8 +244,9 @@ struct RelinkEndpointTests {
         let bookID = try insertBook(fixture, path: oldURL)
         let lib = fixture.servedLibrary()
         let target = try fixture.copyFixtureZipOutside(named: "three_pages")
-        // Spell the target through a "." component so it differs from its resolved form.
-        let spelled = fixture.outsideDirectory.path + "/./" + target.lastPathComponent
+        // The temporary directory is spelled through a link (/var → /private/var), so the sent
+        // spelling differs from its resolved form.
+        let spelled = target.path
         #expect(try #require(BookFileGuard.resolved(spelled)).path != spelled)
         #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: bookID, to: spelled) == .noContent)
         #expect(try fixture.db.fetchBook(id: bookID)?.path == spelled)
@@ -401,5 +402,54 @@ struct RelinkEndpointTests {
         try FileManager.default.removeItem(at: linkTarget)
         #expect(try await relink(app, lib: lib, bookID: bookID, to: sibling.path) == .forbidden)
         #expect(try fixture.db.fetchBook(id: bookID)?.path == link.path)
+    }
+
+    /// `.`・`..` の構成要素を含む綴りは、解けば受け付けられる場所でも 403（共有の口・127 の口の両方）。
+    @Test func relinkRejectsParentReferenceComponents() async throws {
+        let fixture = try TestLibraryFixture(name: "RelinkDots", bookCount: 0)
+        defer { fixture.cleanup() }
+        let dir = fixture.outsideDirectory.appendingPathComponent("shelf")
+        let oldURL = dir.appendingPathComponent("a.zip")
+        let bookID = try insertBook(fixture, path: oldURL)
+        let target = dir.appendingPathComponent("b.zip")
+        try FileManager.default.copyItem(at: try fixture.copyFixtureZipOutside(named: "three_pages"), to: target)
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("sub"), withIntermediateDirectories: true)
+        let lib = fixture.servedLibrary()
+        let local = LibraryServerCore(
+            config: { var c = fixture.openConfig(adminTier: true); c.enableLocalLibraryControl = true; return c }(),
+            dataSource: StaticLibraryDataSource(libraries: [lib])
+        ).buildApplication()
+        for spelled in [dir.path + "/sub/../b.zip", dir.path + "/./b.zip"] {
+            #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: bookID, to: spelled) == .forbidden)
+            #expect(try await relink(local, lib: lib, bookID: bookID, to: spelled) == .forbidden)
+        }
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == oldURL.path)
+        // The canonical spelling of the same file is accepted.
+        #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: bookID, to: target.path) == .noContent)
+    }
+
+    /// 保存した綴りが「リンクの後ろに `..`」の形でリンクの先が無くなったとき、字面で畳んだ先のディレクトリは
+    /// ルートにならない（OS が綴り全体を解けない本はルートを作らない）。
+    @Test func storedLinkParentSpellingDoesNotAddRootAfterTargetIsGone() async throws {
+        let fixture = try TestLibraryFixture(name: "RelinkLinkDots", bookCount: 0)
+        defer { fixture.cleanup() }
+        let src = try fixture.copyFixtureZipOutside(named: "three_pages")
+        let rDir = fixture.outsideDirectory.appendingPathComponent("R")
+        let rSub = rDir.appendingPathComponent("sub")
+        try FileManager.default.createDirectory(at: rSub, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: src, to: rDir.appendingPathComponent("y.zip"))
+        let xDir = fixture.outsideDirectory.appendingPathComponent("X")
+        try FileManager.default.createDirectory(at: xDir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: xDir.appendingPathComponent("L"), withDestinationURL: rSub)
+        try FileManager.default.copyItem(at: src, to: xDir.appendingPathComponent("y.zip"))
+        let sibling = xDir.appendingPathComponent("sibling.zip")
+        try FileManager.default.copyItem(at: src, to: sibling)
+        // A row stored with the link-then-parent spelling (seeded directly).
+        let stored = xDir.path + "/L/../y.zip"
+        let bookID = try fixture.db.insertBookReturningID(BookRecord(id: 0, title: "B", path: stored, dateAdded: Date()))
+        try FileManager.default.removeItem(at: rSub)
+        let lib = fixture.servedLibrary()
+        #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: bookID, to: sibling.path) == .forbidden)
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == stored)
     }
 }

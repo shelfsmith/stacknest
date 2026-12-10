@@ -884,4 +884,17 @@ struct BookRestoreEndpointTests {
         #expect(result.restoredIDs == [502])
         #expect(try fx.db.fetchBook(id: 502)?.path == nil)
     }
+
+    /// 記録が無い行のパスに `..` の構成要素があれば、解けばルートの下でもパスを落とす。
+    @Test func restoreWithoutServerRecordDropsParentReferencePath() async throws {
+        let fx = try TestLibraryFixture(name: "RestoreDots", bookCount: 0)
+        defer { fx.cleanup() }
+        _ = try fx.addRealBookOutside(zipFixtureNamed: "three_pages")
+        try FileManager.default.createDirectory(at: fx.outsideDirectory.appendingPathComponent("sub"),
+                                                withIntermediateDirectories: true)
+        let path = fx.outsideDirectory.path + "/sub/../gone.zip"
+        let result = try await restoreRows(fx, [restoreDTO(id: 503, path: path)])
+        #expect(result.restoredIDs == [503])
+        #expect(try fx.db.fetchBook(id: 503)?.path == nil)
+    }
 }

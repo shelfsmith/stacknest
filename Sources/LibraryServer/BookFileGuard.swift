@@ -111,11 +111,11 @@ enum BookFileGuard {
     }
 
     /// 再リンクの差し替え先として受け付けるなら true。`roots` が nil なら（127.0.0.1 の口）ルートを見ない。
-    /// 順に: 絶対パス → 実体に解く → ライブラリのパッケージの中なら断る → 実在する → 本として読めるファイルか
+    /// 順に: 絶対パスで `.`・`..` の構成要素が無い → 実体に解く → ライブラリのパッケージの中なら断る → 実在する → 本として読めるファイルか
     /// フォルダ本 → `roots` があれば、解いたどれかのルートより真に下（構成要素が多く、前が一致する）。
     static func relinkTargetIsAcceptable(newPath: String, roots: [String]?, servedBundles: [URL],
                                          userExtensions: UserExtensionMap) async -> Bool {
-        guard let target = resolved(newPath) else { return false }
+        guard !hasDotComponents(newPath), let target = resolved(newPath) else { return false }
         if isInsideLibraryPackage(target, servedBundles: servedBundles) { return false }
         guard itemExists(target) else { return false }
         guard await isBookKind(target, userExtensions: userExtensions) else { return false }
@@ -124,24 +124,27 @@ enum BookFileGuard {
     }
 
     /// サーバの記録が無い復元で、送られたパスを行に残してよいなら true。`roots` が nil なら（127.0.0.1 の口）ルートを見ない。
-    /// 絶対パスで、ライブラリのパッケージの中でなく、`roots` があれば解いたどれかのルートより真に下であること。
+    /// 絶対パスで `.`・`..` の構成要素が無く、ライブラリのパッケージの中でなく、`roots` があれば解いたどれかのルートより真に下であること。
     /// 実在しなくてよい（行だけ戻す運用がある）。実在するなら、本として読めるファイルかフォルダ本であること。
     static func restorePathIsAcceptable(path: String, roots: [String]?, servedBundles: [URL],
                                         userExtensions: UserExtensionMap) async -> Bool {
-        guard let target = resolved(path) else { return false }
+        guard !hasDotComponents(path), let target = resolved(path) else { return false }
         if isInsideLibraryPackage(target, servedBundles: servedBundles) { return false }
         if let roots, !isStrictlyBelowAnyRoot(target, roots: roots) { return false }
         if itemExists(target) { return await isBookKind(target, userExtensions: userExtensions) }
         return true
     }
 
-    /// `path` を解いた先に実体（リンクでないもの）があれば、その解いた URL。無ければ nil。
-    /// 先の無いリンクは `resolved` がリンク自身の綴りを返すので、ここで落とす。
+    /// OS が `path` 全体を実体に解けたとき（`realpath` が成功したとき）だけ、その実体の URL。解けなければ nil。
+    /// `resolved` と違い、実在しない部分を字面で補わない（先の無いリンクや、その後ろの `..` を畳まない）。
     static func existingResolvedEntry(_ path: String) -> URL? {
-        guard let url = resolved(path),
-              let type = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType,
-              type != .typeSymbolicLink else { return nil }
-        return url
+        guard path.hasPrefix("/"), let real = realPath(path) else { return nil }
+        return URL(fileURLWithPath: real)
+    }
+
+    /// 構成要素に `.` か `..` を含むなら true（解く前の綴りで見る）。
+    static func hasDotComponents(_ path: String) -> Bool {
+        path.split(separator: "/", omittingEmptySubsequences: true).contains { $0 == "." || $0 == ".." }
     }
 
     /// `target`（解いたもの）が、解いたどれかのルートより構成要素が多く、前が一致するなら true。
