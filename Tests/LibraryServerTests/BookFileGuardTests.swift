@@ -57,6 +57,40 @@ struct BookFileGuardTests {
         #expect(BookFileGuard.resolved("/tmp/\(id)/link/../x")?.path == "/private/tmp/\(id)/x")
     }
 
+    @Test func resolvedFollowsLinksAfterParentReferenceInMissingPart() throws {
+        let tmp = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try FileManager.default.createDirectory(at: tmp.appendingPathComponent("Lib.stacknest/Thumbnails"), withIntermediateDirectories: true)
+        try Data("jpg".utf8).write(to: tmp.appendingPathComponent("Lib.stacknest/Thumbnails/t.jpg"))
+        try FileManager.default.createDirectory(at: tmp.appendingPathComponent("books"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: tmp.appendingPathComponent("books/link").path,
+                                                   withDestinationPath: tmp.appendingPathComponent("Lib.stacknest").path)
+
+        let input = tmp.path + "/books/missing/../link/Thumbnails/t.jpg"
+        let result = try #require(BookFileGuard.resolved(input))
+        let expected = try #require(BookFileGuard.resolved(tmp.appendingPathComponent("Lib.stacknest/Thumbnails/t.jpg").path))
+        #expect(result == expected)
+        #expect(BookFileGuard.isInsideLibraryPackage(result, servedBundles: []))
+    }
+
+    @Test func resolvedIsIdempotent() throws {
+        let tmp = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try FileManager.default.createDirectory(at: tmp.appendingPathComponent("real"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: tmp.appendingPathComponent("link").path,
+                                                   withDestinationPath: tmp.appendingPathComponent("real").path)
+        let inputs = [
+            tmp.path + "/link/a.zip",
+            tmp.path + "/missing/../link/x/y.zip",
+            tmp.path + "/real/./../link/../real",
+            "/tmp/\(UUID().uuidString)/a/../b.zip",
+        ]
+        for input in inputs {
+            let once = try #require(BookFileGuard.resolved(input))
+            #expect(BookFileGuard.resolved(once.path) == once, "\(input)")
+        }
+    }
+
     @Test func resolvedRejectsRelativeAndEmptyPaths() {
         #expect(BookFileGuard.resolved("") == nil)
         #expect(BookFileGuard.resolved("a/b.zip") == nil)
@@ -162,6 +196,23 @@ struct BookFileGuardTests {
         try FileManager.default.createDirectory(at: nested.appendingPathComponent("sub"), withIntermediateDirectories: true)
         try Data("png".utf8).write(to: nested.appendingPathComponent("sub/1.png"))
         #expect(!BookFileGuard.isFolderBook(try #require(BookFileGuard.resolved(nested.path))))
+
+        // A linked image counts when its target is an image inside the same folder.
+        let linkedInside = tmp.appendingPathComponent("linkedInside")
+        try FileManager.default.createDirectory(at: linkedInside.appendingPathComponent("sub"), withIntermediateDirectories: true)
+        try Data("png".utf8).write(to: linkedInside.appendingPathComponent("sub/real.png"))
+        try FileManager.default.createSymbolicLink(atPath: linkedInside.appendingPathComponent("01.png").path,
+                                                   withDestinationPath: linkedInside.appendingPathComponent("sub/real.png").path)
+        #expect(BookFileGuard.isFolderBook(try #require(BookFileGuard.resolved(linkedInside.path))))
+
+        // A linked image whose target lies outside the folder does not count.
+        let outsideImage = tmp.appendingPathComponent("outside.png")
+        try Data("png".utf8).write(to: outsideImage)
+        let linkedOutside = tmp.appendingPathComponent("linkedOutside")
+        try FileManager.default.createDirectory(at: linkedOutside, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: linkedOutside.appendingPathComponent("01.png").path,
+                                                   withDestinationPath: outsideImage.path)
+        #expect(!BookFileGuard.isFolderBook(try #require(BookFileGuard.resolved(linkedOutside.path))))
 
         // A file is not a folder book.
         let file = tmp.appendingPathComponent("1.png")

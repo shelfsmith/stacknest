@@ -7,8 +7,8 @@ import OSLog
 public struct FolderCoverExtractor: CoverImageExtractor {
     // Phase 2.6b-2 T-C fixup: BookCategory.supportedExtensions に含まれる全画像拡張子に揃える。
     // heic/heif/tiff/tif/webp/avif は macOS NSImage で描画可能。
-    /// フォルダ本のページとして数える画像の拡張子（小文字）。サーバのフォルダ本の判定（`BookFileGuard`）も同じ一覧を使う。
-    public static let imageExtensions: Set<String> = [
+    /// フォルダ本のページとして数える画像の拡張子（小文字）。
+    package static let imageExtensions: Set<String> = [
         "jpg", "jpeg", "png", "gif", "webp", "bmp",
         "heic", "heif", "tiff", "tif", "avif"
     ]

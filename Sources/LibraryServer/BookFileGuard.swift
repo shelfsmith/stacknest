@@ -11,29 +11,46 @@ enum BookFileGuard {
     /// ライブラリのパッケージの拡張子（畳んだ形）。
     static let packageExtension = "stacknest"
 
-    /// 絶対パスを実在の綴りに解いた URL。絶対パスでなければ nil。
+    /// 絶対パスを実在の綴りに解いた URL。絶対パスでなければ nil。同じ結果を渡し直しても変わらない。
     /// 実在する最も深い祖先を `realpath` で解き（リンクを `..` より先にたどる）、残りの実在しない構成要素を
-    /// 字面で足す。Foundation の `resolvingSymlinksInPath()` は実在するパスの `/private` を外し、実在しない
-    /// パスでは途中のリンクをたどらないため、実在の有無で綴りが揃わない。それを避けるためにこの作りにしている。
+    /// 字面で足す。残りに `..` があると、それを畳んだ後の構成要素が実在することがあるので、畳んだ結果を
+    /// もう一度解く（2 回目の入力には `..` が無いので、そこで止まる）。
+    /// Foundation の `resolvingSymlinksInPath()` は実在するパスの `/private` を外し、実在しないパスでは途中の
+    /// リンクをたどらないため、実在の有無で綴りが揃わない。それを避けるためにこの作りにしている。
     static func resolved(_ path: String) -> URL? {
         guard path.hasPrefix("/") else { return nil }
+        let first = resolveOnce(path)
+        // A collapsed ".." may expose existing components (and links) in the tail; resolve again.
+        guard first.collapsedParent else { return URL(fileURLWithPath: first.path) }
+        return URL(fileURLWithPath: resolveOnce(first.path).path)
+    }
+
+    /// 1 回分の解決。結果のパスと、残りの部分で `..` を畳んだかを返す。
+    private static func resolveOnce(_ path: String) -> (path: String, collapsedParent: Bool) {
         let components = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        // Walk up from the full path to the deepest prefix that the file system can resolve.
-        for count in stride(from: components.count, through: 0, by: -1) {
-            let prefix = "/" + components.prefix(count).joined(separator: "/")
-            guard let real = realPath(prefix) else { continue }
-            var parts = real.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-            // The remaining components do not exist; normalize them lexically.
-            for component in components.dropFirst(count) {
-                switch component {
-                case ".": continue
-                case "..": if !parts.isEmpty { parts.removeLast() }
-                default: parts.append(component)
-                }
+        // Walk up from the full path to the deepest prefix that the file system can resolve; the root is the floor.
+        var count = components.count
+        var real = "/"
+        while count > 0 {
+            if let resolvedPrefix = realPath("/" + components.prefix(count).joined(separator: "/")) {
+                real = resolvedPrefix
+                break
             }
-            return URL(fileURLWithPath: "/" + parts.joined(separator: "/"))
+            count -= 1
         }
-        return nil
+        var parts = real.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        var collapsedParent = false
+        // The remaining components do not exist; normalize them lexically.
+        for component in components.dropFirst(count) {
+            switch component {
+            case ".": continue
+            case "..":
+                collapsedParent = true
+                if !parts.isEmpty { parts.removeLast() }
+            default: parts.append(component)
+            }
+        }
+        return ("/" + parts.joined(separator: "/"), collapsedParent)
     }
 
     /// 比較用に畳んだ構成要素（NFC＋小文字）。
@@ -41,11 +58,11 @@ enum BookFileGuard {
         component.precomposedStringWithCanonicalMapping.lowercased()
     }
 
-    /// `resolved`（`resolved(_:)` で解いたもの）がライブラリのパッケージの中（パッケージそのものを含む）なら true。
+    /// `url`（`resolved(_:)` で解いたもの）がライブラリのパッケージの中（パッケージそのものを含む）なら true。
     /// 構成要素のどれかの拡張子が畳んで `stacknest` のとき、または `servedBundles` のどれか（同じく解いて畳む）が
     /// 構成要素の単位で前に一致するとき。
-    static func isInsideLibraryPackage(_ resolved: URL, servedBundles: [URL]) -> Bool {
-        let target = foldedComponents(resolved)
+    static func isInsideLibraryPackage(_ url: URL, servedBundles: [URL]) -> Bool {
+        let target = foldedComponents(url)
         if target.contains(where: { ($0 as NSString).pathExtension == packageExtension }) {
             return true
         }
@@ -73,17 +90,28 @@ enum BookFileGuard {
         return ((try? await content.pageCount) ?? 0) >= 1
     }
 
-    /// `resolved` がフォルダ本なら true（ディレクトリで、直下に画像の通常のファイルが 1 つ以上）。
-    /// 画像の拡張子は `FolderCoverExtractor.imageExtensions` と同じ。
-    static func isFolderBook(_ resolved: URL) -> Bool {
-        let values = try? resolved.resourceValues(forKeys: [.isDirectoryKey])
+    /// `folder`（`resolved(_:)` で解いたもの）がフォルダ本なら true（ディレクトリで、直下に画像の通常のファイルが 1 つ以上）。
+    /// 画像の拡張子は `FolderCoverExtractor.imageExtensions` と同じ。直下のリンクは、解いた先がこのフォルダの中の
+    /// 画像の通常のファイルなら数える（フォルダの外を指すリンクは数えない）。
+    static func isFolderBook(_ folder: URL) -> Bool {
+        let values = try? folder.resourceValues(forKeys: [.isDirectoryKey])
         guard values?.isDirectory == true,
-              let entries = try? FileManager.default.contentsOfDirectory(
-                at: resolved, includingPropertiesForKeys: [.isRegularFileKey])
+              let entries = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
         else { return false }
+        let folderComponents = foldedComponents(folder)
         return entries.contains { entry in
-            FolderCoverExtractor.imageExtensions.contains(entry.pathExtension.lowercased()) && isRegularFile(entry)
+            guard isImageName(entry) else { return false }
+            if isRegularFile(entry) { return true }
+            // A link entry counts only when its target is an image file inside this folder.
+            guard let target = resolved(entry.path), isImageName(target), isRegularFile(target) else { return false }
+            let targetComponents = foldedComponents(target)
+            return targetComponents.count > folderComponents.count
+                && Array(targetComponents.prefix(folderComponents.count)) == folderComponents
         }
+    }
+
+    private static func isImageName(_ url: URL) -> Bool {
+        FolderCoverExtractor.imageExtensions.contains(url.pathExtension.lowercased())
     }
 
     private static func foldedComponents(_ url: URL) -> [String] {
