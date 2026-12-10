@@ -225,10 +225,13 @@ public struct MeReply: Codable, Sendable {
     public let role: TokenRole   // 互換: admin/edit→.write, read→.read
     public let tier: AccessTier
     public let scope: GrantScope
-    public init(tier: AccessTier, scope: GrantScope) {
+    /// この口でファイルの場所を指定する操作が許されているか（古いサーバは返さない＝nil）。
+    public let pathOperationsAllowed: Bool?
+    public init(tier: AccessTier, scope: GrantScope, pathOperationsAllowed: Bool? = nil) {
         self.tier = tier
         self.scope = scope
         self.role = (tier == .read) ? .read : .write
+        self.pathOperationsAllowed = pathOperationsAllowed
     }
 }
 

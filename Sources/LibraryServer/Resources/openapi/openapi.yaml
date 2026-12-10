@@ -162,6 +162,9 @@ components:
                   type: array
                   items:
                     type: string
+        pathOperationsAllowed:
+          type: boolean
+          description: ファイルの場所を指定する操作がこの口で許されているか
 
     LibraryDTO:
       type: object

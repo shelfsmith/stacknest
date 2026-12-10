@@ -126,6 +126,15 @@ public enum ServerPreferences {
         defaults.set(on, forKey: autoStartSharingKey)
     }
 
+    /// 共有サーバで、ファイルの場所を指定する操作を許すか（既定 false）。@AppStorage 用に key を公開。
+    public static let allowsRemotePathOperationsKey = "server_allow_path_operations"
+    public static func allowsRemotePathOperations(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: allowsRemotePathOperationsKey)
+    }
+    public static func setAllowsRemotePathOperations(_ on: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(on, forKey: allowsRemotePathOperationsKey)
+    }
+
     // MARK: - 同梱 CLI パス（MCP の自動解決用）
 
     private static let cliPathKey = "cli_path"

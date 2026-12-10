@@ -106,6 +106,9 @@ public struct LibraryServerConfig: Sendable {
     /// G64: 足した拡張子の一覧（書庫を持つ Mac の一覧）。既定は App の `UserExtensionStore.shared` の今の値。
     /// 取り込み・manifest・表紙はこの値で分類する（テストは固定の一覧を渡す）。1 回の要求は 1 回だけ読む。
     public var userExtensions: @Sendable () -> UserExtensionMap
+    /// この口で、ファイルの場所を指定する操作を許すか。1 回の要求で読むたびに今の値を返す。
+    /// 既定は false（許さない）。`/me` の `pathOperationsAllowed` で知らせる。
+    public var allowsPathOperations: @Sendable () -> Bool
 
     /// G60 v3: 中継を付けてよい形か（中継は 127.0.0.1 の口だけ＝発行先 `.localEndpoint` の口だけ）。
     /// 共有サーバ（`.sharedServer`）に誤って中継を渡すと、ネットワークの向こうからリモートのサーバへ
@@ -140,7 +143,8 @@ public struct LibraryServerConfig: Sendable {
                 viewerTokenIssuer: ViewerTokenIssuer = .sharedServer,
                 acceptsPrincipalTokens: Bool = true,
                 viewerRelay: ViewerRelayConfig? = nil,
-                userExtensions: @escaping @Sendable () -> UserExtensionMap = { UserExtensionStore.shared.snapshot }) {
+                userExtensions: @escaping @Sendable () -> UserExtensionMap = { UserExtensionStore.shared.snapshot },
+                allowsPathOperations: @escaping @Sendable () -> Bool = { false }) {
         self.host = host
         self.port = port
         self.token = token
@@ -169,6 +173,7 @@ public struct LibraryServerConfig: Sendable {
         self.acceptsPrincipalTokens = acceptsPrincipalTokens
         self.viewerRelay = viewerRelay
         self.userExtensions = userExtensions
+        self.allowsPathOperations = allowsPathOperations
     }
 }
 
@@ -525,8 +530,10 @@ public struct LibraryServerCore: Sendable {
         let unlockRateLimiter = self.unlockRateLimiter
         let resolver = LibraryResolver(dataSource: dataSource, tokenStore: tokenStore)
         // 提示トークンの tier（read/edit/admin）と role（互換）、スコープを返す（4.2b-3・B1・B2b）。
+        let allowsPathOperations = config.allowsPathOperations
         api.get("me") { _, context in
-            MeReply(tier: context.tier, scope: context.scope)
+            MeReply(tier: context.tier, scope: context.scope,
+                    pathOperationsAllowed: allowsPathOperations())
         }
         // グラント CRUD（admin 専用）。CRUD は GrantStore(UserDefaults.standard) を更新し、
         // 認証は grantsProvider が毎リクエスト GrantStore を参照するため即時反映される（C-③a）。
@@ -2626,6 +2633,16 @@ private func decodeSidebarScope(scope: String?, scopeId: Int64?, recentDays: Int
 
 
 // MARK: - G74: add の失敗の理由
+
+extension LibraryServerCore {
+    /// この口でファイルの場所を指定する操作が許されていないときの 403（code `path_operations_disabled`）。
+    /// 文はハンドラの中（`LanguageMiddleware` の言語の内側）で呼んで組む。
+    static func pathOperationsDisabled() -> CodedErrorResponse {
+        CodedErrorResponse(
+            status: .forbidden, code: "path_operations_disabled",
+            message: L10n.text("共有サーバの設定で、ファイルの場所を指定する操作が許可されていません"))
+    }
+}
 
 extension LibraryServerCore {
     /// 取り込みの失敗 1 件を応答の形にする。`BookImportError` の 3 種はそれぞれの code、

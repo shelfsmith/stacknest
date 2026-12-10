@@ -69,4 +69,17 @@ struct ServerPreferencesTests {
         #expect(t1 != t2)
         #expect(ServerPreferences.token(defaults: d) == t2)
     }
+
+    /// 共有サーバでファイルの場所を指定する操作は、未設定なら許さない。設定すればその値を返す。
+    @Test func preferenceDefaultsToFalse() {
+        let temp = freshDefaults()
+        defer { temp.remove() }
+        let d = temp.defaults
+        #expect(ServerPreferences.allowsRemotePathOperationsKey == "server_allow_path_operations")
+        #expect(ServerPreferences.allowsRemotePathOperations(defaults: d) == false)
+        ServerPreferences.setAllowsRemotePathOperations(true, defaults: d)
+        #expect(ServerPreferences.allowsRemotePathOperations(defaults: d) == true)
+        ServerPreferences.setAllowsRemotePathOperations(false, defaults: d)
+        #expect(ServerPreferences.allowsRemotePathOperations(defaults: d) == false)
+    }
 }

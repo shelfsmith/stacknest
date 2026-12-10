@@ -177,6 +177,8 @@ extension L10nTable {
         "検索に時間がかかりすぎました": L10nEntry("The search took too long."),
         "この接続では path で検索できません": L10nEntry("Searching by path isn't allowed on this connection."),
         "検索の書き方が正しくありません（%@）": L10nEntry("The search couldn't be read (%@)."),
+        "共有サーバの設定で、ファイルの場所を指定する操作が許可されていません":
+            L10nEntry("File location operations are not allowed in the shared server settings"),
 
         // MARK: - StackNestL10n/Tables/L10n+Core.swift (G74 add failure reasons; `L10n.addBookFailureMessage`)
         "ファイルまたはフォルダが見つかりません": L10nEntry("The file or folder could not be found."),

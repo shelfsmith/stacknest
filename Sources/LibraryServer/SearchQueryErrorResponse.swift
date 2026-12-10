@@ -6,23 +6,20 @@ import LibraryServerAPI
 import LibraryStore
 
 /// G76: books・facets の正規表現のエラーを 400 `{"error":{"message","code"}}` で返す包み。
-/// 文は投げる時点（ハンドラの中＝`LanguageMiddleware` の言語の内側）で組んでおき、ここでは JSON にするだけ。
+/// 文は投げる時点（ハンドラの中＝`LanguageMiddleware` の言語の内側）で組んでおき、JSON にするのは `CodedErrorResponse`。
 struct SearchQueryErrorResponse: Error, HTTPResponseError {
-    let code: String
-    let message: String
+    private let coded: CodedErrorResponse
 
     init(_ error: SearchQueryError) {
-        self.code = error.code
-        self.message = error.localizedMessage
+        self.coded = CodedErrorResponse(status: .badRequest, code: error.code, message: error.localizedMessage)
     }
 
-    var status: HTTPResponse.Status { .badRequest }
+    var code: String { coded.code }
+    var message: String { coded.message }
+    var status: HTTPResponse.Status { coded.status }
 
     func response(from request: Request, context: some RequestContext) throws -> Response {
-        let data = try JSONEncoder().encode(SearchQueryErrorBody(message: message, code: code))
-        var headers = HTTPFields()
-        headers[.contentType] = "application/json; charset=utf-8"
-        return Response(status: status, headers: headers, body: .init(byteBuffer: ByteBuffer(bytes: data)))
+        try coded.response(from: request, context: context)
     }
 }
 

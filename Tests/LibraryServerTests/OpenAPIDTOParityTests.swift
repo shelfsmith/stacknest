@@ -145,7 +145,7 @@ struct OpenAPIDTOParityTests {
     /// G65: /me の応答（role は tier から導く互換の値・scope は G23 から）。
     @Test func meReplyKeysAreInTheSpec() throws {
         let spec = try specText()
-        expectKeys(try object(MeReply(tier: .edit, scope: .libraries(["u"]))).keys, in: "MeReply", spec: spec)
+        expectKeys(try object(MeReply(tier: .edit, scope: .libraries(["u"]), pathOperationsAllowed: true)).keys, in: "MeReply", spec: spec)
     }
 
     /// G65: DELETE book の応答（全項目を非 nil で入れて、すべてのキーを出す）。
