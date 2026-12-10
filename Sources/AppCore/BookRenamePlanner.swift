@@ -135,12 +135,15 @@ public enum BookRenamePlanner {
     }
 
     /// 先頭のドットと空白を落とす（隠しファイルを作らない）。
-    /// **空白を挟んだドット（". . x"）も落とす** —— ドットだけを見て止めると、
+    /// **空白を挟んだドット（". . x"。空白は U+0020 に限らない）も落とす** —— ドットだけを見て止めると、
     /// 落とした後にまたドットが現れて隠しファイルになる。
     static func stripLeadingDots(_ s: String) -> String {
         // Compare scalars, not graphemes: "." plus a combining mark is one Character but starts with 0x2E.
+        // Strip every whitespace scalar (all Zs and the trimming set) together with dots, so a later
+        // trim cannot expose another leading dot.
         var out = Substring.UnicodeScalarView(s.unicodeScalars)
-        while let f = out.first, f == "." || f == " " || f == "\u{3000}" {
+        while let f = out.first,
+              f == "." || CharacterSet.whitespaces.contains(f) || f.properties.generalCategory == .spaceSeparator {
             out = out.dropFirst()
         }
         return String(out).trimmingCharacters(in: .whitespaces)

@@ -158,6 +158,14 @@ struct BookRenamePlannerTests {
         #expect(rows[0].newName.utf8.first != UInt8(ascii: "."))
     }
 
+    @Test("先頭のドットの間に別の空白があっても落とす",
+          arguments: [".\u{00A0}.x", ". \u{00A0}.x", ".\u{2003}.x"])
+    func leadingDotsSeparatedByOtherSpacesAreStripped(title: String) throws {
+        let rows = try plan([book(1, path: "/x/old.zip", title: title)])
+        #expect(rows[0].newName.unicodeScalars.first != ".")
+        #expect(rows[0].newName.utf8.first != UInt8(ascii: "."))
+    }
+
     @Test("書式文字は新しい名前から落とす")
     func formatCharactersDroppedFromNewName() throws {
         let rows = try plan([book(1, path: "/x/old.zip", title: "a\u{202E}piz\u{200B}\u{FEFF}")])
