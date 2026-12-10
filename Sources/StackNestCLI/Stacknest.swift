@@ -485,6 +485,8 @@ struct Facets: ParsableCommand {
 
     func run() throws {
         try mappingAPIErrors {
+            // Validate the path segment before any request.
+            _ = try APIClient.pathSegment(field)
             let ep = try resolveEndpoint(common: common)
             let client = APIClient(endpoint: ep)
             let lib = try resolveLibrary(client: client, libArg: common.library)

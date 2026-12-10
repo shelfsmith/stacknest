@@ -6,7 +6,7 @@ import Network
 
 /// A minimal HTTP server on 127.0.0.1 for one test. It answers `redirectPath` with a 302 to
 /// `/elsewhere` on the same server and every other path with 200 `{}`, and records the paths it saw.
-private final class RedirectingServer: @unchecked Sendable {
+final class RedirectingServer: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "cli-tests.redirecting-server")
     private let lock = NSLock()
