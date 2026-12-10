@@ -749,7 +749,7 @@ components:
 
     GrantDTO:
       type: object
-      description: グラント 1 件（一覧・作成・更新の応答）。鍵そのもの（token）を含む
+      description: グラント 1 件（作成の応答だけ）。鍵そのもの（token）を含む。一覧・更新の応答は鍵の無い GrantSummaryDTO
       required: [id, label, token, tier, scope]
       properties:
         id:
@@ -761,6 +761,34 @@ components:
         token:
           type: string
           description: '鍵そのもの（`Authorization: Bearer` で渡す）。admin だけが読める'
+        tier:
+          type: string
+          enum: [read, edit, admin]
+        scope:
+          description: 鍵の範囲。全書庫は空のオブジェクト、決めた書庫だけなら libraries にその UUID の配列
+          oneOf:
+            - type: object
+              maxProperties: 0
+              description: 全書庫
+            - type: object
+              required: [libraries]
+              properties:
+                libraries:
+                  type: array
+                  items:
+                    type: string
+
+    GrantSummaryDTO:
+      type: object
+      description: グラント 1 件（一覧・更新の応答）。鍵そのもの（token）は含まない（鍵を返すのは作成の応答の GrantDTO だけ）
+      required: [id, label, tier, scope]
+      properties:
+        id:
+          type: string
+          description: グラントの ID（秘密ではない）
+        label:
+          type: string
+          description: 表示用の名前
         tier:
           type: string
           enum: [read, edit, admin]
@@ -1515,7 +1543,7 @@ paths:
     get:
       summary: グラントの一覧（admin）
       description: |
-        グラントの一覧を返す。各要素は鍵そのもの（`token`）を含む。
+        グラントの一覧を返す。各要素は鍵そのもの（`token`）を含まない（鍵を返すのは作成の応答だけ）。
         呼び手の scope に含まれるグラントだけを返す（全書庫の admin はすべて。書庫を限った admin には、その書庫の中に収まるグラントだけで、全書庫のグラントは返さない）。
         **admin の tier が必要。**
       tags: [Grants]
@@ -1529,7 +1557,7 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/GrantDTO'
+                  $ref: '#/components/schemas/GrantSummaryDTO'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1589,11 +1617,11 @@ paths:
               $ref: '#/components/schemas/GrantUpdateRequest'
       responses:
         '200':
-          description: 更新後のグラント（鍵そのものを含む）
+          description: 更新後のグラント（鍵そのものは含まない）
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GrantDTO'
+                $ref: '#/components/schemas/GrantSummaryDTO'
         '400':
           description: 本文が読めない
         '401':

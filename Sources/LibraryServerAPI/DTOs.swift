@@ -989,7 +989,7 @@ public struct IntegrityListReply: Codable, Sendable {
 
 // MARK: - B2b: グラント CRUD DTO
 
-/// グラント 1 件の応答 DTO（token は作成時のみ全文字列を返す・一覧は将来マスクする）。
+/// グラント 1 件の作成の応答 DTO（鍵 `token` を含む。鍵を返すのは `POST /grants` だけ）。
 public struct GrantDTO: Codable, Sendable {
     public let id: String
     public let label: String
@@ -998,6 +998,17 @@ public struct GrantDTO: Codable, Sendable {
     public let scope: GrantScope
     public init(id: String, label: String, token: String, tier: AccessTier, scope: GrantScope) {
         self.id = id; self.label = label; self.token = token; self.tier = tier; self.scope = scope
+    }
+}
+
+/// グラント 1 件の一覧・更新の応答 DTO（`GET /grants`・`PATCH /grants/{id}`）。鍵の欄を持たない。
+public struct GrantSummaryDTO: Codable, Sendable {
+    public let id: String
+    public let label: String
+    public let tier: AccessTier
+    public let scope: GrantScope
+    public init(id: String, label: String, tier: AccessTier, scope: GrantScope) {
+        self.id = id; self.label = label; self.tier = tier; self.scope = scope
     }
 }
 

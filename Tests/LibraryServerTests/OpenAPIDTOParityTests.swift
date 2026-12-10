@@ -337,6 +337,8 @@ struct OpenAPIDTOParityTests {
         let spec = try specText()
         let grant = GrantDTO(id: "g", label: "l", token: "t", tier: .edit, scope: .libraries(["u"]))
         expectKeys(try object(grant).keys, in: "GrantDTO", spec: spec)
+        let summary = GrantSummaryDTO(id: "g", label: "l", tier: .edit, scope: .libraries(["u"]))
+        expectKeys(try object(summary).keys, in: "GrantSummaryDTO", spec: spec)
     }
 
     @Test func libraryCountsKeysAreInTheSpec() throws {

@@ -539,7 +539,7 @@ public struct LibraryServerCore: Sendable {
             MeReply(tier: context.tier, scope: context.scope,
                     pathOperationsAllowed: allowsPathOperations())
         }
-        // グラント CRUD（admin 専用）。CRUD は GrantStore(UserDefaults.standard) を更新し、
+        // グラント CRUD（admin 専用）。鍵を返すのは作成の応答だけ（一覧・更新は鍵の欄を持たない DTO）。CRUD は GrantStore(UserDefaults.standard) を更新し、
         // 認証は grantsProvider が毎リクエスト GrantStore を参照するため即時反映される（C-③a）。
         api.get("grants") { _, context in
             try context.requireAdmin()
@@ -549,9 +549,7 @@ public struct LibraryServerCore: Sendable {
             // を用い、CRUD と認証で参照元を一致させる（provider 未設定時のみ GrantStore へフォールバック）。
             return (effectiveGrantsProvider?() ?? grantRepo.all())
                 .filter { grantScopeIsContained($0.scope, within: context.scope) }
-                .map {
-                    GrantDTO(id: $0.id, label: $0.label, token: $0.token, tier: $0.tier, scope: $0.scope)
-                }
+                .map { GrantSummaryDTO(id: $0.id, label: $0.label, tier: $0.tier, scope: $0.scope) }
         }
         api.post("grants") { request, context in
             try context.requireAdmin()
@@ -592,7 +590,7 @@ public struct LibraryServerCore: Sendable {
             if let t = req.tier  { g.tier  = t }
             if let s = req.scope { g.scope = s }
             grantRepo.upsert(g)
-            return GrantDTO(id: g.id, label: g.label, token: g.token, tier: g.tier, scope: g.scope)
+            return GrantSummaryDTO(id: g.id, label: g.label, tier: g.tier, scope: g.scope)
         }
         api.delete("grants/:id") { _, context in
             try context.requireAdmin()

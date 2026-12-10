@@ -28,6 +28,7 @@ extension IntegritySummaryReply: ResponseEncodable {}
 extension IntegrityScanReply: ResponseEncodable {}
 extension IntegrityListReply: ResponseEncodable {}
 extension GrantDTO: ResponseEncodable {}
+extension GrantSummaryDTO: ResponseEncodable {}
 extension LibraryCountsDTO: ResponseEncodable {}
 extension GeneralSettingsDTO: ResponseEncodable {}
 extension IntegrityCheckDTO: ResponseEncodable {}

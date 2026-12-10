@@ -67,9 +67,9 @@ struct GrantCrudTests {
         try await makeApp([adminA, grantB], [a, b]).test(.router) { client in
             try await client.execute(uri: "/api/v1/grants", method: .get, headers: [.authorization: "Bearer ADMA"]) { r in
                 #expect(r.status == .ok)
-                let dtos = try JSONDecoder().decode([GrantDTO].self, from: r.body)
+                let dtos = try JSONDecoder().decode([GrantSummaryDTO].self, from: r.body)
                 #expect(dtos.map(\.id) == ["admA"])
-                #expect(!dtos.contains { $0.token == "TOKB" })   // 他ライブラリの token を漏らさない
+                #expect(!dtos.contains { $0.id == "gB" })   // 他ライブラリの grant は一覧に出ない
             }
         }
     }
@@ -83,7 +83,7 @@ struct GrantCrudTests {
         try await makeApp([admin(), grantB], [a, b]).test(.router) { client in
             try await client.execute(uri: "/api/v1/grants", method: .get, headers: [.authorization: "Bearer ADM"]) { r in
                 #expect(r.status == .ok)
-                let dtos = try JSONDecoder().decode([GrantDTO].self, from: r.body)
+                let dtos = try JSONDecoder().decode([GrantSummaryDTO].self, from: r.body)
                 #expect(Set(dtos.map(\.id)) == ["adm", "gB2"])
             }
         }
@@ -195,7 +195,7 @@ struct GrantCrudTests {
                 headers: [.authorization: "Bearer ADMA4", .contentType: "application/json"],
                 body: ByteBuffer(string: #"{"label":"renamed"}"#)) { r in
                 #expect(r.status == .ok)
-                let dto = try JSONDecoder().decode(GrantDTO.self, from: r.body)
+                let dto = try JSONDecoder().decode(GrantSummaryDTO.self, from: r.body)
                 #expect(dto.label == "renamed")
             }
         }
