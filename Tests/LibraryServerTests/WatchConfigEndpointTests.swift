@@ -581,5 +581,18 @@ struct WatchConfigEndpointTests {
         #expect(after.first?.enabled == false)
         #expect(after.first?.baseline == ["/x/a.zip"])
     }
-}
 
+    /// 開いた口では、正規化だけが違う綴りもパスの変更として確かめる（実在しなければ 400）。
+    @Test func watchPathNormalizationChangeIsValidated() async throws {
+        let fixture = try TestLibraryFixture(name: "WCNormalize", bookCount: 0)
+        defer { fixture.cleanup() }
+        let composed = fixture.outsideDirectory.path + "/missing-caf\u{E9}"
+        let decomposed = fixture.outsideDirectory.path + "/missing-cafe\u{301}"
+        try store(fixture, [WatchedFolder(id: "f1", path: composed, enabled: true)])
+        let uuid = fixture.servedLibrary().uuid
+        let status = try await put(makeApp(fixture: fixture, adminTier: true), uuid: uuid,
+                                   [WatchedFolderDTO(id: "f1", path: decomposed, enabled: true)])
+        #expect(status == .badRequest)
+        #expect(try stored(fixture).first?.path.utf8.elementsEqual(composed.utf8) == true)
+    }
+}

@@ -123,14 +123,14 @@ enum BookFileGuard {
         return true
     }
 
-    /// サーバの記録が無い復元で、送られたパスを行に残してよいなら true。
-    /// 絶対パスで、ライブラリのパッケージの中でなく、解いたどれかのルートより真に下であること。
+    /// サーバの記録が無い復元で、送られたパスを行に残してよいなら true。`roots` が nil なら（127.0.0.1 の口）ルートを見ない。
+    /// 絶対パスで、ライブラリのパッケージの中でなく、`roots` があれば解いたどれかのルートより真に下であること。
     /// 実在しなくてよい（行だけ戻す運用がある）。実在するなら、本として読めるファイルかフォルダ本であること。
-    static func restorePathIsAcceptable(path: String, roots: [String], servedBundles: [URL],
+    static func restorePathIsAcceptable(path: String, roots: [String]?, servedBundles: [URL],
                                         userExtensions: UserExtensionMap) async -> Bool {
         guard let target = resolved(path) else { return false }
         if isInsideLibraryPackage(target, servedBundles: servedBundles) { return false }
-        guard isStrictlyBelowAnyRoot(target, roots: roots) else { return false }
+        if let roots, !isStrictlyBelowAnyRoot(target, roots: roots) { return false }
         if itemExists(target) { return await isBookKind(target, userExtensions: userExtensions) }
         return true
     }

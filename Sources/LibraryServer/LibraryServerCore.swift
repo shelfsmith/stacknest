@@ -904,14 +904,15 @@ public struct LibraryServerCore: Sendable {
         // 再リンクと、サーバの記録が無い復元で使う「許可ルート」。本はローカルの任意の場所から
         // 取り込めるので、このライブラリが実際に参照しているディレクトリを集める:
         //   1. 監視フォルダの各パス（watched_folders 設定）
-        //   2. 本（対象の本を含む全冊）の親ディレクトリ
+        //   2. 本（対象の本を含む全冊）の実体（`BookFileGuard.resolved`）の親ディレクトリ
+        //      （保存した綴りの親ではない: 最後の構成要素がリンクでも、ルートはリンクの先の親になる）
         // バンドルは入れない（パッケージの中は `BookFileGuard` が名指しで断る）。
         // 判定は `BookFileGuard.relinkTargetIsAcceptable` / `restorePathIsAcceptable`（ルートより真に下）。
         @Sendable func allowedRestoreRoots(lib: ServedLibrary) -> [String] {
             var roots: [String] = []
             roots.append(contentsOf: Self.storedWatchedFolders(lib: lib).map(\.path))
             let bookDirs = ((try? lib.db.fetchAllBooks()) ?? []).compactMap { $0.path }
-                .map { URL(fileURLWithPath: $0).deletingLastPathComponent().path }
+                .compactMap { BookFileGuard.resolved($0)?.deletingLastPathComponent().path }
             roots.append(contentsOf: bookDirs)
             return roots
         }
@@ -1127,7 +1128,8 @@ public struct LibraryServerCore: Sendable {
             try context.requireAdmin()
             let lib = try await resolver.resolveLibrary(request, context)
             let dtos = try await request.decode(as: [BookRestoreDTO].self, context: context)
-            let roots = allowedRestoreRoots(lib: lib)
+            // 127.0.0.1 の口（ローカル制御）はルートを見ない（パッケージと種類は見る）。
+            let roots: [String]? = config.enableLocalLibraryControl ? nil : allowedRestoreRoots(lib: lib)
             let pathOperationsAllowed = config.allowsPathOperations()
             let servedBundles = await dataSource.servedBundleURLs()
             let userExtensions = config.userExtensions()
@@ -1409,10 +1411,11 @@ public struct LibraryServerCore: Sendable {
             // 既存保管フォルダを id でマップ（保存値に重複があれば最初の項を使う）
             let existing = Self.storedWatchedFolders(lib: lib)
             let existingByID = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            // 新規 id か、保存値とパスが違う id（どちらも場所の指定）
+            // 新規 id か、保存値とパスが違う id（どちらも場所の指定）。比較は UTF-8 のバイト列の完全一致
+            // （String の == は正規化の違いを同じとみなすため使わない）。
             let specifiesLocation: (WatchedFolderDTO) -> Bool = { f in
                 guard let prior = existingByID[f.id] else { return true }
-                return prior.path != f.path
+                return !prior.path.utf8.elementsEqual(f.path.utf8)
             }
             let locationChanges = dto.folders.filter(specifiesLocation)
             if !locationChanges.isEmpty {
@@ -1434,8 +1437,8 @@ public struct LibraryServerCore: Sendable {
             for f in dto.folders {
                 let mode = WatchedFolder.SubfolderMode(rawValue: f.subfolderMode.rawValue) ?? .topLevelOnly
                 if let prior = existingByID[f.id], !specifiesLocation(f) {
-                    // 既存: baseline はサーバ保持、編集フィールドを反映
-                    merged.append(WatchedFolder(id: f.id, path: f.path, enabled: f.enabled,
+                    // 既存: パスと baseline はサーバ保持、編集フィールドを反映
+                    merged.append(WatchedFolder(id: f.id, path: prior.path, enabled: f.enabled,
                                                 presetID: f.presetID, baseline: prior.baseline, subfolderMode: mode))
                 } else {
                     // 新規・パスの変更: baseline = 現在の中身（既存スキップ）

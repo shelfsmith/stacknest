@@ -108,12 +108,13 @@ struct Listeners {
     private struct Reply { let status: HTTPResponse.Status; let code: String?; let body: Data }
 
     private func core(_ fixture: TestLibraryFixture, open: Bool = false, local: Bool = false,
-                      grants: [Grant]? = nil) -> LibraryServerCore {
+                      grants: [Grant]? = nil,
+                      onScanNowRequested: (@Sendable (String) -> Void)? = nil) -> LibraryServerCore {
         var provider: (@Sendable () -> [Grant])?
         if let grants { provider = { grants } }
         return LibraryServerCore(
             config: .init(port: 0, token: "R", editToken: "W", adminTier: true,
-                          grantsProvider: provider,
+                          grantsProvider: provider, onScanNowRequested: onScanNowRequested,
                           enableLocalLibraryControl: local, allowsPathOperations: { open }),
             dataSource: StaticLibraryDataSource(libraries: [fixture.servedLibrary()]))
     }
@@ -258,11 +259,44 @@ struct Listeners {
         let app = core(fx).buildApplication()
         let deleted = try await send(app, .delete, "/libraries/\(uuid)/books/\(id)")
         #expect(deleted.status == .ok)
-        let restore = try await send(app, .post, "/libraries/\(uuid)/books/restore", body: Data("[".utf8) + deleted.body + Data("]".utf8))
+        // The path in the body is ignored when the server has a record.
+        var dto = try JSONDecoder().decode(BookRestoreDTO.self, from: deleted.body)
+        dto.path = fx.outsideDirectory.appendingPathComponent("other.zip").path
+        let restore = try await send(app, .post, "/libraries/\(uuid)/books/restore", body: try JSONEncoder().encode([dto]))
         #expect(restore.status == .ok)
         let result = try JSONDecoder().decode(RestoreResultDTO.self, from: restore.body)
         #expect(result.restoredIDs == [id])
         #expect(try fx.db.fetchBook(id: id)?.path == path)
+    }
+
+    @Test func closedListenerKeepsStoredWatchPathBytes() async throws {
+        let fx = try TestLibraryFixture(name: "ClosedWatchBytes", bookCount: 0); defer { fx.cleanup() }
+        let composed = fx.outsideDirectory.path + "/caf\u{E9}"
+        let decomposed = fx.outsideDirectory.path + "/cafe\u{301}"
+        #expect(composed == decomposed)   // equal as String, different bytes
+        #expect(!composed.utf8.elementsEqual(decomposed.utf8))
+        try FileManager.default.createDirectory(atPath: composed, withIntermediateDirectories: true)
+        try storeWatched(fx, [WatchedFolder(id: "f1", path: composed, enabled: true)])
+        let before = try #require(try storedWatched(fx))
+        let uuid = fx.servedLibrary().uuid
+        let body = try watchBody([WatchedFolderDTO(id: "f1", path: decomposed, enabled: false)])
+        let reply = try await send(core(fx).buildApplication(), .put, "/libraries/\(uuid)/watch-config", body: body)
+        #expect(reply.status == .forbidden)
+        #expect(reply.code == "path_operations_disabled")
+        let after = try #require(try storedWatched(fx))
+        #expect(after.utf8.elementsEqual(before.utf8))
+    }
+
+    @Test func closedListenerAllowsScanNowAndImportExisting() async throws {
+        let fx = try TestLibraryFixture(name: "ClosedScan", bookCount: 0); defer { fx.cleanup() }
+        try storeWatched(fx, [WatchedFolder(id: "f1", path: "/tmp/wc-closed-scan", enabled: true, baseline: ["/x/a.zip"])])
+        let uuid = fx.servedLibrary().uuid
+        let app = core(fx, onScanNowRequested: { _ in }).buildApplication()
+        let scan = try await send(app, .post, "/libraries/\(uuid)/watch/scan-now")
+        #expect(scan.status == .noContent)
+        let existing = try await send(app, .post, "/libraries/\(uuid)/watch/import-existing",
+                                      body: try JSONEncoder().encode(ImportExistingRequest(folderID: "f1")))
+        #expect(existing.status == .noContent)
     }
 
     @Test func restoreWithoutServerRecordSkipsRowWithPath() async throws {
@@ -326,6 +360,28 @@ struct Listeners {
                                    body: try JSONEncoder().encode(RelinkRequest(newPath: image.path)))
         #expect(reply.status == .forbidden)
         #expect(try fx.db.fetchBook(id: id)?.path == oldPath)
+    }
+
+    @Test func localListenerRestoresWithoutRecordOutsideRoots() async throws {
+        let fx = try TestLibraryFixture(name: "LocalRestore", bookCount: 0); defer { fx.cleanup() }
+        let outside = fx.outsideDirectory.appendingPathComponent("anywhere/gone.zip").path
+        let inside = fx.bundleURL.appendingPathComponent("library.sqlite").path
+        let rows = [(600, outside), (601, inside)].map { id, path in
+            BookRestoreDTO(
+                id: id, title: "R", author: nil, genre: nil, path: path,
+                dateAdded: Date().timeIntervalSince1970, playDate: nil,
+                bookType: 0, fileType: 2, pages: nil, rating: 0, unseen: false,
+                keywordA: nil, keywordB: nil, keywordC: nil,
+                neta: nil, memo: nil, series: nil, volume: nil,
+                coverImageName: nil, hasCover: false)
+        }
+        let uuid = fx.servedLibrary().uuid
+        let reply = try await send(core(fx, open: true, local: true).buildApplication(), .post,
+                                   "/libraries/\(uuid)/books/restore", body: try JSONEncoder().encode(rows))
+        let result = try JSONDecoder().decode(RestoreResultDTO.self, from: reply.body)
+        #expect(result.restoredIDs == [600, 601])
+        #expect(try fx.db.fetchBook(id: 600)?.path == outside)
+        #expect(try fx.db.fetchBook(id: 601)?.path == nil)
     }
 
     @Test func localListenerAddsBooks() async throws {

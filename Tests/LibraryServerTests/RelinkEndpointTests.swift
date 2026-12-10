@@ -328,4 +328,31 @@ struct RelinkEndpointTests {
         // Served only as this library, the same image is accepted.
         #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: bookID, to: image.path) == .noContent)
     }
+
+    /// 最後の構成要素がリンクの場所へ付け替えても、ルートはリンクの先の親のまま（リンクのあるディレクトリは
+    /// ルートにならない）: リンクの綴りの付け替えは 204、その後そのディレクトリの別のファイルへは 403。
+    @Test func relinkThroughLinkDoesNotAddLinkDirectoryAsRoot() async throws {
+        let fixture = try TestLibraryFixture(name: "RelinkLinkRoot", bookCount: 0)
+        defer { fixture.cleanup() }
+        let root = fixture.outsideDirectory.appendingPathComponent("root")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let src = try fixture.copyFixtureZipOutside(named: "three_pages")
+        let current = root.appendingPathComponent("a.zip")
+        try FileManager.default.copyItem(at: src, to: current)
+        try FileManager.default.copyItem(at: src, to: root.appendingPathComponent("b.zip"))
+        let bookID = try insertBook(fixture, path: current)
+        let other = fixture.outsideDirectory.appendingPathComponent("other")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        let link = other.appendingPathComponent("L.zip")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root.appendingPathComponent("b.zip"))
+        let sibling = other.appendingPathComponent("sibling.zip")
+        try FileManager.default.copyItem(at: src, to: sibling)
+        let lib = fixture.servedLibrary()
+        let app = makeApp(fixture: fixture)
+
+        #expect(try await relink(app, lib: lib, bookID: bookID, to: link.path) == .noContent)
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == link.path)
+        #expect(try await relink(app, lib: lib, bookID: bookID, to: sibling.path) == .forbidden)
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == link.path)
+    }
 }
