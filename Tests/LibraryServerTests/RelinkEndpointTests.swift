@@ -153,7 +153,7 @@ struct RelinkEndpointTests {
         #expect(try await relink(app, lib: lib, bookID: bookID, to: sibling.path) == .noContent)
     }
 
-    /// ライブラリのパッケージの中は、ルートの下で本として読める形でも付け替えない:
+    /// ライブラリのパッケージの中へは付け替えない:
     /// 配信中のバンドルの画像・`library.sqlite`・綴りの大文字を変えたもの・開いていない別の `.stacknest` の画像。
     @Test func relinkRejectsLibraryPackageContents() async throws {
         let fixture = try TestLibraryFixture(name: "RelinkPackage", bookCount: 0)
@@ -402,7 +402,7 @@ struct RelinkEndpointTests {
         #expect(try fixture.db.fetchBook(id: bookID)?.path == link.path)
     }
 
-    /// `.`・`..` の構成要素を含む綴りは、解けば受け付けられる場所でも 403（共有の口・127 の口の両方）。
+    /// `.`・`..` の構成要素を含む綴りは 403（共有の口・127 の口の両方）。
     @Test func relinkRejectsParentReferenceComponents() async throws {
         let fixture = try TestLibraryFixture(name: "RelinkDots", bookCount: 0)
         defer { fixture.cleanup() }

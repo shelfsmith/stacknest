@@ -863,7 +863,6 @@ struct BookRestoreEndpointTests {
     }
 
     /// 記録が無い行のパスがライブラリのパッケージの中なら、行は戻すがパスは落とす。
-    /// （パッケージの中の本があってバンドルがルートになっていても同じ。）
     @Test func restoreWithoutServerRecordDropsPathInsideBundle() async throws {
         let fx = try TestLibraryFixture(name: "RestoreInsideBundle", bookCount: 0)
         defer { fx.cleanup() }
@@ -885,7 +884,7 @@ struct BookRestoreEndpointTests {
         #expect(try fx.db.fetchBook(id: 502)?.path == nil)
     }
 
-    /// 記録が無い行のパスに `..` の構成要素があれば、解けばルートの下でもパスを落とす。
+    /// 記録が無い行のパスに `..` の構成要素があれば、パスを落とす。
     @Test func restoreWithoutServerRecordDropsParentReferencePath() async throws {
         let fx = try TestLibraryFixture(name: "RestoreDots", bookCount: 0)
         defer { fx.cleanup() }

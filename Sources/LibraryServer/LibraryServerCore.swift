@@ -2072,7 +2072,9 @@ public struct LibraryServerCore: Sendable {
                 try await contentCache.contentAndETag(for: row, libraryUUID: lib.uuid, servedBundles: servedBundles)
             }
             // 形式は content と同じく、確かめた実体のファイル名で決める（保存された綴りの拡張子ではない）。
-            let sourcePath = BookFileGuard.openableURL(for: row, servedBundles: servedBundles)?.path ?? row.path ?? ""
+            guard let sourcePath = BookFileGuard.openableURL(for: row, servedBundles: servedBundles)?.path else {
+                throw HTTPError(.notFound)
+            }
             // 外部ビューアが本ごとの記録の鍵に使う同一性（ViewerBookIdentity のコメント）。
             let bookIdentity = ViewerBookIdentity.value(libraryUUID: lib.uuid, bookID: row.id, dateAdded: row.dateAdded)
             let pageCount: Int
