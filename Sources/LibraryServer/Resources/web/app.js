@@ -332,7 +332,7 @@ function renderPair() {
         const value = document.getElementById("token-input").value.trim();
         if (!value) { toast(t("トークンを入力してください")); return; }
         // 起動・hashchange と同じ入口で確かめてから保存する（保存すると hash が変わり route() が走る）。
-        startPairing(value, { routeAfter: false });
+        startPairing(value, { routeAfter: false, source: "manual" });
     });
     render(t("ペアリング"), form);
 }
@@ -547,17 +547,20 @@ const pairingUI = {
 /// 候補の鍵を確かめてから保存する。確かめの間は route() を止める。
 /// routeAfter: 終わったら route() を 1 回呼ぶ（起動・hashchange の入口。URL から鍵を消した後の hash は
 /// 保存の行き先と同じなので hashchange が起きない）。
-function startPairing(token, { routeAfter }) {
+function startPairing(token, { routeAfter, source = "link" }) {
     return pairingGate.hold(async () => {
         let result = null;
         try {
-            result = await acceptPairingToken(token, pairingUI);
+            result = await acceptPairingToken(token, pairingUI, { source });
             return result;
         } finally {
             // After a switch the page is reloading; keep the overlay up until then.
             if (result !== "switched") closePairingOverlay();
         }
-    }, { routeAfter });
+    }, { routeAfter }).catch((e) => {
+        console.warn("pairing failed", e);
+        toast(t("接続に失敗しました"));
+    });
 }
 
 /// hash の #token= を URL から消して確かめに回す（履歴に残さない）。読めない鍵も消す。

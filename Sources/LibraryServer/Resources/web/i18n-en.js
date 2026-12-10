@@ -14,6 +14,8 @@ export const EN = {
     "トークン": "Token",
     "接続": "Connect",
     "トークンを入力してください": "Enter a token",
+    "トークンが正しくありません": "The token is incorrect",
+    "接続に失敗しました": "Couldn't connect",
     "ペアリング": "Pairing",
     "ライブラリ": "Library",
     "Mac 側で「リモート共有を許可」したライブラリがここに表示されます。":

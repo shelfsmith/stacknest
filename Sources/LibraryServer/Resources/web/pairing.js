@@ -89,9 +89,9 @@ export function tierLabel(tier) {
 /// showRetry が false で終わったら（画面を離れた・やめた）候補を捨てて終える。
 /// 戻り値: "saved" | "switched" | "cancelled" | "rejected" | "unreachable" | "abandoned"
 /// （"switched" のときは読み直しを始めているので、呼び出し側は route() を呼ばないこと）。
-/// deps は試験用（fetchImpl・timeoutMs・reset）。
+/// deps: source（"link" | "manual"。手入力なら断られたときの文言を変える）と、試験用の fetchImpl・timeoutMs・reset。
 export async function acceptPairingToken(token, ui, deps = {}) {
-    const { fetchImpl, timeoutMs, reset = resetSession } = deps;
+    const { fetchImpl, timeoutMs, reset = resetSession, source = "link" } = deps;
     // The candidate lives only in this local variable until it is saved.
     let candidate = token;
     for (;;) {
@@ -112,14 +112,20 @@ export async function acceptPairingToken(token, ui, deps = {}) {
                     location.replace("#/libraries");
                     return "cancelled";
                 }
-                await reset({ reload: false, navigate: "#/libraries" });
-                // No awaits between here and the reload: the reset removed the old token.
+                // Keep the old device token through the reset and overwrite it right after, so
+                // other tabs see one change from the old token to the new one.
+                await reset({ reload: false, navigate: "#/libraries", keepDeviceToken: true });
+                // No awaits between here and the reload.
                 saveDeviceToken(candidate);
+                // An overlapping reset that was already running may have navigated elsewhere.
+                location.replace("#/libraries");
                 location.reload();
                 return "switched";
             }
             case "reject":
-                ui.toast(t("このペアリングのリンクは使えません"));
+                ui.toast(source === "manual"
+                    ? t("トークンが正しくありません")
+                    : t("このペアリングのリンクは使えません"));
                 return "rejected";
             default:
                 if (saved) {

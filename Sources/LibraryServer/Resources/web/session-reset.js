@@ -29,8 +29,8 @@ export function __setClearAllForTesting(fn) { clearAllImpl = fn; }
 /// （後から来た呼び出しのオプションは無視される）。
 /// reload: false で使えるのは、呼び出し側が await の直後に同期で新しい鍵を保存し、
 /// すぐに読み直すときだけ。location.replace が hashchange → route() を起こし、
-/// 進行中の短命の鍵の交換（ensureSessionToken）も取り消されないため、読み直さないと
-/// 古い状態の取得が新しい画面に混ざりうる。
+/// 進行中の取得も取り消されないため、読み直さないと古い状態の取得が新しい画面に混ざりうる
+/// （進行中の短命の鍵の交換の結果だけは、api.js の後始末が世代を進めて捨てる）。
 export function resetSession(options = {}) {
     if (!running) {
         running = runReset(options).finally(() => { running = null; });

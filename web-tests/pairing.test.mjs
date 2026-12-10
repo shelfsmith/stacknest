@@ -81,6 +81,12 @@ function makeUI({ confirm = true, retry = [] } = {}) {
     };
 }
 
+function deferred() {
+    let resolve;
+    const promise = new Promise((r) => { resolve = r; });
+    return { promise, resolve };
+}
+
 /// resetSession を包んで呼び出しの引数を記録する。
 function spyReset() {
     const calls = [];
@@ -228,11 +234,47 @@ test("differentTokenSwitched: accepting resets, saves the new token and reloads 
     assert.equal(r.calls.length, 1);
     assert.equal(r.calls[0].reload, false);
     assert.equal(r.calls[0].navigate, "#/libraries");
+    assert.equal(r.calls[0].keepDeviceToken, true);
     assert.equal(localStorage.getItem(TOKEN_KEY), "B");
     assert.equal(sessionStorage.getItem("stacknest.libtoken.X"), null);
     assert.equal(clearAllCount, 1);
-    assert.deepEqual(locCalls.replace, ["#/libraries"]);
+    assert.equal(locCalls.replace.at(-1), "#/libraries");
     assert.equal(locCalls.reload, 1, "読み直しは 1 回だけ");
+});
+
+test("switchWritesDeviceTokenOnce: other tabs see a single change from A to B", async () => {
+    localStorage.setItem(TOKEN_KEY, "A");
+    const writes = [];
+    const origSet = localStorage.setItem, origRemove = localStorage.removeItem;
+    localStorage.setItem = (k, v) => { if (k === TOKEN_KEY) writes.push(["set", v]); origSet(k, v); };
+    localStorage.removeItem = (k) => { if (k === TOKEN_KEY) writes.push(["remove"]); origRemove(k); };
+    try {
+        await pairing.acceptPairingToken("B", makeUI({ confirm: true }),
+            { fetchImpl: fetchSeq(response(200, { tier: "edit" })), reset: spyReset() });
+    } finally {
+        localStorage.setItem = origSet;
+        localStorage.removeItem = origRemove;
+    }
+    assert.deepEqual(writes, [["set", "B"]]);
+});
+
+let holdResetHook = null;
+reset.registerResetHook(() => holdResetHook?.promise);
+
+test("switchDuringOverlappingReset: ends on the library list", async () => {
+    localStorage.setItem(TOKEN_KEY, "A");
+    holdResetHook = deferred();
+    // Another reset (e.g. after a 401) is already running and navigates to the pairing screen.
+    const other = reset.resetSession({ reload: false });
+    const switching = pairing.acceptPairingToken("B", makeUI({ confirm: true }),
+        { fetchImpl: fetchSeq(response(200, { tier: "edit" })), reset: spyReset() });
+    await new Promise((r) => setTimeout(r, 20));
+    holdResetHook.resolve();
+    holdResetHook = null;
+    await Promise.all([other, switching]);
+    assert.equal(localStorage.getItem(TOKEN_KEY), "B");
+    assert.equal(locCalls.replace.at(-1), "#/libraries");
+    assert.equal(locCalls.reload, 1);
 });
 
 test("rejectedKeepsExisting: a rejected candidate is not saved", async () => {
@@ -247,6 +289,15 @@ test("rejectedKeepsExisting: a rejected candidate is not saved", async () => {
     assert.equal(r.calls.length, 0);
     assert.equal(clearAllCount, 0);
     assert.equal(locCalls.reload, 0);
+});
+
+test("rejectedManualEntry: a typed token uses the token wording", async () => {
+    const ui = makeUI();
+    const result = await pairing.acceptPairingToken("B", ui,
+        { fetchImpl: fetchSeq(response(403, {})), reset: spyReset(), source: "manual" });
+    assert.equal(result, "rejected");
+    assert.deepEqual(ui.log.toasts, ["トークンが正しくありません"]);
+    assert.equal(localStorage.getItem(TOKEN_KEY), null);
 });
 
 test("unreachableWithStoredTokenKeepsIt: no retry prompt, a toast instead", async () => {
@@ -298,12 +349,6 @@ test("tierLabel: display names for the three tiers", () => {
 });
 
 // ---- createPairingGate ------------------------------------------------------
-
-function deferred() {
-    let resolve;
-    const promise = new Promise((r) => { resolve = r; });
-    return { promise, resolve };
-}
 
 test("gate: route does not run while a check is pending, and runs once after", async () => {
     let routes = 0;
