@@ -128,11 +128,41 @@ struct SecurityHeadersTests {
                     #expect(response.status == .ok)
                     expectHeaders(response.headers, csp: SecurityHeaders.docsContentSecurityPolicy, "/docs/ apiOnly=\(apiOnly)")
                 }
-                try await client.execute(uri: "/app.js/", method: .get) { response in
-                    #expect(response.headers[.contentSecurityPolicy] == SecurityHeaders.webContentSecurityPolicy, "/app.js/ apiOnly=\(apiOnly)")
+                // 名前が近いだけの道は Web の CSP のまま。
+                for path in ["/docs/x", "/docsX/", "/Docs/", "/app.js/"] {
+                    try await client.execute(uri: path, method: .get) { response in
+                        expectHeaders(response.headers, csp: SecurityHeaders.webContentSecurityPolicy, "\(path) apiOnly=\(apiOnly)")
+                    }
                 }
             }
         }
+        // 共有の口の `//` は `/`（Web の画面）と同じなので Web の CSP。
+        try await makeApp().test(.router) { client in
+            try await client.execute(uri: "//", method: .get) { response in
+                expectHeaders(response.headers, csp: SecurityHeaders.webContentSecurityPolicy, "// shared")
+            }
+        }
+    }
+
+    /// 末尾の / を外す処理の境目（`/` は残す・空はそのまま）。
+    @Test func trailingSlashTrimmingKeepsRootAndEmpty() {
+        let cases: [(String, String)] = [
+            ("", ""), ("/", "/"), ("//", "/"), ("/docs", "/docs"), ("/docs/", "/docs"),
+            ("/docs//", "/docs"), ("//docs", "//docs"), ("/docs/x/", "/docs/x"), ("/ドキュメント/", "/ドキュメント"),
+        ]
+        for (input, expected) in cases {
+            #expect(SecurityHeaders.trimmingTrailingSlashes(input) == expected, "\(input)")
+        }
+    }
+
+    /// 長い道でも、外す処理は道の長さに比例する時間で終わる。
+    @Test func trailingSlashTrimmingIsLinear() {
+        let path = "/docs" + String(repeating: "/", count: 20_000)
+        let clock = ContinuousClock()
+        var result = ""
+        let elapsed = clock.measure { result = SecurityHeaders.trimmingTrailingSlashes(path) }
+        #expect(result == "/docs")
+        #expect(elapsed < .seconds(1), "\(elapsed)")
     }
 
     /// `nosniff` の下で読まれるよう、スクリプトとスタイルが正しい型で返る。

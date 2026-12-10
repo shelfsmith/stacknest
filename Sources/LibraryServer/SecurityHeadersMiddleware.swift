@@ -35,9 +35,10 @@ enum SecurityHeaders {
 
     /// 末尾の / を外す（`/docs/` は `/docs` と同じ道に当たるため）。`/` だけはそのまま。
     static func trimmingTrailingSlashes(_ path: String) -> String {
-        var trimmed = Substring(path)
-        while trimmed.count > 1, trimmed.hasSuffix("/") { trimmed = trimmed.dropLast() }
-        return String(trimmed)
+        // UTF-8 の view で数える（`Substring.count` は毎回全体をたどるため、長い道で遅くなる）。
+        var trimmed = path.utf8[...]
+        while trimmed.count > 1, trimmed.last == UInt8(ascii: "/") { trimmed = trimmed.dropLast() }
+        return String(Substring(trimmed))
     }
 }
 
