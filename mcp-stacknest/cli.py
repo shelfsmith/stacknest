@@ -22,7 +22,7 @@ _SEARCH_QUERY_ERRORS = {
     "pattern_too_long": "The pattern is too long (up to 256 characters per term and 1,024 in total).",
     "search_timed_out": "The search took too long (limit: 2 seconds per search).",
     "path_not_allowed": "Searching by path isn't allowed on this connection (path: needs the admin tier).",
-    # Not a search error: add, relink and watch-folder changes refused by the server's sharing settings
+    # Not a search error: adding books, relinking and watched-folder changes refused by the server's sharing settings
     # (403). Same `<message> [<code>]` shape, so the same rewrite applies.
     "path_operations_disabled": "File location operations are not allowed in the shared server settings.",
 }

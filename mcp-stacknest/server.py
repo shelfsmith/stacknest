@@ -182,7 +182,7 @@ def stacknest_shelf_remove_books(library: str, shelf_id: int, ids: list[int],
 @mcp.tool()
 def stacknest_watch_get(library: str, library_token: str | None = None) -> Any:
     """Get the library's watched-folder settings.
-    Over the shared server, keys below admin get only each folder's name in path, not the full path
+    Over the shared server, sharing tokens below Admin get only each folder's name in path, not the full path
     (the local 127.0.0.1 connection is unaffected).
     library_token is a locked library's unlock token (the session cache is used automatically when omitted)."""
     return cli.watch_get(library, library_token=library_token)

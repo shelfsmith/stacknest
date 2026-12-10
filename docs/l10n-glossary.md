@@ -173,10 +173,8 @@ App の文字列カタログは **1 つの日本語キーに 1 つの英訳**し
 | StackNest と読書位置を同期する（対応アプリのみ） | Sync Reading Position with StackNest (Supported Apps Only) | G60。設定 ▸ 表示 ▸ 外部ビューアのトグル。文中で短く呼ぶときは Sync Reading Position with StackNest |
 | 本専用のトークン | per-book token | G60。外部ビューアに渡す、1 冊だけを読めるトークン。文中は小文字 |
 | 参照ファイル | reference file | G60。`.stacknestbook`。文中は小文字 |
-| 共有サーバ | shared server | 文中は小文字。設定のスイッチ「共有サーバから、ファイルの場所を指定する操作を許可する」→ “Allow operations that specify file locations from the shared server” |
+| 共有サーバ | shared server | 文中は小文字。説明文では、共有サーバの利用者は「共有トークン」（sharing token）・tier は「管理者」（Admin）で書く（「鍵」「書庫」は使わない）。設定のスイッチ「共有サーバから、ファイルの場所を指定する操作を許可する」→ “Allow operations that specify file locations from the shared server” |
 | ファイルの場所を指定する操作 | operations that specify file locations | 本の追加・再リンク・監視フォルダの追加と変更。サーバの 403（`path_operations_disabled`）の文では “File location operations” |
-| 監視フォルダの追加と変更 | adding or changing watch folders | このスイッチの説明とリモートの設定シートの理由の文に限り、指定の訳（watch folders）を使う。一般の語は Watched Folder（§1） |
-| 鍵（共有サーバのトークン・グラント） | key | 説明文で「admin の鍵」→ “admin key”、「書庫を限った鍵」→ “keys limited to certain libraries” |
 | ローカルコントロールの受け口（127.0.0.1） | Local Control endpoint (127.0.0.1) | G60。エラーの理由の中では小文字始まり（the Local Control endpoint …） |
 | この Mac の中だけの受け口 | 127.0.0.1 (this Mac only) | G60。設定とヘルプの説明文 |
 | 対応アプリ | supported app | G60 v3。Info.plist の `StackNestViewerSupport` で対応を宣言したアプリ。文中は小文字 |

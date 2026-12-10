@@ -156,7 +156,7 @@ struct SharingSettingsView: View {
 
             // 既定はオフ。サーバの再起動なしに効く（`ServerController.makeConfig` の allowsPathOperations）。
             Toggle("共有サーバから、ファイルの場所を指定する操作を許可する", isOn: $allowsRemotePathOperations)
-            Text("本の追加・再リンク・監視フォルダの追加と変更を、共有サーバの鍵で行えるようにします。オンにすると、admin の鍵を持つ人が、この Mac のファイルを読んだりゴミ箱に移したりでき、書庫を限った鍵でもその限定が効きません。")
+            Text("本の追加・再リンク・監視フォルダの追加と変更を、共有トークンで行えるようにします。オンにすると、管理者の共有トークンを持つ人が、この Mac のファイルを読んだりゴミ箱に移したりでき、ライブラリを限った共有トークンでもその限定が効きません。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

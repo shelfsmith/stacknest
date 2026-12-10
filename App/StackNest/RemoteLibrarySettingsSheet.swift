@@ -666,7 +666,8 @@ struct RemoteLibrarySettingsSheet: View {
                 if watchConfig != nil {
                     VStack(alignment: .leading, spacing: 12) {
                         if let cfg = watchConfig {
-                            if cfg.folders.isEmpty {
+                            // 追加が許されていない口では、追加を促す文は出さない（下に理由を出す）。
+                            if cfg.folders.isEmpty, cfg.pathOperationsAllowed != false {
                                 Text("監視フォルダが未設定です。下の入力で追加してください。")
                                     .font(.caption).foregroundStyle(.secondary)
                             }

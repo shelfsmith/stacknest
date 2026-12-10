@@ -62,13 +62,6 @@ extension RemoteClientError {
         let error: Inner
     }
 
-    /// 権限の拒否（本文の code の有無を問わない）。施錠ゲートの拒否は含まない。
-    public var isForbidden: Bool {
-        switch self {
-        case .forbidden, .forbiddenWithReason: return true
-        default: return false
-        }
-    }
 
     /// G54-S3e 最終レビュー: 巻送りの「隣接巻を尋ねる」呼び出し（`adjacentVolume`）が投げたエラーをどう扱うか。
     /// 呼び出し側（`RemoteLibraryState.resolveRemoteVolume` / `resolveRemoteEPUBSibling`）は

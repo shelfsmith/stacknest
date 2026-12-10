@@ -51,3 +51,11 @@ struct CommandParsingTests {
         }
     }
 }
+
+/// 管理者だけができるコマンドは、説明の末尾に (admin) を付ける。
+@Suite("管理者のコマンドの説明")
+struct AdminCommandAbstractTests {
+    @Test func relinkAbstractSaysAdmin() {
+        #expect(Relink.configuration.abstract.hasSuffix("(admin)"))
+    }
+}

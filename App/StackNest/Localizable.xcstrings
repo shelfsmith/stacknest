@@ -829,7 +829,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This server doesn't allow adding or changing watch folders (shared server settings)."
+            "value" : "This server's sharing settings don't allow adding or changing watched folders."
           }
         }
       }
@@ -954,12 +954,12 @@
         }
       }
     },
-    "本の追加・再リンク・監視フォルダの追加と変更を、共有サーバの鍵で行えるようにします。オンにすると、admin の鍵を持つ人が、この Mac のファイルを読んだりゴミ箱に移したりでき、書庫を限った鍵でもその限定が効きません。" : {
+    "本の追加・再リンク・監視フォルダの追加と変更を、共有トークンで行えるようにします。オンにすると、管理者の共有トークンを持つ人が、この Mac のファイルを読んだりゴミ箱に移したりでき、ライブラリを限った共有トークンでもその限定が効きません。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Lets keys for the shared server add books, relink books, and add or change watch folders. When on, anyone with an admin key can read files on this Mac or move them to the Trash, and keys limited to certain libraries are no longer limited."
+            "value" : "Lets sharing tokens add books, relink books, and add or change watched folders. When on, anyone with an Admin sharing token can read files on this Mac or move them to the Trash, and sharing tokens limited to certain libraries are no longer limited."
           }
         }
       }

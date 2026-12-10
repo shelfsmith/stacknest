@@ -857,7 +857,7 @@ struct Unlock: ParsableCommand {
 // MARK: - relink / dedup
 
 struct Relink: ParsableCommand {
-    static let configuration = CommandConfiguration(commandName: "relink", abstract: L10n.text("本のパスを再リンクする"))
+    static let configuration = CommandConfiguration(commandName: "relink", abstract: L10n.text("本のパスを再リンクする (admin)"))
     @OptionGroup var common: CommonOptions
     @Argument(help: ArgumentHelp(L10n.text("書籍 ID"))) var id: Int
     @Option(name: [.customLong("new-path")], help: ArgumentHelp(L10n.text("新しいパス"))) var newPath: String

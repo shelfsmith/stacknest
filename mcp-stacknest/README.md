@@ -90,7 +90,7 @@ After registering, restart Claude Code to load the MCP.
 
 ### Watched folders
 
-- `stacknest_watch_get(library)` — get the watched-folder settings. Over the shared server, keys below admin see only each folder's name in `path`, not the full path (the local `127.0.0.1` connection is unaffected).
+- `stacknest_watch_get(library)` — get the watched-folder settings. Over the shared server, sharing tokens below Admin see only each folder's name in `path`, not the full path (the local `127.0.0.1` connection is unaffected).
 - `stacknest_watch_set(library, config)` — replace the watched-folder settings. `config` has the `WatchConfigDTO` shape: `{"enabled":true,"folders":[{"id":"…","path":"/abs/path","enabled":true,"presetID":null,"baseline":[],"subfolderMode":"topLevelOnly"}]}` (`subfolderMode`: `topLevelOnly` / `archive` / `recurse`). The whole config is replaced, so get it with `stacknest_watch_get`, edit it, and pass it back to `stacknest_watch_set`. Over the shared server, adding a folder or changing a folder's path is refused (`[path_operations_disabled]`) unless the host allows operations that specify file locations from the shared server; turning folders on or off, presets, subfolder handling and removing folders still work.
 - `stacknest_watch_scan_now(library)` — ask the app to scan the watched folders now (admin; does not wait).
 - `stacknest_watch_import_existing(library, folder_id)` — clear one watched folder's import record and import its files again (admin). `folder_id` is the folder's `id` from `stacknest_watch_get`.

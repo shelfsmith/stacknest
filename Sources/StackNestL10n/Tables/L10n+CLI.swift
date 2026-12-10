@@ -120,7 +120,7 @@ extension L10nTable {
         "ロック庫を解錠し短命ライブラリトークンを取得する（以後 env STACKNEST_LIBRARY_TOKEN に設定して使う）": L10nEntry("Unlock a locked library and get a short-lived library token (set it as env STACKNEST_LIBRARY_TOKEN afterward)"),
         "パスワード（argv に残るため自動化では --password-stdin 推奨）": L10nEntry("Password (stays in argv; automation should prefer --password-stdin)"),
         "パスワードを標準入力から読む（argv 非露出）": L10nEntry("Read the password from stdin (not exposed in argv)"),
-        "本のパスを再リンクする": L10nEntry("Relink a book's path"),
+        "本のパスを再リンクする (admin)": L10nEntry("Relink a book's path (admin)"),
         "新しいパス": L10nEntry("New path"),
         "再リンクしました (id=%lld)": L10nEntry("Relinked (id=%lld)"),
         "重複スキャンを実行する": L10nEntry("Run a duplicate scan"),
