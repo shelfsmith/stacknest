@@ -157,7 +157,7 @@ struct SecurityHeadersTests {
 
     /// 長い道でも、外す処理は道の長さに比例する時間で終わる。
     @Test func trailingSlashTrimmingIsLinear() {
-        let path = "/docs" + String(repeating: "/", count: 20_000)
+        let path = "/docs" + String(repeating: "/", count: 80_000)
         let clock = ContinuousClock()
         var result = ""
         let elapsed = clock.measure { result = SecurityHeaders.trimmingTrailingSlashes(path) }

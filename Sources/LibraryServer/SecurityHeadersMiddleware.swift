@@ -6,7 +6,8 @@ import Hummingbird
 enum SecurityHeaders {
     /// Web クライアントと API の応答の CSP。
     /// `frame-ancestors` は `'self'`: EPUB の章は blob: の iframe で読み、WebKit は `'none'` だとそれを拒む。
-    /// 別のオリジンからの枠は `X-Frame-Options: DENY` で止まる。
+    /// 別のオリジンからの枠を止めるのはこの `frame-ancestors 'self'`（これがあるとブラウザは
+    /// `X-Frame-Options` を見ない）。`X-Frame-Options: DENY` は `frame-ancestors` を知らない古いブラウザ向け。
     static let webContentSecurityPolicy =
         "default-src 'self'; script-src 'self'; img-src 'self' blob: data:; "
         + "style-src 'self' 'unsafe-inline' blob:; font-src 'self' blob: data:; media-src 'self' blob:; "

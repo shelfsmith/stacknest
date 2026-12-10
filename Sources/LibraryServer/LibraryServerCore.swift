@@ -2046,9 +2046,9 @@ public struct LibraryServerCore: Sendable {
             // クライアントがまだ古い版の URL を持っている状態 — immutable で焼き付けず no-store にする。
             // v が無い（旧クライアント）ときは today 通り常に immutable。
             // review follow-up Finding 1: native cover 取得はそもそも ?v= を送らないため
-            // ここは常に cacheable=true（native 側の追加対応は不要）。web の表紙は <img src>
-            // 経由でブラウザ HTTP キャッシュのみに依存する（IndexedDB 等アプリ内キャッシュを
-            // 持たない）ため、no-store は HTTP キャッシュに対してのみ効けばよい。
+            // ここは常に cacheable=true（native 側の追加対応は不要）。web の表紙は fetch で取って
+            // メモリのキャッシュに置くが、no-store の応答はそこにも入れない（cover-loader.js・api.js の
+            // fetchCoverBlob の noStore）。
             let requestedVersion = request.uri.queryParameters.get("v")
             let cacheable = requestedVersion == nil || requestedVersion == stripETagQuotes(baseETag)
             return cacheableImageResponse(data: data, etag: etag, request: request, cacheable: cacheable)

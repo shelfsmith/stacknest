@@ -138,10 +138,10 @@ func stripETagQuotes(_ raw: String) -> String {
 /// `RemoteLibraryClient.pageData`（`Cache-Control` を見て `RemotePageCache` への `store` を
 /// スキップ）がそれぞれこの応答を見て IndexedDB/RemotePageCache への永続化を止めることで、
 /// 誤った版キーの下へバイトが固定されるのを防いでいる。
-/// 表紙はこの経路の対象外: native の cover 取得（`RemoteLibraryClient.coverData`）はそもそも
-/// `?v=` を送らないため常に cacheable=true になり、web の表紙は `<img src>` 経由でブラウザ
-/// HTTP キャッシュのみに依存しアプリ内バイトキャッシュを持たないため、この no-store は
-/// HTTP キャッシュに対してのみ効けば十分＝クライアント側の追加対応は不要（確認済み）。
+/// 表紙: native の cover 取得（`RemoteLibraryClient.coverData`）はそもそも `?v=` を送らないため
+/// 常に cacheable=true になる。web の表紙は `cover-loader.js` が `fetchCoverBlob`（Authorization
+/// ヘッダ付きの fetch）で取り、メモリのキャッシュ（キーに書庫の uuid・本・幅・`v` を含む）に置く。
+/// 応答が no-store のときはメモリのキャッシュにも入れない（`fetchCoverBlob` の `noStore`）。
 /// v が無い（旧クライアント/version 不明フォールバック）ときは cacheable=true のまま
 /// 呼び出す＝挙動は今日と完全に同じ。
 func cacheableImageResponse(data: Data, etag: String, request: Request, cacheable: Bool = true) -> Response {
