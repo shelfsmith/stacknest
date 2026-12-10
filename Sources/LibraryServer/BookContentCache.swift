@@ -38,8 +38,9 @@ public actor BookContentCache {
         self.userExtensions = userExtensions
     }
 
-    public func content(for row: BookRow, libraryUUID: String) throws -> any BookContent {
-        try contentAndETag(for: row, libraryUUID: libraryUUID).content
+    /// `servedBundles`: 配信中のすべての書庫のバンドル。行のパスを開く前の確かめ（`BookFileGuard.openableURL`）に使う。
+    public func content(for row: BookRow, libraryUUID: String, servedBundles: [URL]) throws -> any BookContent {
+        try contentAndETag(for: row, libraryUUID: libraryUUID, servedBundles: servedBundles).content
     }
 
     /// content と、それと**同じ 1 回の effectiveFileStat 呼び出し**から作った ETag 文字列を
@@ -63,9 +64,16 @@ public actor BookContentCache {
     /// 変わらないので、変化していない本の ETag は一覧の変更をまたいで同じ値のまま）。
     /// 返す `userExtensions` は content を作った（または再利用を許した）のと同じ 1 回のスナップショットで、
     /// 呼び出し側（manifest の format 分類）はこれを使う。
+    ///
+    /// 行のパスは、キャッシュを使う前に毎回 `BookFileGuard.openableURL` で確かめ、断られたら
+    /// `BookContentError.invalidPath` を投げる（ハンドラは今どおり 404 にする）。content は確かめで得た
+    /// 実体のパスで作る。再利用の判定（Basis）と ETag は保存された行の値のまま（変化していない本の ETag を変えない）。
     public func contentAndETag(
-        for row: BookRow, libraryUUID: String
+        for row: BookRow, libraryUUID: String, servedBundles: [URL]
     ) throws -> (content: any BookContent, etag: String, userExtensions: UserExtensionMap) {
+        guard let openable = BookFileGuard.openableURL(for: row, servedBundles: servedBundles) else {
+            throw BookContentError.invalidPath(row.path ?? "(nil)")
+        }
         let key = "\(libraryUUID)/\(row.id)"
         let now = clock.now
         // 期限切れエントリの掃除（呼び出しごとの軽量 sweep）
@@ -84,7 +92,7 @@ public actor BookContentCache {
         // 未キャッシュ、または content 基準（path/mtime/size・足した拡張子の一覧）が変化した＝再構築。
         // 旧 Entry の強参照はここで落ち、ArchiveBookContent→SequentialArchiveExtractor の deinit が
         // 走って temp が即掃除される（リモート temp TTL follow-up を相乗りでカバー）。
-        let content = try BookContentFactory.make(for: row, userExtensions: extensions)
+        let content = try BookContentFactory.make(path: openable.path, userExtensions: extensions)
         entries[key] = Entry(content: content, lastAccess: now, basis: basis)
         return (content, etag, extensions)
     }

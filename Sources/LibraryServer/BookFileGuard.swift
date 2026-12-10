@@ -2,11 +2,13 @@
 import Foundation
 import AppCore
 import ArchiveAdapter
+import LibraryStore
 
 /// 保存された本のパスを分類する部品（純粋な static 関数だけ）。
 /// - `resolved`: パスを実在の綴りに解く（リンクをたどり、`/tmp` → `/private/tmp` などを揃える）。
 /// - `isInsideLibraryPackage`: ライブラリのパッケージ（`.stacknest`・配信中のライブラリ）の中か。
 /// - `isReadableBook` / `isFolderBook`: 本として読めるファイル・フォルダか。
+/// - `openableURL` / `downloadableURL` / `trashIsAcceptable`: 保存された本のパスを開く・返す・ゴミ箱へ移す前の確かめ。
 enum BookFileGuard {
     /// ライブラリのパッケージの拡張子（畳んだ形）。
     static let packageExtension = "stacknest"
@@ -140,6 +142,74 @@ enum BookFileGuard {
     static func existingResolvedEntry(_ path: String) -> URL? {
         guard path.hasPrefix("/"), let real = realPath(path) else { return nil }
         return URL(fileURLWithPath: real)
+    }
+
+    /// 行の保存されたパスを開く・動かす前の確かめ。開いてよければ、開く対象の URL を返す。
+    /// パスが無い・ライブラリのパッケージの中なら nil。それ以外は、OS が全体を解ければその実体、
+    /// 解けなければ（ファイルが無い）`resolved` の綴り（開けば今どおり「見つからない」になる）。
+    static func openableURL(for row: BookRow, servedBundles: [URL]) -> URL? {
+        openableURL(forPath: row.path, servedBundles: servedBundles)
+    }
+
+    /// `openableURL(for:servedBundles:)` のパス版（保守の走査など、パスだけを持つ呼び出し側のため）。
+    static func openableURL(forPath path: String?, servedBundles: [URL]) -> URL? {
+        guard let path, !path.isEmpty,
+              let target = existingResolvedEntry(path) ?? resolved(path) else { return nil }
+        if isInsideLibraryPackage(target, servedBundles: servedBundles) { return nil }
+        return target
+    }
+
+    /// 原本をそのまま返してよければ、その実体の URL。`openableURL` に加えて、通常のファイルで、本として読めること。
+    static func downloadableURL(for row: BookRow, servedBundles: [URL],
+                                userExtensions: UserExtensionMap) async -> URL? {
+        guard let target = openableURL(for: row, servedBundles: servedBundles),
+              await isReadableBook(target, userExtensions: userExtensions) else { return nil }
+        return target
+    }
+
+    /// ゴミ箱へ移してよいなら true。`resolved` は `openableURL` が返した実体。
+    /// ファイルなら `openableURL` の確かめと同じ（ここではパッケージの中でないこと）。ディレクトリなら加えて:
+    /// ライブラリのパッケージ（`.stacknest`・配信中の書庫）を含まない・監視フォルダ自身でもその祖先でもない・
+    /// ほかの本のパスの祖先でもない。どの比較も両辺を解いて、構成要素を畳んで行う。
+    static func trashIsAcceptable(_ resolved: URL, watchedFolders: [String], otherBookPaths: [String],
+                                  servedBundles: [URL]) -> Bool {
+        if isInsideLibraryPackage(resolved, servedBundles: servedBundles) { return false }
+        guard (try? resolved.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { return true }
+        let directory = foldedComponents(resolved)
+        // A watched folder that is this directory or below it.
+        for folder in watchedFolders {
+            guard let target = existingResolvedEntry(folder) ?? Self.resolved(folder) else { continue }
+            if isPrefix(directory, of: foldedComponents(target), strictly: false) { return false }
+        }
+        // A served library bundle at or below this directory (bundles need not carry the package extension).
+        for bundle in servedBundles {
+            guard let target = existingResolvedEntry(bundle.path) ?? Self.resolved(bundle.path) else { continue }
+            if isPrefix(directory, of: foldedComponents(target), strictly: false) { return false }
+        }
+        // Another book stored below this directory.
+        for path in otherBookPaths {
+            guard let target = existingResolvedEntry(path) ?? Self.resolved(path) else { continue }
+            if isPrefix(directory, of: foldedComponents(target), strictly: true) { return false }
+        }
+        return !containsLibraryPackage(resolved)
+    }
+
+    /// `directory` の下のどこかに、拡張子が畳んで `stacknest` の項目があれば true（リンクはたどらない）。
+    private static func containsLibraryPackage(_ directory: URL) -> Bool {
+        guard let enumerator = FileManager.default.enumerator(
+            at: directory, includingPropertiesForKeys: nil, options: [],
+            errorHandler: { _, _ in true }) else { return true }
+        for case let entry as URL in enumerator
+        where folded(entry.lastPathComponent).hasSuffix("." + packageExtension) {
+            return true
+        }
+        return false
+    }
+
+    /// `prefix` が `components` の前と一致するなら true。`strictly` なら構成要素が真に多いときだけ。
+    private static func isPrefix(_ prefix: [String], of components: [String], strictly: Bool) -> Bool {
+        guard components.count >= prefix.count, !(strictly && components.count == prefix.count) else { return false }
+        return Array(components.prefix(prefix.count)) == prefix
     }
 
     /// 構成要素に `.` か `..` を含むなら true（解く前の綴りで見る）。

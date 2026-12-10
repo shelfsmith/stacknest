@@ -191,7 +191,8 @@ struct DeleteBookEndpointTests {
                 #expect(response.status == .ok)
             }
         }
-        #expect(trashedPaths == [pngPath])
+        // The server moves the resolved file (the temporary directory is reached through a link).
+        #expect(trashedPaths == [BookFileGuard.existingResolvedEntry(pngPath)?.path])
         // DB からも消えている
         #expect(try fixture.db.fetchAllBooks().isEmpty)
     }

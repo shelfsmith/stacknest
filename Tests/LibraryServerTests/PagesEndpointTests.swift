@@ -43,8 +43,8 @@ struct PagesEndpointTests {
         defer { fixture.cleanup() }
         let bookID = try fixture.addRealBook(zipFixtureNamed: "pdf-only")
         let row = try #require(try fixture.db.fetchBook(id: bookID))
-        let c1 = try await cache.content(for: row, libraryUUID: "u")
-        let c2 = try await cache.content(for: row, libraryUUID: "u")
+        let c1 = try await cache.content(for: row, libraryUUID: "u", servedBundles: [])
+        let c2 = try await cache.content(for: row, libraryUUID: "u", servedBundles: [])
         // 同一インスタンス再利用の検証。BookContent 実装は全て actor（参照型）のため
         // AnyObject へキャストして同一性比較する（existential 同士の === は不可）。
         // 注意: `#expect((c1 as AnyObject) === (c2 as AnyObject))` とマクロ内に書くと

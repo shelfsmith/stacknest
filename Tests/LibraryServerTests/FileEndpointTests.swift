@@ -3,6 +3,8 @@ import Testing
 import Foundation
 import Hummingbird
 import HummingbirdTesting
+import LibraryStore
+import StackroomFormat
 @testable import LibraryServer
 
 @Suite("File endpoint")
@@ -46,6 +48,69 @@ struct FileEndpointTests {
             ) { response in
                 #expect(response.status == .notFound)
             }
+        }
+    }
+
+    // MARK: - Stored path checks
+
+    private func fileStatus(_ fixture: TestLibraryFixture, path: String) async throws -> HTTPResponse.Status {
+        let bookID = try fixture.db.insertBookReturningID(BookRecord(id: 0, title: "row", path: path, dateAdded: Date()))
+        let lib = fixture.servedLibrary()
+        let app = LibraryServerCore(
+            config: .init(port: 0, token: "tk"),
+            dataSource: StaticLibraryDataSource(libraries: [lib])
+        ).buildApplication()
+        return try await app.test(.router) { client in
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/file", method: .get,
+                headers: [.authorization: "Bearer tk"]
+            ) { response in
+                response.status
+            }
+        }
+    }
+
+    /// 行がライブラリのパッケージの中を指していれば 404。
+    @Test func fileRefusesRowInsidePackage() async throws {
+        let fixture = try TestLibraryFixture(name: "FPkg", bookCount: 0)
+        defer { fixture.cleanup() }
+        let path = fixture.bundleURL.appendingPathComponent("library.sqlite").path
+        #expect(try await fileStatus(fixture, path: path) == .notFound)
+    }
+
+    /// 行がディレクトリ（フォルダ本）を指していれば 404（ファイルだけを返す）。
+    @Test func fileRefusesDirectoryRow() async throws {
+        let fixture = try TestLibraryFixture(name: "FDir", bookCount: 0)
+        defer { fixture.cleanup() }
+        let (_, dir) = try fixture.addFolderBook(imageCount: 2)
+        #expect(try await fileStatus(fixture, path: dir.path) == .notFound)
+    }
+
+    /// 拡張子が無く、本として開けないファイルは 404。
+    @Test func fileRefusesUnreadableRow() async throws {
+        let fixture = try TestLibraryFixture(name: "FText", bookCount: 0)
+        defer { fixture.cleanup() }
+        let url = fixture.outsideDirectory.appendingPathComponent("notes")
+        try Data("plain text, not a book".utf8).write(to: url)
+        #expect(try await fileStatus(fixture, path: url.path) == .notFound)
+    }
+
+    /// 拡張子が無くても、中身が書庫として開ければ 200。
+    @Test func fileServesArchiveWithoutExtension() async throws {
+        let fixture = try TestLibraryFixture(name: "FNoExt", bookCount: 0)
+        defer { fixture.cleanup() }
+        let url = try fixture.copyFixtureZipOutside(named: "three_pages", as: "archive")
+        #expect(try await fileStatus(fixture, path: url.path) == .ok)
+    }
+
+    /// 動画とテキストは登録できる拡張子なので 200。
+    @Test func fileServesVideoAndText() async throws {
+        let fixture = try TestLibraryFixture(name: "FMedia", bookCount: 0)
+        defer { fixture.cleanup() }
+        for name in ["a.mp4", "a.txt"] {
+            let url = fixture.outsideDirectory.appendingPathComponent(name)
+            try Data("content".utf8).write(to: url)
+            #expect(try await fileStatus(fixture, path: url.path) == .ok, "\(name)")
         }
     }
 }

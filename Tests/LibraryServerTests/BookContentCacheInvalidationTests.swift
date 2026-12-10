@@ -47,13 +47,13 @@ struct BookContentCacheInvalidationTests {
         let cache = BookContentCache(ttlSeconds: 300)
 
         let rowA = Self.row(id: 7, path: threePage.path)
-        let c1 = try await cache.content(for: rowA, libraryUUID: "L")
+        let c1 = try await cache.content(for: rowA, libraryUUID: "L", servedBundles: [])
         let n1 = try await c1.pageCount
         #expect(n1 == 3)
 
         // 同じ id・異なる path（relink 後の状態を模す）で再取得すると再構築されるべき。
         let rowB = Self.row(id: 7, path: twoPage.path)
-        let c2 = try await cache.content(for: rowB, libraryUUID: "L")
+        let c2 = try await cache.content(for: rowB, libraryUUID: "L", servedBundles: [])
         let n2 = try await c2.pageCount
         #expect(n2 == 2)   // 再構築されず 3 のままなら FAIL（現状バグ）
     }
@@ -74,13 +74,13 @@ struct BookContentCacheInvalidationTests {
         let cache = BookContentCache(ttlSeconds: 300)
 
         let rowA = Self.row(id: 9, path: threePage.path, rating: 0, title: "Original Title")
-        let c1 = try await cache.content(for: rowA, libraryUUID: "L")
+        let c1 = try await cache.content(for: rowA, libraryUUID: "L", servedBundles: [])
         let n1 = try await c1.pageCount
         #expect(n1 == 3)
 
         // path/mtime/size は不変。rating・title だけ変わった row（編集操作を模す）。
         let rowEdited = Self.row(id: 9, path: threePage.path, rating: 5, title: "Renamed")
-        let c2 = try await cache.content(for: rowEdited, libraryUUID: "L")
+        let c2 = try await cache.content(for: rowEdited, libraryUUID: "L", servedBundles: [])
         let n2 = try await c2.pageCount
         #expect(n2 == 3)
 
@@ -113,7 +113,7 @@ struct BookContentCacheInvalidationTests {
         let cache = BookContentCache(ttlSeconds: 300)
         // relink 直後を模す: file_mtime/file_size が両方 non-nil（relink 時点の値）で埋まった行。
         let relinkedRow = Self.row(id: 19, path: dir.path, fileMtime: 1_000_000, fileSize: 4096)
-        let c1 = try await cache.content(for: relinkedRow, libraryUUID: "L")
+        let c1 = try await cache.content(for: relinkedRow, libraryUUID: "L", servedBundles: [])
         let n1 = try await c1.pageCount
         #expect(n1 == 3)
 
@@ -123,7 +123,7 @@ struct BookContentCacheInvalidationTests {
         try FileManager.default.setAttributes(
             [.modificationDate: Date(timeIntervalSince1970: 2_000_000)], ofItemAtPath: dir.path)
 
-        let c2 = try await cache.content(for: relinkedRow, libraryUUID: "L")
+        let c2 = try await cache.content(for: relinkedRow, libraryUUID: "L", servedBundles: [])
         let n2 = try await c2.pageCount
         #expect(n2 == 4)   // 3 のままなら basis が凍結＝FAIL（本 Finding の核心）
     }
@@ -143,7 +143,7 @@ struct BookContentCacheInvalidationTests {
     /// 決定的に落とすユニットテストは用意していない（用意しようとしたテストは前提が誤りだったため
     /// 削除した）。
     /// 代わりに、修正2 が保証する構造的事実——manifest ルートと pages ルートが**同一の**
-    /// `contentCache.content(for:libraryUUID:)` 呼び出し（同じ key・同じ basis）を経由すること——を
+    /// `contentCache.content(for:libraryUUID:servedBundles:)` 呼び出し（同じ key・同じ basis）を経由すること——を
     /// 直接検証する。同じ key で 2 回呼べば必ず同一インスタンスが返ることを確認し、対照として
     /// `BookContentFactory.make` は呼ぶたびに新規インスタンスを生成する（＝キャッシュを共有しない）
     /// ことも示す。ContentEndpointTests.swift の
@@ -162,11 +162,11 @@ struct BookContentCacheInvalidationTests {
         let cache = BookContentCache(ttlSeconds: 300)
         let row = Self.row(id: 21, path: dir.path)
 
-        // 修正後の manifest 相当と pages/:n 相当: どちらも同じ contentCache.content(for:libraryUUID:)
+        // 修正後の manifest 相当と pages/:n 相当: どちらも同じ contentCache.content(for:libraryUUID:servedBundles:)
         // を呼ぶ。basis（path/mtime/size）が変化していない限り、必ず同一インスタンスが返る
         // ＝ pageCount も entryNames も常に同じ実体由来になる（このテストの本旨）。
-        let manifestContentViaCache = try await cache.content(for: row, libraryUUID: "L")
-        let pagesContentViaCache = try await cache.content(for: row, libraryUUID: "L")
+        let manifestContentViaCache = try await cache.content(for: row, libraryUUID: "L", servedBundles: [])
+        let pagesContentViaCache = try await cache.content(for: row, libraryUUID: "L", servedBundles: [])
         let sameInstance = (manifestContentViaCache as AnyObject) === (pagesContentViaCache as AnyObject)
         #expect(sameInstance)
 
@@ -211,7 +211,7 @@ struct BookContentCacheInvalidationTests {
 
         // 修正後の manifest/pages ハンドラが実際に呼ぶ経路: content と etag を 1 回の
         // stat から一緒に得る。
-        let (content, snapshotEtag, _) = try await cache.contentAndETag(for: row, libraryUUID: "L")
+        let (content, snapshotEtag, _) = try await cache.contentAndETag(for: row, libraryUUID: "L", servedBundles: [])
         let pageCount = try await content.pageCount
         #expect(pageCount == 3)
 
@@ -241,7 +241,7 @@ struct BookContentCacheInvalidationTests {
         let cache = BookContentCache(ttlSeconds: 300)
         let row = Self.row(id: 63, path: threePage.path)
 
-        let (_, etagFromCache, _) = try await cache.contentAndETag(for: row, libraryUUID: "L")
+        let (_, etagFromCache, _) = try await cache.contentAndETag(for: row, libraryUUID: "L", servedBundles: [])
         let etagFromFreeFunction = bookETag(for: row)
         #expect(etagFromCache == etagFromFreeFunction)
     }
@@ -283,13 +283,13 @@ struct BookContentCacheInvalidationTests {
         let cache = BookContentCache(ttlSeconds: 300, userExtensions: { box.map })
         let row = Self.row(id: 31, path: url.path)
 
-        let first = try await cache.contentAndETag(for: row, libraryUUID: "L")
+        let first = try await cache.contentAndETag(for: row, libraryUUID: "L", servedBundles: [])
         #expect(try await first.content.pageCount == 3)
         #expect(first.userExtensions == ["tgz": .archive])
 
         // 登録を外す（足していない .tgz は圧縮 tar を読めない）。古い content を返し続けてはならない。
         box.map = [:]
-        let unregistered = try await cache.contentAndETag(for: row, libraryUUID: "L")
+        let unregistered = try await cache.contentAndETag(for: row, libraryUUID: "L", servedBundles: [])
         let stale = (first.content as AnyObject) === (unregistered.content as AnyObject)
         #expect(!stale, "拡張子の登録を外したのに古い content を返した")
         #expect(unregistered.userExtensions.isEmpty)
@@ -298,7 +298,7 @@ struct BookContentCacheInvalidationTests {
 
         // 登録し直すと読める。返ったスナップショットは今の一覧。
         box.map = ["tgz": .archive]
-        let again = try await cache.contentAndETag(for: row, libraryUUID: "L")
+        let again = try await cache.contentAndETag(for: row, libraryUUID: "L", servedBundles: [])
         #expect(try await again.content.pageCount == 3)
         #expect(again.userExtensions == ["tgz": .archive])
     }
@@ -310,9 +310,9 @@ struct BookContentCacheInvalidationTests {
         let cache = BookContentCache(ttlSeconds: 300, userExtensions: { box.map })
         let row = Self.row(id: 32, path: url.path)
 
-        let a = try await cache.contentAndETag(for: row, libraryUUID: "L")
+        let a = try await cache.contentAndETag(for: row, libraryUUID: "L", servedBundles: [])
         box.map = ["tgz": .archive, "zzz": .image]
-        let b = try await cache.contentAndETag(for: row, libraryUUID: "L")
+        let b = try await cache.contentAndETag(for: row, libraryUUID: "L", servedBundles: [])
         let rebuilt = (a.content as AnyObject) !== (b.content as AnyObject)
         #expect(rebuilt)
         #expect(b.userExtensions == ["tgz": .archive, "zzz": .image])
@@ -326,8 +326,8 @@ struct BookContentCacheInvalidationTests {
         let cache = BookContentCache(ttlSeconds: 300, userExtensions: { box.map })
         let row = Self.row(id: 33, path: url.path)
 
-        let a = try await cache.contentAndETag(for: row, libraryUUID: "L")
-        let b = try await cache.contentAndETag(for: row, libraryUUID: "L")
+        let a = try await cache.contentAndETag(for: row, libraryUUID: "L", servedBundles: [])
+        let b = try await cache.contentAndETag(for: row, libraryUUID: "L", servedBundles: [])
         let same = (a.content as AnyObject) === (b.content as AnyObject)
         #expect(same)
         #expect(a.etag == b.etag)
@@ -341,12 +341,12 @@ struct BookContentCacheInvalidationTests {
         let cache = BookContentCache(ttlSeconds: 300, userExtensions: { box.map })
         let row = Self.row(id: 34, path: url.path)
 
-        let before = try await cache.contentAndETag(for: row, libraryUUID: "L")
+        let before = try await cache.contentAndETag(for: row, libraryUUID: "L", servedBundles: [])
         let pagesBefore = try? await before.content.pageCount
         #expect(pagesBefore == nil || pagesBefore == 0, "登録前の .tgz は圧縮 tar として読めないはず")
 
         box.map = ["tgz": .archive]
-        let after = try await cache.contentAndETag(for: row, libraryUUID: "L")
+        let after = try await cache.contentAndETag(for: row, libraryUUID: "L", servedBundles: [])
         #expect(try await after.content.pageCount == 3, "登録後も古い content が返っている")
         #expect(after.userExtensions == ["tgz": .archive])
     }

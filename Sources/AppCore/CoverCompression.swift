@@ -11,13 +11,16 @@ public enum CoverCompression {
 
     /// 内部表紙を再生成。progress(done,total)・isCancelled 対応。
     /// 戻り値は「実際に縮んだ件数」（beforeSize > afterSize、ローカルの bytesSavedEstimate と同じ判定）。
+    /// `sourceURL`: 本から表紙を作る元の URL を決める（nil ならその本を飛ばす）。既定は保存されたパスそのもの。
+    /// 共有サーバは、開く前の確かめを通した実体を返す関数を渡す。
     @discardableResult
     public static func compressOversizedCovers(
         db: Database,
         bundleURL: URL,
         progress: sending (Int, Int) -> Void = { _, _ in },
         isCancelled: sending () async -> Bool = { false },
-        userExtensions: UserExtensionMap = UserExtensionStore.shared.snapshot
+        userExtensions: UserExtensionMap = UserExtensionStore.shared.snapshot,
+        sourceURL: @Sendable (BookRow) -> URL? = { $0.path.map { URL(fileURLWithPath: $0) } }
     ) async throws -> Int {
         let books = try db.fetchAllBooks()
         let total = books.count
@@ -28,8 +31,7 @@ public enum CoverCompression {
             if await isCancelled() { break }
             defer { processed += 1; progress(processed, total) }
             if CoverSource.isExternal(book.coverImageName) { continue }   // 外部表紙は再圧縮対象外（上書き防止）
-            guard let pathStr = book.path else { continue }
-            let sourceURL = URL(fileURLWithPath: pathStr)
+            guard let pathStr = book.path, let sourceURL = sourceURL(book) else { continue }
             guard FileManager.default.fileExists(atPath: sourceURL.path) else {
                 logger.warning("Source missing, skip book id=\(book.id, privacy: .public): \(pathStr, privacy: .public)")
                 continue

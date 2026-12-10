@@ -1086,12 +1086,28 @@ public struct LibraryServerCore: Sendable {
             // にするため。Arbitrary File Move via Client-Controlled Paths 対策）。
             if wantTrash {
                 guard let trashFile = self.config.trashFile else { throw HTTPError(.notImplemented) }
-                if let p = row.path {
+                if row.path != nil {
+                    // 動かすのは確かめた実体。パッケージの中・ライブラリや監視フォルダやほかの本を含むディレクトリは 403。
+                    // 元の場所の記録も実体のパス（restore はそこへ戻す）。
+                    let servedBundles = await dataSource.servedBundleURLs()
+                    guard let target = BookFileGuard.openableURL(for: row, servedBundles: servedBundles) else {
+                        throw HTTPError(.forbidden)
+                    }
+                    // Other books' paths matter only when a directory is moved.
+                    let isDirectory = (try? target.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+                    let otherBookPaths = isDirectory
+                        ? ((try? lib.db.fetchAllBooks()) ?? []).filter { $0.id != row.id }.compactMap(\.path) : []
+                    guard BookFileGuard.trashIsAcceptable(
+                        target, watchedFolders: Self.storedWatchedFolders(lib: lib).map(\.path),
+                        otherBookPaths: otherBookPaths, servedBundles: servedBundles) else {
+                        throw HTTPError(.forbidden)
+                    }
                     let resultingURL: URL?
-                    do { resultingURL = try trashFile(URL(fileURLWithPath: p)) }
+                    do { resultingURL = try trashFile(target) }
                     catch { throw HTTPError(.internalServerError) }
                     if let resultingURL {
-                        await self.trashTracker.record(uuid: lib.uuid, bookID: row.id, trashedURL: resultingURL, originalPath: p)
+                        await self.trashTracker.record(uuid: lib.uuid, bookID: row.id, trashedURL: resultingURL,
+                                                       originalPath: target.path)
                     }
                 }
             }
@@ -1193,7 +1209,7 @@ public struct LibraryServerCore: Sendable {
                         let regenOutcome = try? await Self.regenerateThumbnail(
                             bookID: dto.id, sourceURLPath: effectiveDTO.path,
                             preferredName: dto.coverImageName, bundleURL: lib.bundleURL, db: lib.db,
-                            userExtensions: userExtensions)
+                            userExtensions: userExtensions, servedBundles: servedBundles)
                         // `bookRow(from:)` reintroduced the crop the DTO carried, which was
                         // authored for the now-gone external image; left in place it would
                         // distort the auto (first-page) cover the fallback just wrote. Clear it
@@ -1235,12 +1251,15 @@ public struct LibraryServerCore: Sendable {
         }
         // 4.2c-6b: 表紙候補（アーカイブのページ名一覧）。
         // G54-S3e（spec §2.5）: 以前は失敗を try? で握り潰し、候補が空になる原因を追えなかった。段ごとに warning を出す
-        // （本の ID とエラーの要約は public、パスは private）。応答は変えない（空の 200）。
-        api.get("libraries/:lib/books/:id/cover-candidates") { [config] request, context in
+        // （本の ID とエラーの要約は public、パスは private）。応答は変えない（空の 200。開く前の確かめで断った行だけ 404）。
+        api.get("libraries/:lib/books/:id/cover-candidates") { [config, dataSource] request, context in
             let (_, row) = try await resolver.resolveBook(request, context)
             var entries: [String] = []
             if let path = row.path {
-                let url = URL(fileURLWithPath: path)
+                // 開くのは確かめた実体。ライブラリのパッケージの中を指す行は 404。
+                guard let url = BookFileGuard.openableURL(for: row, servedBundles: await dataSource.servedBundleURLs()) else {
+                    throw HTTPError(.notFound)
+                }
                 // G64: 足したアーカイブも候補を出す（サーバの一覧で振る）。
                 if let ex = BookExtractors.coverExtractor(for: url, userExtensions: config.userExtensions()) {
                     do {
@@ -1260,7 +1279,7 @@ public struct LibraryServerCore: Sendable {
         }
         // 4.2c-6b: 選択ページ画像（クロップ編集プレビュー）。?name=<entry>&maxw=<px>。
         // G54-S3e（spec §2.5）: 失敗した guard ごとに warning（本の ID・エラーの要約は public、パスと項目名は private）。
-        api.get("libraries/:lib/books/:id/entry-image") { [config] request, context in
+        api.get("libraries/:lib/books/:id/entry-image") { [config, dataSource] request, context in
             let (_, row) = try await resolver.resolveBook(request, context)
             guard let name = request.uri.queryParameters.get("name") else {
                 Self.logger.warning("entry-image: no name bookID=\(row.id, privacy: .public)")
@@ -1270,7 +1289,10 @@ public struct LibraryServerCore: Sendable {
                 Self.logger.warning("entry-image: no path bookID=\(row.id, privacy: .public)")
                 throw HTTPError(.notFound)
             }
-            let url = URL(fileURLWithPath: path)
+            // 開くのは確かめた実体。ライブラリのパッケージの中を指す行は 404。
+            guard let url = BookFileGuard.openableURL(for: row, servedBundles: await dataSource.servedBundleURLs()) else {
+                throw HTTPError(.notFound)
+            }
             guard let ex = BookExtractors.coverExtractor(for: url, userExtensions: config.userExtensions()) else {
                 // G54-S3e 最終レビュー: カバー抽出器を持たない形式は正常な結果。warning ではなく info。
                 Self.logger.info("entry-image: unsupported format bookID=\(row.id, privacy: .public) path=\(path, privacy: .private)")
@@ -1297,14 +1319,20 @@ public struct LibraryServerCore: Sendable {
             try context.requireEdit()
             let (lib, row) = try await resolver.resolveBook(request, context)
             let body = try await request.decode(as: CoverUpdateRequest.self, context: context)
+            let servedBundles = await dataSource.servedBundleURLs()
             if body.setCoverImageName {
+                // 表紙を作る元を開けない行（パッケージの中）は、記録を変える前に断る（regenerateThumbnail と同じ 400）。
+                if row.path != nil, BookFileGuard.openableURL(for: row, servedBundles: servedBundles) == nil {
+                    throw Self.bookFileNotFound()
+                }
                 var patch = BookPatch()
                 if let name = body.coverImageName { patch.coverImageName = name }
                 else { patch.clearCoverImageName = true }
                 try lib.db.updateBook(id: row.id, patch: patch)
                 try await Self.regenerateThumbnail(
                     bookID: row.id, sourceURLPath: row.path, preferredName: body.coverImageName,
-                    bundleURL: lib.bundleURL, db: lib.db, userExtensions: config.userExtensions())
+                    bundleURL: lib.bundleURL, db: lib.db, userExtensions: config.userExtensions(),
+                    servedBundles: servedBundles)
             }
             if body.setCoverCropRect {
                 try lib.db.updateBookCoverCropRect(id: row.id, json: body.coverCropRect)
@@ -1326,7 +1354,8 @@ public struct LibraryServerCore: Sendable {
             }
             try await Self.regenerateThumbnail(
                 bookID: row.id, sourceURLPath: row.path, preferredName: row.coverImageName,
-                bundleURL: lib.bundleURL, db: lib.db, userExtensions: config.userExtensions())
+                bundleURL: lib.bundleURL, db: lib.db, userExtensions: config.userExtensions(),
+                servedBundles: await dataSource.servedBundleURLs())
             self.notifyBookChanged(lib.uuid, row.id)
             let updated = (try? lib.db.fetchBook(id: row.id)) ?? row
             return makeBookDetailDTO(from: updated)
@@ -1691,12 +1720,15 @@ public struct LibraryServerCore: Sendable {
         api.post("libraries/:lib/maintenance/compress-covers") { request, context in
             try context.requireAdmin()
             let lib = try await resolver.resolveLibrary(request, context)
+            let servedBundles = await dataSource.servedBundleURLs()
             let started = await self.maintenanceRegistry.start(library: lib.uuid, job: "compress-covers") { progress, isCancelled in
                 try await CoverCompression.compressOversizedCovers(
                     db: lib.db, bundleURL: lib.bundleURL,
                     progress: { d, t in progress(d, t) },
                     isCancelled: { await isCancelled() },
-                    userExtensions: self.config.userExtensions()
+                    userExtensions: self.config.userExtensions(),
+                    // 表紙を作る元は、開く前の確かめを通した実体（パッケージの中を指す本は飛ばす）。
+                    sourceURL: { BookFileGuard.openableURL(for: $0, servedBundles: servedBundles) }
                 )
             }
             return started ? HTTPResponse.Status.accepted : HTTPResponse.Status.conflict
@@ -1730,6 +1762,7 @@ public struct LibraryServerCore: Sendable {
             let lib = try await resolver.resolveLibrary(request, context)
             let dto = try await request.decode(as: FullScanStartRequest.self, context: context)
             let mode = try Self.parseFullScanMode(dto.mode)
+            let servedBundles = await dataSource.servedBundleURLs()
             let started = await self.maintenanceRegistry.start(library: lib.uuid, job: "full-scan") { progress, isCancelled in
                 // `isCancelled` は registry の run クロージャ引数として非 escaping で渡ってくるが、
                 // FullIntegrityScanner.scan の isCancelled は @escaping（内部で保持しつつ冊単位・
@@ -1739,8 +1772,10 @@ public struct LibraryServerCore: Sendable {
                 try await withoutActuallyEscaping(isCancelled) { escapableIsCancelled in
                     let report = try await FullIntegrityScanner.scan(
                         database: lib.db, mode: mode,
-                        deps: FullIntegrityScanner.liveDependencies(libraryBundleURL: lib.bundleURL,
-                                                                    userExtensions: self.config.userExtensions()),
+                        deps: Self.checkingStoredPaths(
+                            FullIntegrityScanner.liveDependencies(libraryBundleURL: lib.bundleURL,
+                                                                  userExtensions: self.config.userExtensions()),
+                            servedBundles: servedBundles),
                         progress: { d, t in progress(d, t) },
                         isCancelled: escapableIsCancelled)
                     return report.scanned
@@ -1789,9 +1824,10 @@ public struct LibraryServerCore: Sendable {
             // 共有の口では、さらに許可ルート（監視フォルダ・本の親）より真に下であること。
             // 127.0.0.1 の口（ローカル制御）はルートを見ない。DB には送られた値をそのまま書く。
             let roots: [String]? = config.enableLocalLibraryControl ? nil : allowedRestoreRoots(lib: lib)
+            let servedBundles = await dataSource.servedBundleURLs()
             guard await BookFileGuard.relinkTargetIsAcceptable(
                 newPath: body.newPath, roots: roots,
-                servedBundles: await dataSource.servedBundleURLs(), userExtensions: userExtensions) else {
+                servedBundles: servedBundles, userExtensions: userExtensions) else {
                 throw HTTPError(.forbidden)
             }
             try lib.db.relinkBook(id: bookID, newPath: body.newPath)
@@ -1803,7 +1839,7 @@ public struct LibraryServerCore: Sendable {
                     _ = try? await Self.regenerateThumbnail(
                         bookID: updatedRow.id, sourceURLPath: updatedRow.path,
                         preferredName: updatedRow.coverImageName, bundleURL: lib.bundleURL, db: lib.db,
-                        userExtensions: userExtensions)
+                        userExtensions: userExtensions, servedBundles: servedBundles)
                 }
                 // G26 Codex Important #2: relink 先が破損していると `pageCount` は打ち切り値
                 // （40 ページ本を差し替えたつもりで 13）になる。relink は**まさに**ユーザーが
@@ -1811,7 +1847,8 @@ public struct LibraryServerCore: Sendable {
                 // 記録しない」という規則が最も要る場所で破れる。ビューア/取込経路と同じ
                 // `TruncatedReadPolicy.pageCountToWrite` を通す（nil＝書かない。修復後に
                 // 次回オープンの収束処理が正しい値を入れる）。
-                if let content = try? BookContentFactory.make(for: updatedRow, userExtensions: userExtensions),
+                if let source = BookFileGuard.openableURL(for: updatedRow, servedBundles: servedBundles),
+                   let content = try? BookContentFactory.make(path: source.path, userExtensions: userExtensions),
                    let n = try? await content.pageCount,
                    let pages = TruncatedReadPolicy.pageCountToWrite(
                        livePageCount: n, truncated: await content.damageNote != nil) {
@@ -1822,23 +1859,27 @@ public struct LibraryServerCore: Sendable {
             return HTTPResponse.Status.noContent
         }
         // A2: 重複スキャン（RW・content_hash を計算/キャッシュしグループ返却）。
-        api.post("libraries/:lib/duplicates/scan") { request, context in
+        api.post("libraries/:lib/duplicates/scan") { [dataSource] request, context in
             try context.requireEdit()
             let lib = try await resolver.resolveLibrary(request, context)
             let books = (try? lib.db.fetchAllBooks()) ?? []
+            let servedBundles = await dataSource.servedBundleURLs()
             let fm = FileManager.default
             var sizes: [(id: Int, size: Int64)] = []
             var meta: [Int: (url: URL, size: Int64, mtime: Double)] = [:]
             var missingCount = 0
             for b in books {
-                guard let p = b.path else { continue }
+                guard b.path != nil else { continue }
+                // ライブラリのパッケージの中を指す行は候補にしない（ハッシュを取らない）。読むのは確かめた実体。
+                guard let source = BookFileGuard.openableURL(for: b, servedBundles: servedBundles) else { continue }
+                let p = source.path
                 var isDir: ObjCBool = false
                 guard fm.fileExists(atPath: p, isDirectory: &isDir) else { missingCount += 1; continue }
                 if isDir.boolValue { continue }
                 let attrs = try? fm.attributesOfItem(atPath: p)
                 let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
                 let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-                sizes.append((b.id, size)); meta[b.id] = (URL(fileURLWithPath: p), size, mtime)
+                sizes.append((b.id, size)); meta[b.id] = (source, size, mtime)
             }
             let candidateCount = sizes.count
             let need = DuplicateFinder.idsNeedingHash(sizes: sizes)
@@ -1907,10 +1948,12 @@ public struct LibraryServerCore: Sendable {
             let lib = try await resolver.resolveLibrary(request, context)
             let report = try await QuickIntegrityScanner.scan(
                 database: lib.db,
-                deps: QuickIntegrityScanner.liveDependencies(
-                    archiveExtractor: LibarchiveCoverExtractor(),
-                    folderExtractor: FolderCoverExtractor(),
-                    userExtensions: config.userExtensions()))
+                deps: Self.checkingStoredPaths(
+                    QuickIntegrityScanner.liveDependencies(
+                        archiveExtractor: LibarchiveCoverExtractor(),
+                        folderExtractor: FolderCoverExtractor(),
+                        userExtensions: config.userExtensions()),
+                    servedBundles: await dataSource.servedBundleURLs()))
             // Important fix: 他の ~20 個の変更系ルートと違い、この経路だけ通知が無く、
             // book.pages/file_size を書いても開いている GUI ウィンドウ・SSE クライアントは
             // 再読込するまで空欄のまま残っていた。ページ数はメタデータ単位の変更ではなく
@@ -1984,7 +2027,7 @@ public struct LibraryServerCore: Sendable {
         // 返す pages/:n と食い違い、manifest が advertise した末尾ページが 404 になる回帰があった。
         // 実機 smoke で id=19 のフォルダブックにて再現・詳細は effectiveFileStat のコメント参照）。
         let contentCache = self.contentCache
-        api.get("libraries/:lib/books/:id/manifest") { [config] request, context in
+        api.get("libraries/:lib/books/:id/manifest") { [config, dataSource] request, context in
             let (lib, row) = try await resolver.resolveBook(request, context)
             // G64: `format` はサーバの一覧で決めた種類（archive・image・video・text。新しい値は足さない）。
             // content を作ったのと同じ 1 回のスナップショットで分類する（下の contentAndETag が返す）。
@@ -1992,7 +2035,10 @@ public struct LibraryServerCore: Sendable {
             // （content(for:) の後で独立に bookETag(for: row) を呼び直すと、フォルダ本では
             // その間にディレクトリが変化しうるため、advertise する版と実際の pageCount が
             // 食い違う可能性があった）。
-            let (content, etag, userExtensions) = try await contentCache.contentAndETag(for: row, libraryUUID: lib.uuid)
+            let servedBundles = await dataSource.servedBundleURLs()
+            let (content, etag, userExtensions) = try await notFoundOnInvalidPath {
+                try await contentCache.contentAndETag(for: row, libraryUUID: lib.uuid, servedBundles: servedBundles)
+            }
             // 外部ビューアが本ごとの記録の鍵に使う同一性（ViewerBookIdentity のコメント）。
             let bookIdentity = ViewerBookIdentity.value(libraryUUID: lib.uuid, bookID: row.id, dateAdded: row.dateAdded)
             let pageCount: Int
@@ -2032,11 +2078,14 @@ public struct LibraryServerCore: Sendable {
         // ページ画像（ハンドルキャッシュ経由・ETag + immutable）。
         // 範囲外 → 404 / 範囲内の描画失敗 → 500（BookContentError.renderFailed 分離・4.1a）。
         // ?maxw= が指定された場合は ETag に幅を織り込み、縮小バイトを返す（4.1c）。
-        api.get("libraries/:lib/books/:id/pages/:n") { [config] request, context in
+        api.get("libraries/:lib/books/:id/pages/:n") { [config, dataSource] request, context in
             let (lib, row) = try await resolver.resolveBook(request, context)
             let n = try context.parameters.require("n", as: Int.self)
             // Finding 2: manifest と同じ理由で、content と book 版 ETag を同じ 1 回の stat から得る。
-            let (content, bookVersion, _) = try await contentCache.contentAndETag(for: row, libraryUUID: lib.uuid)
+            let servedBundles = await dataSource.servedBundleURLs()
+            let (content, bookVersion, _) = try await notFoundOnInvalidPath {
+                try await contentCache.contentAndETag(for: row, libraryUUID: lib.uuid, servedBundles: servedBundles)
+            }
             let maxw = request.uri.queryParameters.get("maxw", as: Int.self)
             let etag = maxwETag(bookVersion + "-p\(n)", maxw: maxw)
             if request.headers[.ifNoneMatch] == etag { return Response(status: .notModified) }
@@ -2081,7 +2130,7 @@ public struct LibraryServerCore: Sendable {
         // page 0 は単に 1 ページ目でもあるため、破損本の 1 ページ目を表示しただけで
         // 保存位置が消える（Codex の指摘どおり）。旧クライアントはキーを送らないので
         // 従来どおり保護される（保護しすぎる側に倒れるので安全）。
-        api.post("libraries/:lib/books/:id/progress") { [config, contentCache] request, context in
+        api.post("libraries/:lib/books/:id/progress") { [config, contentCache, dataSource] request, context in
             let (lib, row) = try await resolver.resolveBook(request, context)
             let body = try await request.decode(as: ProgressRequestBody.self, context: context)
             guard body.page >= 0 else { throw HTTPError(.badRequest) }
@@ -2093,7 +2142,8 @@ public struct LibraryServerCore: Sendable {
             var truncated = false
             if TruncatedReadPolicy.truncationAffectsLastPage(
                 currentPage: body.page, storedLastPage: storedLastPage) {
-                if let content = try? await contentCache.content(for: row, libraryUUID: lib.uuid) {
+                if let content = try? await contentCache.content(
+                    for: row, libraryUUID: lib.uuid, servedBundles: await dataSource.servedBundleURLs()) {
                     truncated = await content.damageNote != nil
                 } else {
                     // 中身を開けない（ファイル欠損等）＝打ち切りかどうか確かめられない。
@@ -2213,7 +2263,10 @@ public struct LibraryServerCore: Sendable {
             let body = try await request.decode(as: PageLayoutRequestBody.self, context: context)
             // ページ範囲は下限だけでなく上限も検証する。上限未チェックだと edit 権限で範囲外
             // index の book_page_layout 行を無制限に溜められ、manifest も肥大化する（G17 Codex Medium）。
-            let content = try await self.contentCache.content(for: row, libraryUUID: lib.uuid)
+            let servedBundles = await self.dataSource.servedBundleURLs()
+            let content = try await notFoundOnInvalidPath {
+                try await self.contentCache.content(for: row, libraryUUID: lib.uuid, servedBundles: servedBundles)
+            }
             let pageCount = try await content.pageCount
             guard body.page >= 0, body.page < pageCount else { throw HTTPError(.badRequest) }
             if let mode = body.mode {
@@ -2243,12 +2296,17 @@ public struct LibraryServerCore: Sendable {
             return HTTPResponse.Status.ok
         }
         // 原本ファイルの一括ダウンロード（4.2 オフライン機能の土台・ストリーミングは YAGNI）。
-        api.get("libraries/:lib/books/:id/file") { request, context in
+        api.get("libraries/:lib/books/:id/file") { [config, dataSource] request, context in
             let (_, row) = try await resolver.resolveBook(request, context)
-            guard let path = row.path, FileManager.default.fileExists(atPath: path) else {
+            // 返すのは、確かめた実体が通常のファイルで本として読めるときだけ（パッケージの中・ディレクトリ・
+            // 本として読めないファイルは 404）。content-type と ETag は保存された行から作る。
+            guard let path = row.path,
+                  let source = await BookFileGuard.downloadableURL(
+                      for: row, servedBundles: await dataSource.servedBundleURLs(),
+                      userExtensions: config.userExtensions()) else {
                 throw HTTPError(.notFound)
             }
-            let data = try Data(contentsOf: URL(fileURLWithPath: path))
+            let data = try Data(contentsOf: source)
             var headers = HTTPFields()
             // G48-3: EPUB は application/epub+zip（Web/Mac 双方が MIME で拡張子非依存に判定できるように）。
             headers[.contentType] = (path as NSString).pathExtension.lowercased() == "epub"
@@ -2494,6 +2552,45 @@ public struct LibraryServerCore: Sendable {
     ///   （直下の実装参照）ため、「行が external」は「ファイルが既に存在する」を含意する —
     ///   つまりファイル存在チェックを足しても Important #1 のレースは閉じたままである
     ///   （別クライアントが外部表紙をアップロードした場合、その時点で書き込みも完了済み）。
+    /// 整合性の簡易検査が開く本のパスを、開く前の確かめ（`BookFileGuard.openableURL`）に通す。
+    /// 断られた行は「ファイルが無い」と同じに扱い、開くのは確かめた実体。分類は保存されたパスのまま。
+    static func checkingStoredPaths(_ deps: QuickIntegrityScanner.Dependencies,
+                                    servedBundles: [URL]) -> QuickIntegrityScanner.Dependencies {
+        let openable: @Sendable (String) -> URL? = { BookFileGuard.openableURL(forPath: $0, servedBundles: servedBundles) }
+        return QuickIntegrityScanner.Dependencies(
+            categoryOf: deps.categoryOf,
+            fileExists: { path in openable(path).map { deps.fileExists($0.path) } ?? false },
+            statFile: { path in openable(path).map { deps.statFile($0.path) } ?? (nil, nil) },
+            probe: { url in
+                guard let target = openable(url.path) else { return .failed(reason: "could not open archive") }
+                return await deps.probe(target)
+            },
+            now: deps.now,
+            isUserExtension: deps.isUserExtension)
+    }
+
+    /// 整合性の詳細検査が開く本のパスを、開く前の確かめに通す（簡易検査と同じ扱い）。
+    static func checkingStoredPaths(_ deps: FullIntegrityScanner.Dependencies,
+                                    servedBundles: [URL]) -> FullIntegrityScanner.Dependencies {
+        let openable: @Sendable (String) -> URL? = { BookFileGuard.openableURL(forPath: $0, servedBundles: servedBundles) }
+        return FullIntegrityScanner.Dependencies(
+            categoryOf: deps.categoryOf,
+            fileExists: { path in openable(path).map { deps.fileExists($0.path) } ?? false },
+            statFile: { path in openable(path).map { deps.statFile($0.path) } ?? (nil, nil) },
+            verify: { url, isCancelled in
+                guard let target = openable(url.path) else { throw BookContentError.invalidPath(url.path) }
+                return try await deps.verify(target, isCancelled)
+            },
+            now: deps.now,
+            libraryReachable: deps.libraryReachable,
+            isUserExtension: deps.isUserExtension)
+    }
+
+    /// 本の実ファイルを開けないときの 400（パスが無い・開く前の確かめで断られた）。
+    static func bookFileNotFound() -> HTTPError {
+        HTTPError(.badRequest, message: L10n.text("本の実ファイルが見つかりません"))
+    }
+
     /// `regenerateThumbnail` の結果。G21 followup Codex review #4 の crop クリア判定に使う。
     /// crop（消えた外部画像用に authored された矩形）は「フォールバックで自動表紙を**実際に
     /// 書いた**」ときだけクリアしてよい。抽出失敗や external 保護 no-op では自動表紙が
@@ -2504,22 +2601,25 @@ public struct LibraryServerCore: Sendable {
         case skippedExternal  // 外部表紙へ切り替わり済み＋ファイル現存で no-op（Important #1 レース保護）
     }
 
+    /// `servedBundles`: 配信中のすべての書庫のバンドル（`bundleURL` は常に加える）。表紙を作る元は
+    /// `BookFileGuard.openableURL` で確かめた実体を開き、断られたらパスが無いときと同じ 400 にする。
     @discardableResult
     static func regenerateThumbnail(
         bookID: Int, sourceURLPath: String?, preferredName: String?, bundleURL: URL, db: Database,
         userExtensions: UserExtensionMap = UserExtensionStore.shared.snapshot,
+        servedBundles: [URL] = [],
         simulateRaceBeforeWrite: (@Sendable () async -> Void)? = nil
     ) async throws -> CoverRegenOutcome {
-        guard let path = sourceURLPath else {
-            throw HTTPError(.badRequest, message: L10n.text("本の実ファイルが見つかりません"))
+        guard let path = sourceURLPath,
+              let sourceURL = BookFileGuard.openableURL(forPath: path, servedBundles: servedBundles + [bundleURL]) else {
+            throw bookFileNotFound()
         }
-        let sourceURL = URL(fileURLWithPath: path)
         let data: Data
         do {
             data = try await CoverRefresher.extractCoverData(sourceURL: sourceURL, preferredName: preferredName,
                                                              userExtensions: userExtensions)
         } catch CoverRefreshError.unsupportedFormat {
-            let ext = sourceURL.pathExtension
+            let ext = (path as NSString).pathExtension
             throw HTTPError(.badRequest, message: L10n.format("この形式（.%@）は表紙を自動生成できません", ext.isEmpty ? "?" : ext))
         } catch CoverRefreshError.noCoverImage {
             throw HTTPError(.badRequest, message: L10n.text("この本には表紙画像がありません"))
@@ -2555,6 +2655,15 @@ public struct LibraryServerCore: Sendable {
         // G55: 名前は保存値のまま送る（訳さない）。Accept-Language で JSON が変わらないように。
         let presetDTOs = presets.map { FilenameFormatPresetDTO(id: $0.id, name: $0.storedOrFormatName) }
         return WatchConfigDTO(enabled: enabled, folders: folderDTOs, presets: presetDTOs)
+    }
+}
+
+/// 行のパスを開けない（開く前の確かめで断られた・原本が無い）ときの `BookContentError.invalidPath` を 404 にする。
+private func notFoundOnInvalidPath<T: Sendable>(_ body: () async throws -> T) async throws -> T {
+    do {
+        return try await body()
+    } catch BookContentError.invalidPath(_) {
+        throw HTTPError(.notFound)
     }
 }
 
