@@ -304,4 +304,28 @@ struct RelinkEndpointTests {
         let lib = fixture.servedLibrary()
         #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: 1, to: "/x.zip", token: "R") == .forbidden)
     }
+
+    /// 配信中の別の書庫のバンドル（拡張子の無いディレクトリ）の中も、パッケージとして断る。
+    @Test func relinkRejectsServedBundleWithoutPackageExtension() async throws {
+        let fixture = try TestLibraryFixture(name: "RelinkServedPlain", bookCount: 0)
+        defer { fixture.cleanup() }
+        let watched = fixture.outsideDirectory.appendingPathComponent("W")
+        let plainBundle = watched.appendingPathComponent("plain-bundle")
+        let image = plainBundle.appendingPathComponent("page.png")
+        try writeImage(image)
+        try setWatchedFolders(fixture, [watched])
+        let oldURL = fixture.outsideDirectory.appendingPathComponent("old.zip")
+        let bookID = try insertBook(fixture, path: oldURL)
+        let lib = fixture.servedLibrary()
+        let other = ServedLibrary(uuid: UUID().uuidString, name: "plain", bundleURL: plainBundle,
+                                  db: fixture.db, isLocked: false)
+        let app = LibraryServerCore(
+            config: fixture.openConfig(adminTier: true),
+            dataSource: StaticLibraryDataSource(libraries: [lib, other])
+        ).buildApplication()
+        #expect(try await relink(app, lib: lib, bookID: bookID, to: image.path) == .forbidden)
+        #expect(try fixture.db.fetchBook(id: bookID)?.path == oldURL.path)
+        // Served only as this library, the same image is accepted.
+        #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: bookID, to: image.path) == .noContent)
+    }
 }

@@ -102,8 +102,9 @@ private final class SwitchBox: @unchecked Sendable {
 }
 
 /// 閉じた口（既定の config）と 127 の口（`enableLocalLibraryControl`）での、ファイルの場所を指定する 4 本の道。
+extension PathOperationsGateTests {
 @Suite("Path operations on each listener")
-struct PathOperationsListenerTests {
+struct Listeners {
     private struct Reply { let status: HTTPResponse.Status; let code: String?; let body: Data }
 
     private func core(_ fixture: TestLibraryFixture, open: Bool = false, local: Bool = false,
@@ -337,4 +338,5 @@ struct PathOperationsListenerTests {
         #expect(reply.status == .ok)
         #expect(try fx.db.fetchAllBooks().count == 1)
     }
+}
 }
