@@ -1321,9 +1321,9 @@ public struct LibraryServerCore: Sendable {
             let body = try await request.decode(as: CoverUpdateRequest.self, context: context)
             let servedBundles = await dataSource.servedBundleURLs()
             if body.setCoverImageName {
-                // 表紙を作る元を開けない行（パッケージの中）は、記録を変える前に断る（regenerateThumbnail と同じ 400）。
+                // 表紙を作る元を開けない行（パッケージの中）は、記録を変える前に 404 で断る（regenerateThumbnail と同じ）。
                 if row.path != nil, BookFileGuard.openableURL(for: row, servedBundles: servedBundles) == nil {
-                    throw Self.bookFileNotFound()
+                    throw HTTPError(.notFound)
                 }
                 var patch = BookPatch()
                 if let name = body.coverImageName { patch.coverImageName = name }
@@ -2586,11 +2586,6 @@ public struct LibraryServerCore: Sendable {
             isUserExtension: deps.isUserExtension)
     }
 
-    /// 本の実ファイルを開けないときの 400（パスが無い・開く前の確かめで断られた）。
-    static func bookFileNotFound() -> HTTPError {
-        HTTPError(.badRequest, message: L10n.text("本の実ファイルが見つかりません"))
-    }
-
     /// `regenerateThumbnail` の結果。G21 followup Codex review #4 の crop クリア判定に使う。
     /// crop（消えた外部画像用に authored された矩形）は「フォールバックで自動表紙を**実際に
     /// 書いた**」ときだけクリアしてよい。抽出失敗や external 保護 no-op では自動表紙が
@@ -2602,7 +2597,7 @@ public struct LibraryServerCore: Sendable {
     }
 
     /// `servedBundles`: 配信中のすべての書庫のバンドル（`bundleURL` は常に加える）。表紙を作る元は
-    /// `BookFileGuard.openableURL` で確かめた実体を開き、断られたらパスが無いときと同じ 400 にする。
+    /// `BookFileGuard.openableURL` で確かめた実体を開く。パスが無ければ 400、確かめで断られたら 404。
     @discardableResult
     static func regenerateThumbnail(
         bookID: Int, sourceURLPath: String?, preferredName: String?, bundleURL: URL, db: Database,
@@ -2610,9 +2605,11 @@ public struct LibraryServerCore: Sendable {
         servedBundles: [URL] = [],
         simulateRaceBeforeWrite: (@Sendable () async -> Void)? = nil
     ) async throws -> CoverRegenOutcome {
-        guard let path = sourceURLPath,
-              let sourceURL = BookFileGuard.openableURL(forPath: path, servedBundles: servedBundles + [bundleURL]) else {
-            throw bookFileNotFound()
+        guard let path = sourceURLPath else {
+            throw HTTPError(.badRequest, message: L10n.text("本の実ファイルが見つかりません"))
+        }
+        guard let sourceURL = BookFileGuard.openableURL(forPath: path, servedBundles: servedBundles + [bundleURL]) else {
+            throw HTTPError(.notFound)
         }
         let data: Data
         do {

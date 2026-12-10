@@ -96,6 +96,31 @@ struct StoredPathGuardTests {
         }
     }
 
+    /// 行が配信中の別の書庫の中の画像を指していると、表紙の作り直しと表紙の指定は 404 で、何も書かない。
+    @Test func coverRoutesRefuseRowInsidePackage() async throws {
+        let a = try TestLibraryFixture(name: "CoverPkgA", bookCount: 0)
+        let b = try TestLibraryFixture(name: "CoverPkgB", bookCount: 1)
+        defer { a.cleanup(); b.cleanup() }
+        try b.addLargeCover(bookID: 1)
+        let image = b.bundleURL.appendingPathComponent("Thumbnails/1/thumbnail.jpg")
+        let bookID = try insertRow(a, path: image.path)
+        let libA = a.servedLibrary()
+        let app = app([libA, b.servedLibrary()])
+        let base = "/api/v1/libraries/\(libA.uuid)/books/\(bookID)"
+        #expect(try await status(app, base + "/cover/regenerate", method: .post) == .notFound)
+        let body = ByteBuffer(bytes: try JSONEncoder().encode(
+            CoverUpdateRequest(coverImageName: "thumbnail.jpg", setCoverImageName: true)))
+        let putStatus = try await app.test(.router) { client in
+            try await client.execute(uri: base + "/cover", method: .put,
+                                     headers: [.authorization: "Bearer W", .contentType: "application/json"],
+                                     body: body) { response in response.status }
+        }
+        #expect(putStatus == .notFound)
+        #expect(try a.db.fetchBook(id: bookID)?.coverImageName == nil)
+        let thumb = a.bundleURL.appendingPathComponent("Thumbnails/\(bookID)/thumbnail.jpg")
+        #expect(!FileManager.default.fileExists(atPath: thumb.path))
+    }
+
     /// 監視フォルダの中のふつうの本（cbz・EPUB・PDF・フォルダ本）は、どの読み出しの道でも今どおり読める。
     /// 置き場は `/tmp`（リンクを通る綴り）の下で、さらにリンクしたディレクトリを通る綴りの行も読める。
     @Test func ordinaryBooksStillServeOnAllRoutes() async throws {
