@@ -38,8 +38,24 @@ _SEARCH_ERROR_TAIL = re.compile(r" \[(?P<code>[a-z_]+)\]\s*\Z")
 _SEARCH_ERROR_PREFIX = re.compile(r"^(?:エラー|Error): ", re.MULTILINE)  # l10n:ignore parses the CLI's Japanese error prefix; never shown
 
 
+# `rm` prints one line per id it couldn't remove (`L10n.format("エラー (id=%lld): %@", …)`), so a single call can
+# report several ids; each line is rewritten on its own and the other lines are kept as they are.
+_PER_ID_ERROR_LINE = re.compile(r"^(?:エラー|Error) \(id=(?P<id>\d+)\): .* \[(?P<code>[a-z_]+)\]$", re.MULTILINE)  # l10n:ignore parses the CLI's Japanese error prefix; never shown
+
+
+def _english_per_id_line(m: re.Match) -> str:
+    """Rebuild one per-id error line in English when its code is known; otherwise keep it unchanged."""
+    code = m.group("code")
+    text = _SEARCH_QUERY_ERRORS.get(code)
+    if text is None or code in ("invalid_pattern", "unknown_field"):
+        return m.group(0)
+    return f"Error (id={m.group('id')}): {text} [{code}]"
+
+
 def _english_search_error(stderr: str) -> str:
-    """Rewrite a regex search error to English using its trailing code; anything else is returned unchanged."""
+    """Rewrite a coded CLI error to English using its code; anything else is returned unchanged."""
+    if _PER_ID_ERROR_LINE.search(stderr):
+        return _PER_ID_ERROR_LINE.sub(_english_per_id_line, stderr)
     tail = _SEARCH_ERROR_TAIL.search(stderr)
     if not tail or tail.group("code") not in _SEARCH_QUERY_ERRORS:
         return stderr

@@ -918,10 +918,46 @@ def test_add_error_does_not_use_stdout(monkeypatch):
     ("trash_not_acceptable", "This book's file can't be moved to the Trash."),
 ])
 def test_refusal_codes_are_english(monkeypatch, code, text):
+    # The line shape `relink` prints (one error for the whole call).
     _fake_failing_run(monkeypatch, f"エラー: x [{code}]\n")
     with pytest.raises(cli.StacknestError) as e:
         cli.run(["relink", "--json"])
     assert e.value.stderr == f"{text} [{code}]"
+
+
+_TRASH_TEXT = "This book's file can't be moved to the Trash."
+
+
+@pytest.mark.parametrize("prefix", ["エラー", "Error"])
+def test_rm_refusal_line_is_english_and_keeps_the_id(monkeypatch, prefix):
+    # The line shape `rm` prints for each id it couldn't remove, in either CLI language.
+    _fake_failing_run(monkeypatch, f"{prefix} (id=5): この本のファイルはゴミ箱へ送れません [trash_not_acceptable]\n",
+                      returncode=1)
+    with pytest.raises(cli.StacknestError) as e:
+        cli.run(["rm", "--json", "--trash", "5"])
+    assert e.value.stderr == f"Error (id=5): {_TRASH_TEXT} [trash_not_acceptable]\n"
+    assert "ゴミ箱" not in str(e.value)
+
+
+@pytest.mark.parametrize("prefix", ["エラー", "Error"])
+def test_rm_refusal_lines_for_two_ids_are_all_kept(monkeypatch, prefix):
+    stderr = (f"{prefix} (id=5): この本のファイルはゴミ箱へ送れません [trash_not_acceptable]\n"
+              f"{prefix} (id=7): HTTP 404: x\n"
+              f"{prefix} (id=9): This book's file can't be sent to the Trash. [trash_not_acceptable]\n")
+    _fake_failing_run(monkeypatch, stderr, returncode=1)
+    with pytest.raises(cli.StacknestError) as e:
+        cli.run(["rm", "--json", "--trash", "5", "7", "9"])
+    assert e.value.stderr == (f"Error (id=5): {_TRASH_TEXT} [trash_not_acceptable]\n"
+                              f"{prefix} (id=7): HTTP 404: x\n"
+                              f"Error (id=9): {_TRASH_TEXT} [trash_not_acceptable]\n")
+
+
+def test_rm_line_with_an_unknown_code_is_unchanged(monkeypatch):
+    stderr = "エラー (id=5): x [some_other_code]\n"
+    _fake_failing_run(monkeypatch, stderr, returncode=1)
+    with pytest.raises(cli.StacknestError) as e:
+        cli.run(["rm", "--json", "5"])
+    assert e.value.stderr == stderr
 
 
 # --- unlock and per-library tokens ---
