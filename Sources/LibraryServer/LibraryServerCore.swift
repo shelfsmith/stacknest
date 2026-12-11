@@ -2263,10 +2263,20 @@ public struct LibraryServerCore: Sendable {
             // グラントで認証した接続なら、そのグラントに結び付ける（グラントの削除で失効・作者の決定）。
             // 固定トークンの経路（grantID == "legacy"）は結び付けない。
             let issuedByGrantID: String? = context.grantID == "legacy" ? nil : context.grantID
+            // Fixed-token connections are counted per presented token; grants per grant id.
+            let issuerBucket: String?
+            if context.grantID == "legacy" {
+                let header = request.headers[.authorization] ?? ""
+                let presented = header.hasPrefix("Bearer ") ? String(header.dropFirst("Bearer ".count)) : header
+                issuerBucket = ViewerTokenStore.fixedTokenBucket(presented)
+            } else {
+                issuerBucket = nil
+            }
             // 本の印に結び付ける（本の番号が使い回されても、別の本には効かない・Codex P1）。
             let issued = viewerTokens.issue(
                 libraryUUID: lib.uuid, bookID: row.id, bookStamp: ViewerTokenRecord.bookStamp(dateAdded: row.dateAdded),
-                issuer: issuer, lockCredential: lockCredential, issuedByGrantID: issuedByGrantID)
+                issuer: issuer, lockCredential: lockCredential, issuedByGrantID: issuedByGrantID,
+                issuerBucket: issuerBucket)
             // 発行したトークンは共有キャッシュ・ブラウザに残さない。
             return EditedResponse(
                 headers: [.cacheControl: "no-store"],

@@ -224,9 +224,9 @@ struct ViewerTokenStoreTests {
     }
 }
 
-/// 本の鍵は（発行した口・発行した grant・書庫・本・中継）ごとに 8 本、発行者（発行した口・発行した grant・
-/// 中継か）ごとに 128 本、全体で 1024 本まで持つ。超えて出すと、その単位でいちばん古い鍵から無効になる。
-@Suite("Viewer tokens are capped per unit and overall")
+/// 本の鍵は（発行者・書庫・本・中継）ごとに 8 本、発行者ごとに 128 本、全体で 1024 本まで持つ。
+/// 超えて出すと、その単位でいちばん古い鍵から無効になる。
+@Suite("Viewer tokens are capped per unit, per issuer and overall")
 struct ViewerTokenLimitTests {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
@@ -317,6 +317,59 @@ struct ViewerTokenLimitTests {
         #expect(isValid(store, issued[cap]))
         for o in others { #expect(isValid(store, o)) }
         #expect(store.allRecords().filter { $0.issuedByGrantID == "ga" }.count == cap)
+    }
+
+    /// 固定トークンで出した鍵は、提示したトークンごとの組で数える。読み取りの固定トークンで 129 本出しても、
+    /// 編集の固定トークンで出した鍵とアプリが手元で出した鍵は残る。
+    @Test func fixedTokenIssuanceIsCountedPerPresentedToken() {
+        let temp = TemporaryDefaults("viewer-token-cap-fixed"); defer { temp.remove() }
+        let store = ViewerTokenStore(defaults: temp.defaults)
+        let readBucket = ViewerTokenStore.fixedTokenBucket("READ-FIXED")
+        let editBucket = ViewerTokenStore.fixedTokenBucket("EDIT-FIXED")
+        let fromEdit = store.issue(libraryUUID: "LIB-1", bookID: 1, issuer: .localEndpoint, lockCredential: nil,
+                                   issuerBucket: editBucket, now: t0)
+        let fromApp = store.issue(libraryUUID: "LIB-1", bookID: 1, issuer: .localEndpoint, lockCredential: nil, now: t0)
+        let cap = ViewerTokenStore.maxTokensPerPrincipal
+        var fromRead: [IssuedViewerToken] = []
+        for i in 0...cap {
+            fromRead.append(store.issue(libraryUUID: "LIB-1", bookID: i + 1, issuer: .localEndpoint,
+                                        lockCredential: nil, issuerBucket: readBucket, now: t0))
+        }
+        #expect(store.lookup(token: fromRead[0].token, issuer: .localEndpoint, now: t0) == .unknown)
+        #expect(isValid(store, fromRead[1]))
+        #expect(isValid(store, fromEdit))
+        #expect(isValid(store, fromApp))
+        #expect(fromRead[0].record.issuerBucket == readBucket)
+        #expect(!readBucket.contains("READ-FIXED"))
+    }
+
+    /// 発行者の組を持たない前のビルドの記録も読め、アプリが手元で出した鍵と同じ組で数える。
+    @Test func recordsWithoutIssuerBucketLoadAsTheAppBucket() throws {
+        let temp = TemporaryDefaults("viewer-token-cap-legacy-records"); defer { temp.remove() }
+        let seed = ViewerTokenStore(defaults: temp.defaults)
+        let old = seed.issue(libraryUUID: "LIB-1", bookID: 1, issuer: .localEndpoint, lockCredential: nil, now: t0)
+        // Strip the new key to mimic a record saved by an earlier build.
+        let raw = try #require(temp.defaults.data(forKey: ViewerTokenStore.defaultsKey))
+        var array = try #require(try JSONSerialization.jsonObject(with: raw) as? [[String: Any]])
+        array = array.map { var d = $0; d.removeValue(forKey: "issuerBucket"); return d }
+        #expect(!String(decoding: try JSONSerialization.data(withJSONObject: array), as: UTF8.self)
+            .contains("issuerBucket"))
+        temp.defaults.set(try JSONSerialization.data(withJSONObject: array), forKey: ViewerTokenStore.defaultsKey)
+
+        let store = ViewerTokenStore(defaults: temp.defaults, maxTokensPerUnit: 8, maxTokensPerPrincipal: 2,
+                                     maxTokens: 100)
+        #expect(isValid(store, old))
+        #expect(store.record(id: old.record.id)?.issuerBucket == nil)
+        // A fixed-token issuer does not displace it; the app bucket does.
+        for i in 0..<3 {
+            _ = store.issue(libraryUUID: "LIB-1", bookID: i + 2, issuer: .localEndpoint, lockCredential: nil,
+                            issuerBucket: ViewerTokenStore.fixedTokenBucket("READ-FIXED"), now: t0)
+        }
+        #expect(isValid(store, old))
+        for i in 0..<2 {
+            _ = store.issue(libraryUUID: "LIB-1", bookID: i + 10, issuer: .localEndpoint, lockCredential: nil, now: t0)
+        }
+        #expect(store.lookup(token: old.token, issuer: .localEndpoint, now: t0) == .unknown)
     }
 
     /// この Mac の口の本の鍵が発行者の上限に達しても、中継の鍵は別の組なので消えない（逆も同じ）。

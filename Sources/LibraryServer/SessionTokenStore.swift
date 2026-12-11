@@ -46,20 +46,20 @@ actor SessionTokenStore {
                                expiresAt: now() + ttl)
         nextSequence += 1
         // Keep only the newest tokens of this bucket.
-        let ofGrant = entries.filter { $0.value.bucket == bucket }
-        if ofGrant.count > Self.maxTokensPerGrant {
-            let oldest = ofGrant.sorted { $0.value.sequence < $1.value.sequence }
-                .prefix(ofGrant.count - Self.maxTokensPerGrant)
+        let inBucket = entries.filter { $0.value.bucket == bucket }
+        if inBucket.count > Self.maxTokensPerGrant {
+            let oldest = inBucket.sorted { $0.value.sequence < $1.value.sequence }
+                .prefix(inBucket.count - Self.maxTokensPerGrant)
             for (key, _) in oldest { entries.removeValue(forKey: key) }
         }
         return token
     }
 
-    /// 上限を数える組。grant の接続は grant の id。固定トークンの接続（`"legacy"`）は、どの固定トークンかで
-    /// 分ける（読み取りの鍵の発行が編集の鍵のセッションを押し出さないように）。鍵の平文ではなく、ハッシュの先頭を使う。
+    /// 上限を数える組。grant の接続は grant の id ごと、固定トークンの接続（`"legacy"`）は提示したトークンごとに数える
+    /// （組の名前は `ViewerTokenStore.fixedTokenBucket(_:)`。平文は持たない）。
     static func bucket(grantToken: String, grantID: String) -> String {
         guard grantID == "legacy" else { return "grant:" + grantID }
-        return "legacy:" + ViewerTokenStore.hash(grantToken).prefix(16)
+        return ViewerTokenStore.fixedTokenBucket(grantToken)
     }
 
     /// 有効なら元の grant token を返す。期限切れ／未知は nil。

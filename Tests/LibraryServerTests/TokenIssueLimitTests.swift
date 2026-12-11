@@ -94,6 +94,45 @@ struct TokenIssueLimitTests {
         #expect(await core.sessionTokenStore.resolve(try #require(fromA.last)) == "GA")
     }
 
+    // MARK: - 本の鍵の発行者の組
+
+    /// 固定トークンで出した本の鍵は、提示したトークンごとの組を記録する（グラントで出したものは記録しない）。
+    @Test func viewerTokenIssuanceRecordsTheFixedTokenBucket() async throws {
+        let epoch = Date(timeIntervalSince1970: 0)
+        let grants = [Grant(id: "ga", label: "a", token: "GA", tier: .read, scope: .all, createdAt: epoch)]
+        let fx = try TestLibraryFixture(name: "CAP2", bookCount: 0); defer { fx.cleanup() }
+        let (bookID, _) = try fx.addFolderBook(imageCount: 1)
+        let lib = fx.servedLibrary()
+        let temp = TemporaryDefaults("viewer-token-issuer-bucket"); defer { temp.remove() }
+        let store = ViewerTokenStore(defaults: temp.defaults)
+        func issue(_ config: LibraryServerConfig, _ bearers: [String]) async throws {
+            let app = LibraryServerCore(config: config, dataSource: StaticLibraryDataSource(libraries: [lib]))
+                .buildApplication()
+            try await app.test(.router) { client in
+                for bearer in bearers {
+                    try await client.execute(uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/viewer-token",
+                                             method: .post, headers: [.authorization: "Bearer \(bearer)"]) { r in
+                        #expect(r.status == .ok)
+                    }
+                }
+            }
+        }
+        // Fixed tokens are accepted only without grants; grants use a separate server.
+        try await issue(.init(port: 0, token: "RD-FIXED", editToken: "ED-FIXED", viewerTokens: store),
+                        ["RD-FIXED", "ED-FIXED"])
+        try await issue(.init(port: 0, token: "unused", grantsProvider: { grants }, viewerTokens: store), ["GA"])
+        let records = store.allRecords()
+        try #require(records.count == 3)
+        #expect(records[0].issuerBucket == ViewerTokenStore.fixedTokenBucket("RD-FIXED"))
+        #expect(records[1].issuerBucket == ViewerTokenStore.fixedTokenBucket("ED-FIXED"))
+        #expect(records[0].issuerBucket != records[1].issuerBucket)
+        #expect(records[2].issuerBucket == nil)
+        #expect(records[2].issuedByGrantID == "ga")
+        for r in records { #expect(!(r.issuerBucket ?? "").contains("FIXED")) }
+        #expect(ViewerTokenStore.fixedTokenBucket("RD-FIXED")
+                == SessionTokenStore.bucket(grantToken: "RD-FIXED", grantID: "legacy"))
+    }
+
     // MARK: - 書庫の鍵
 
     @Test func libraryCapIs128PerPrincipalAndLibrary() {

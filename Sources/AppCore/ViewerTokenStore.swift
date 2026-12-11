@@ -45,6 +45,10 @@ public struct ViewerTokenRecord: Codable, Sendable, Equatable {
     /// G60 v3: 初めて認証に通った日時（まだなら nil）。一度書いたら変えない（spec §5.7）。
     /// v2 で保存した記録にはこのキーが無いので、既定 nil の `var` にして合成のデコードで読めるようにする。
     public internal(set) var firstUsedAt: Date? = nil
+    /// 固定トークンの接続で発行したときの、発行者の組（`ViewerTokenStore.fixedTokenBucket(_:)`。秘密ではない）。
+    /// グラントで発行したもの・アプリが手元で出したもの・この項目より前に保存した記録は nil。
+    /// 発行者ごとの上限を数えるのに使う。
+    public internal(set) var issuerBucket: String? = nil
     /// G60 v3: 初めて通った要求の名乗り（`X-StackNest-Viewer`・`StackNestViewerIdentification.sanitizeForStorage` 済み）。無ければ nil。
     public internal(set) var viewer: String? = nil
 
@@ -103,12 +107,12 @@ public final class ViewerTokenStore: @unchecked Sendable {
     /// 有効期限（30 日）。
     public static let lifetime: TimeInterval = 30 * 24 * 60 * 60
     public static let shared = ViewerTokenStore()
-    /// 1 つの単位（発行した口・発行した grant・書庫・本・中継）が同時に持てる鍵の数。
-    /// 超えて発行したら、その単位のいちばん古い鍵を消す。中継の鍵は書庫・本が見張りの値で共通なので、
-    /// 中継ごとに別の単位になり、実質は全体の上限だけが掛かる。
+    /// 1 つの単位（発行者・書庫・本・中継）が同時に持てる鍵の数。超えて発行したら、その単位のいちばん古い鍵を消す。
+    /// 中継の鍵は書庫・本が見張りの値で共通なので、中継ごとに別の単位になる。
     public static let maxTokensPerUnit = 8
-    /// 1 つの発行者（発行した口と発行した grant の組。中継の鍵はそれだけで別の組）が、すべての本を通して
-    /// 同時に持てる鍵の数。超えて発行したら、その発行者のいちばん古い鍵を消す（ほかの発行者の鍵は消さない）。
+    /// 1 つの発行者が、すべての本を通して同時に持てる鍵の数。超えて発行したら、その発行者のいちばん古い鍵を消す。
+    /// 発行者は、発行した口と次の組: グラントで発行したものはグラントの id、固定トークンで発行したものは
+    /// 提示したトークン（`issuerBucket`）、アプリが手元で出した本の鍵、中継の鍵（中継の鍵どうしで 1 つの組）。
     public static let maxTokensPerPrincipal = 128
     /// 保存先全体で持てる鍵の数（多くの発行者が埋めたときの歯止め）。超えて発行したら、全体でいちばん古い鍵を消す。
     public static let maxTokens = 1024
@@ -139,6 +143,11 @@ public final class ViewerTokenStore: @unchecked Sendable {
         }
     }
 
+    /// 固定トークンの接続の組の名前。提示したトークンの SHA-256 の先頭 16 桁に接頭辞を付けたもの（平文は持たない）。
+    public static func fixedTokenBucket(_ token: String) -> String {
+        "legacy:" + hash(token).prefix(16)
+    }
+
     /// トークンの SHA-256（16 進・小文字）。
     public static func hash(_ token: String) -> String {
         SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -155,12 +164,14 @@ public final class ViewerTokenStore: @unchecked Sendable {
     /// - Parameter issuedByGrantID: 発行した接続のグラントの id。グラントに結び付けないなら nil。
     /// - Parameter relayID: 中継の鍵なら、その中継の id（`ViewerRelayRegistry.register` の戻り値）。本の鍵は nil。
     /// - Parameter bookStamp: 本の鍵なら、その本の印（`ViewerTokenRecord.bookStamp(dateAdded:)`）。無い本の鍵は本の道を通らない。
+    /// - Parameter issuerBucket: 固定トークンの接続で発行するなら `fixedTokenBucket(_:)` の値。ほかは nil。
     public func issue(libraryUUID: String, bookID: Int, bookStamp: String? = nil, issuer: ViewerTokenIssuer,
                       lockCredential: String?, issuedByGrantID: String? = nil,
+                      issuerBucket: String? = nil,
                       relayID: String? = nil,
                       now: Date = Date()) -> IssuedViewerToken {
         let token = ServerPreferences.generateToken()
-        let record = ViewerTokenRecord(
+        var record = ViewerTokenRecord(
             id: UUID().uuidString,
             tokenHash: Self.hash(token),
             libraryUUID: libraryUUID,
@@ -172,6 +183,7 @@ public final class ViewerTokenStore: @unchecked Sendable {
             issuedByGrantID: issuedByGrantID,
             relayID: relayID,
             bookStamp: bookStamp)
+        record.issuerBucket = issuerBucket
         lock.withLock {
             records.removeAll { $0.expiresAt <= now }
             // `records` is kept in issue order, so the front is the oldest.
@@ -260,27 +272,29 @@ public final class ViewerTokenStore: @unchecked Sendable {
 
     /// 上限を数える単位。
     private struct Unit: Equatable {
-        let issuer: ViewerTokenIssuer
-        let grantID: String?
+        let principal: Principal
         let libraryUUID: String
         let bookID: Int
         let relayID: String?
     }
 
     private static func unit(of record: ViewerTokenRecord) -> Unit {
-        Unit(issuer: record.issuer, grantID: record.issuedByGrantID, libraryUUID: record.libraryUUID,
+        Unit(principal: principal(of: record), libraryUUID: record.libraryUUID,
              bookID: record.bookID, relayID: record.relayID)
     }
 
     /// 発行者ごとの上限を数える単位。中継の鍵は、同じ口の本の鍵とは別の組にする。
+    /// `issuerBucket` が無い記録（アプリが手元で出したもの・前のビルドで保存したもの）は、グラントの無い同じ組。
     private struct Principal: Equatable {
         let issuer: ViewerTokenIssuer
         let grantID: String?
+        let issuerBucket: String?
         let isRelay: Bool
     }
 
     private static func principal(of record: ViewerTokenRecord) -> Principal {
-        Principal(issuer: record.issuer, grantID: record.issuedByGrantID, isRelay: record.relayID != nil)
+        Principal(issuer: record.issuer, grantID: record.issuedByGrantID, issuerBucket: record.issuerBucket,
+                  isRelay: record.relayID != nil)
     }
 
     /// `matches` に当たる記録が `keeping` 件を超えていたら、古いものから消して `keeping` 件にする。
