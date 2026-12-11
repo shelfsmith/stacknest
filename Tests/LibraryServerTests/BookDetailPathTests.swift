@@ -81,6 +81,7 @@ struct BookDetailPathTests {
             #expect(status == .ok)
             #expect(detail?.path == nil)
             #expect(!text.contains(stored))
+            #expect(!text.contains(stored.replacingOccurrences(of: "/", with: "\\/")))
             #expect(detail?.filename == "three_pages.zip")
         }
     }
@@ -123,6 +124,7 @@ struct BookDetailPathTests {
                 #expect(status == .ok)
                 #expect(detail?.path == nil)
                 #expect(!text.contains(stored))
+                #expect(!text.contains(stored.replacingOccurrences(of: "/", with: "\\/")))
             }
             // 同じ口の admin のグラントには返す（この形で path を載せる設定になっていることの確かめ）。
             let (status, detail, _) = try await getDetail(client, lib, id, token: "GA")
@@ -175,6 +177,8 @@ struct BookDetailPathTests {
                 #expect(status == .ok, "\(name)")
                 #expect(detail != nil && detail?.path == nil, "\(name)")
                 #expect(!text.contains(stored), "\(name)")
+                #expect(!text.contains(stored.replacingOccurrences(of: "/", with: "\\/")), "\(name)")
+                #expect(!text.contains("\"path\""), "\(name)")
             }
         }
     }
@@ -190,6 +194,8 @@ struct BookDetailPathTests {
                 #expect(status == .ok, "\(name)")
                 #expect(detail != nil && detail?.path == nil, "\(name)")
                 #expect(!text.contains(stored), "\(name)")
+                #expect(!text.contains(stored.replacingOccurrences(of: "/", with: "\\/")), "\(name)")
+                #expect(!text.contains("\"path\""), "\(name)")
             }
         }
     }
@@ -202,9 +208,11 @@ struct BookDetailPathTests {
         let stored = try #require(try fixture.db.fetchBook(id: id)?.path)
         let lib = fixture.servedLibrary()
         try await app(lib, localControl: true, adminTier: true).test(.router) { client in
-            for (name, status, detail, _) in try await mutationReplies(client, lib, id, token: "W") {
+            for (name, status, detail, text) in try await mutationReplies(client, lib, id, token: "W") {
                 #expect(status == .ok, "\(name)")
                 #expect(detail?.path == stored, "\(name)")
+                // The reply escapes "/" as "\/"; the checks above look for this form.
+                #expect(text.contains(stored.replacingOccurrences(of: "/", with: "\\/")), "\(name)")
             }
         }
     }

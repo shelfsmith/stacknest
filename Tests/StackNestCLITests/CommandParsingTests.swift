@@ -103,6 +103,31 @@ struct RelinkNewPathTests {
     }
 }
 
+@Suite("add の空のパス")
+struct AddEmptyPathTests {
+    @Test(arguments: [[""], ["a.zip", ""]])
+    func emptyPathIsAValidationError(_ paths: [String]) {
+        do {
+            _ = try Stacknest.parseAsRoot(["add", "--"] + paths)
+            Issue.record("expected a validation error for an empty path")
+        } catch {
+            #expect(Stacknest.exitCode(for: error) == .validationFailure)
+        }
+    }
+
+    @Test func emptyPathSendsNoRequest() throws {
+        let server = try RedirectingServer(redirectPath: "/unused")
+        defer { server.stop() }
+        try #require(server.port != 0)
+        #expect(throws: (any Error).self) {
+            var cmd = try Stacknest.parseAsRoot(["add", "--url", "http://127.0.0.1:\(server.port)",
+                                                 "--token", "t", "--", ""])
+            try cmd.run()
+        }
+        #expect(server.paths.isEmpty)
+    }
+}
+
 @Suite("コマンド行の秘密の警告")
 struct SecretArgumentWarningTests {
     @Test(arguments: [

@@ -26,6 +26,13 @@ struct TerminalSafeTests {
         }
     }
 
+    @Test func fullScanModeErrorDropsControlCharacters() {
+        L10nLang.$requestOverride.withValue(.ja) {
+            let line = fullScanModeErrorLine("x\u{1B}]2;t\u{07}\u{9B}y")
+            #expect(line == "エラー: --mode は unchecked/all/damaged のいずれかです（指定値: x]2;ty）\n")
+        }
+    }
+
     @Test func singleLineTurnsLineBreaksIntoSpaces() {
         #expect(terminalSafe("a\nb") == "a b")
         #expect(terminalSafe("a\rb") == "a b")

@@ -292,6 +292,11 @@ struct Add: ParsableCommand {
     @Option(name: .long, help: ArgumentHelp(L10n.text("取り込みプリセット ID")))
     var preset: String?
 
+    /// 空のパスは今の作業フォルダに広がるので、要求を出す前に断る。
+    func validate() throws {
+        if paths.contains(where: \.isEmpty) { throw ValidationError(L10n.text("空のパスは追加できません")) }
+    }
+
     func run() throws {
         try mappingAPIErrors {
             let ep = try resolveEndpoint(common: common)
@@ -1011,6 +1016,11 @@ struct IntegrityListCmd: ParsableCommand {
 /// --mode に渡せる値（サーバの unchecked/all/damaged と 1:1）。
 private let fullScanValidModes = ["unchecked", "all", "damaged"]
 
+/// `integrity full-scan --mode` の値が受け付けられないときの標準エラーの 1 行。
+func fullScanModeErrorLine(_ mode: String) -> String {
+    L10n.format("エラー: --mode は unchecked/all/damaged のいずれかです（指定値: %@）\n", terminalSafe(mode))
+}
+
 struct IntegrityFullScanCmd: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "full-scan",
@@ -1021,7 +1031,7 @@ struct IntegrityFullScanCmd: ParsableCommand {
 
     func run() throws {
         guard fullScanValidModes.contains(mode) else {
-            fputs(L10n.format("エラー: --mode は unchecked/all/damaged のいずれかです（指定値: %@）\n", mode), stderr)
+            fputs(fullScanModeErrorLine(mode), stderr)
             throw ExitCode(2)
         }
         try mappingAPIErrors {

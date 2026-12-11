@@ -110,6 +110,7 @@ extension L10nTable {
         "--password または --password-stdin を指定してください": L10nEntry("Specify --password or --password-stdin"),
         "パスワードが空です": L10nEntry("The password is empty"),
         "--new-path が空です": L10nEntry("--new-path is empty"),
+        "空のパスは追加できません": L10nEntry("An empty path can't be added"),
         "ロックを設定しました": L10nEntry("Lock set"),
         "ロックを解除する（既存ロックがある場合は現在のパスワードが必須）": L10nEntry("Remove the lock (the current password is required if one is set)"),
         "現在のパスワード（既存ロックがある場合は必須。argv に残るため自動化では --current-password-stdin 推奨）": L10nEntry("Current password (required if a lock is set. Stays in argv; automation should prefer --current-password-stdin)"),
