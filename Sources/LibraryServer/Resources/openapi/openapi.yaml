@@ -77,7 +77,7 @@ components:
     Forbidden:
       description: 鍵の tier が足りない（中継の道では、中継の鍵でない）。`info` の「ネットワーク」に書いた口の確かめに当たったときも、認証より先に 403（本文の文言なし）
     LibraryLocked:
-      description: 施錠した書庫に、書庫の鍵（`X-Library-Token` ヘッダ）なしで来た（別の grant が解錠した鍵を含む）
+      description: 施錠した書庫に、書庫の鍵（`X-Library-Token` ヘッダ）なしで来た（別の呼び手（grant。固定の鍵はその鍵）が解錠した鍵を含む）
       headers:
         X-Library-Locked:
           description: 施錠による拒否のとき `1`
