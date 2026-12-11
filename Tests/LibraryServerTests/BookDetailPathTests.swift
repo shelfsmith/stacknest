@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 import Testing
 import Foundation
+import AppKit
 import Hummingbird
 import HummingbirdTesting
 @testable import LibraryServer
 import LibraryServerAPI
 import LibraryStore
 import AppCore
+import StackNestTestSupport
 
 /// G81: 本の詳細の path は 127.0.0.1 の口（ローカル制御）の admin にだけ返す。共有の口では tier にかかわらず返さない。
 @Suite("Book detail path by endpoint")
@@ -126,6 +128,84 @@ struct BookDetailPathTests {
             let (status, detail, _) = try await getDetail(client, lib, id, token: "GA")
             #expect(status == .ok)
             #expect(detail?.path == stored)
+        }
+    }
+
+    // MARK: - Replies of the routes that change a book
+
+    private func smallJPEG() -> Data {
+        let img = solidColorImage(width: 16, height: 16, red: 0, green: 0, blue: 255)
+        let rep = NSBitmapImageRep(data: img.tiffRepresentation!)!
+        return rep.representation(using: .jpeg, properties: [:])!
+    }
+
+    /// PATCH /books/:id と表紙の 3 つの道の応答（状態・本の詳細・本文）を、名前を付けて返す。
+    private func mutationReplies(_ client: some TestClientProtocol, _ lib: ServedLibrary, _ id: Int,
+                                 token: String) async throws -> [(String, HTTPResponse.Status, BookDetailDTO?, String)] {
+        let base = "/api/v1/libraries/\(lib.uuid)/books/\(id)"
+        let json: HTTPFields = [.authorization: "Bearer \(token)", .contentType: "application/json"]
+        let requests: [(String, String, HTTPRequest.Method, HTTPFields, ByteBuffer)] = [
+            ("PATCH /books/:id", base, .patch, json,
+             ByteBuffer(string: #"{"title":"NEW","clearSeries":false,"clearVolume":false,"clearPageDirection":false}"#)),
+            ("PUT /cover", base + "/cover", .put, json,
+             ByteBuffer(string: #"{"setCoverImageName":false,"setCoverCropRect":true,"coverCropRect":null}"#)),
+            ("POST /cover/regenerate", base + "/cover/regenerate", .post,
+             [.authorization: "Bearer \(token)"], ByteBuffer()),
+            ("PUT /cover-image", base + "/cover-image", .put,
+             [.authorization: "Bearer \(token)", .contentType: "image/jpeg"], ByteBuffer(bytes: Array(smallJPEG()))),
+        ]
+        var replies: [(String, HTTPResponse.Status, BookDetailDTO?, String)] = []
+        for (name, uri, method, headers, body) in requests {
+            let reply = try await client.execute(uri: uri, method: method, headers: headers, body: body) { resp in
+                (resp.status, resp.status == .ok ? try decode(resp.body) : nil, String(buffer: resp.body))
+            }
+            replies.append((name, reply.0, reply.1, reply.2))
+        }
+        return replies
+    }
+
+    @Test func sharedAdminMutationRepliesOmitThePath() async throws {
+        let fixture = try TestLibraryFixture(name: "SharedMutations", bookCount: 0)
+        defer { fixture.cleanup() }
+        let id = try fixture.addRealBook(zipFixtureNamed: "three_pages")
+        let stored = try #require(try fixture.db.fetchBook(id: id)?.path)
+        let lib = fixture.servedLibrary()
+        try await app(lib, localControl: false, adminTier: true).test(.router) { client in
+            for (name, status, detail, text) in try await mutationReplies(client, lib, id, token: "W") {
+                #expect(status == .ok, "\(name)")
+                #expect(detail != nil && detail?.path == nil, "\(name)")
+                #expect(!text.contains(stored), "\(name)")
+            }
+        }
+    }
+
+    @Test func localControlBelowAdminMutationRepliesOmitThePath() async throws {
+        let fixture = try TestLibraryFixture(name: "LocalEditMutations", bookCount: 0)
+        defer { fixture.cleanup() }
+        let id = try fixture.addRealBook(zipFixtureNamed: "three_pages")
+        let stored = try #require(try fixture.db.fetchBook(id: id)?.path)
+        let lib = fixture.servedLibrary()
+        try await app(lib, localControl: true, adminTier: false).test(.router) { client in
+            for (name, status, detail, text) in try await mutationReplies(client, lib, id, token: "W") {
+                #expect(status == .ok, "\(name)")
+                #expect(detail != nil && detail?.path == nil, "\(name)")
+                #expect(!text.contains(stored), "\(name)")
+            }
+        }
+    }
+
+    /// 同じ道で、127.0.0.1 の口の admin には path を返す（上の 2 つが path を見分けられることの確かめ）。
+    @Test func localControlAdminMutationRepliesCarryThePath() async throws {
+        let fixture = try TestLibraryFixture(name: "LocalAdminMutations", bookCount: 0)
+        defer { fixture.cleanup() }
+        let id = try fixture.addRealBook(zipFixtureNamed: "three_pages")
+        let stored = try #require(try fixture.db.fetchBook(id: id)?.path)
+        let lib = fixture.servedLibrary()
+        try await app(lib, localControl: true, adminTier: true).test(.router) { client in
+            for (name, status, detail, _) in try await mutationReplies(client, lib, id, token: "W") {
+                #expect(status == .ok, "\(name)")
+                #expect(detail?.path == stored, "\(name)")
+            }
         }
     }
 }
