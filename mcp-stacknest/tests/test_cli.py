@@ -834,16 +834,47 @@ def test_cli_path_explicit_env_is_used_as_is(monkeypatch):
     assert cli.cli_path() == "/Volumes/x/anything"
 
 
-def test_cli_path_accepts_applications(monkeypatch, capsys):
-    _defaults(monkeypatch, "/Applications/" + _HELPER)
-    assert cli.cli_path() == os.path.realpath("/Applications/" + _HELPER)
+def _executable(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    path.chmod(0o755)
+    return path
+
+
+def test_cli_path_accepts_an_existing_executable_bundle_helper(monkeypatch, tmp_path, capsys):
+    helper = _executable(tmp_path / "Applications" / _HELPER)
+    _defaults(monkeypatch, str(helper))
+    assert cli.cli_path() == os.path.realpath(helper)
     assert capsys.readouterr().err == ""
 
 
+def test_cli_path_falls_back_when_the_recorded_helper_is_gone(monkeypatch, tmp_path, capsys):
+    _defaults(monkeypatch, str(tmp_path / "Downloads" / _HELPER))
+    assert cli.cli_path() == "stacknest-cli"
+    err = capsys.readouterr().err
+    assert "does not exist" in err and "\n" not in err.strip()
+
+
+def test_cli_path_falls_back_when_the_recorded_helper_is_not_executable(monkeypatch, tmp_path, capsys):
+    helper = tmp_path / "Applications" / _HELPER
+    helper.parent.mkdir(parents=True)
+    helper.write_text("")
+    helper.chmod(0o644)
+    _defaults(monkeypatch, str(helper))
+    assert cli.cli_path() == "stacknest-cli"
+    assert "not executable" in capsys.readouterr().err
+
+
+def test_cli_path_falls_back_when_the_recorded_helper_is_a_folder(monkeypatch, tmp_path, capsys):
+    helper = tmp_path / "Applications" / _HELPER
+    helper.mkdir(parents=True)
+    _defaults(monkeypatch, str(helper))
+    assert cli.cli_path() == "stacknest-cli"
+    assert "not executable" in capsys.readouterr().err
+
+
 def test_cli_path_runs_resolved_path(monkeypatch, tmp_path, capsys):
-    real = tmp_path / "real" / _HELPER
-    real.parent.mkdir(parents=True)
-    real.write_text("")
+    real = _executable(tmp_path / "real" / _HELPER)
     link = tmp_path / "link"
     link.symlink_to(tmp_path / "real")
     _defaults(monkeypatch, str(link / _HELPER))
@@ -952,6 +983,24 @@ def test_rm_refusal_lines_for_two_ids_are_all_kept(monkeypatch, prefix):
                               f"Error (id=9): {_TRASH_TEXT} [trash_not_acceptable]\n")
 
 
+def test_search_error_whose_pattern_looks_like_a_per_id_line_is_still_rewritten(monkeypatch):
+    # A multi-line pattern can contain text shaped like a per-id line; its code is one the per-id rewrite skips.
+    _fake_failing_run(monkeypatch, "エラー: Bad pattern:\nError (id=1): x [invalid_pattern]\n")
+    with pytest.raises(cli.StacknestError) as e:
+        cli.run(["list", "--json"])
+    assert "エラー" not in e.value.stderr
+    assert e.value.stderr.startswith("The regular expression is invalid")
+    assert e.value.stderr.endswith("[invalid_pattern]")
+
+
+def test_already_english_rm_refusal_line_is_kept(monkeypatch):
+    stderr = f"Error (id=5): {_TRASH_TEXT} [trash_not_acceptable]\n"
+    _fake_failing_run(monkeypatch, stderr, returncode=1)
+    with pytest.raises(cli.StacknestError) as e:
+        cli.run(["rm", "--json", "--trash", "5"])
+    assert e.value.stderr == stderr
+
+
 def test_rm_line_with_an_unknown_code_is_unchanged(monkeypatch):
     stderr = "エラー (id=5): x [some_other_code]\n"
     _fake_failing_run(monkeypatch, stderr, returncode=1)
@@ -1048,6 +1097,18 @@ def test_ambiguous_library_name_is_not_resolved(monkeypatch):
     assert cli._resolve_library_id("Same") is None
     assert cli._resolve_library_id("U2") == "U2"
     assert cli._resolve_library_id("Nope") is None
+
+
+_COMPOSED = "\u30ac\u30a4\u30c9"            # ガイド (precomposed)
+_DECOMPOSED = "\u30ab\u3099\u30a4\u30c8\u3099"  # the same name with combining dakuten
+
+
+@pytest.mark.parametrize("stored, given", [(_COMPOSED, _DECOMPOSED), (_DECOMPOSED, _COMPOSED)])
+def test_resolve_library_id_matches_composed_and_decomposed_names(monkeypatch, stored, given):
+    import unicodedata
+    assert unicodedata.normalize("NFC", stored) == unicodedata.normalize("NFC", given) and stored != given
+    monkeypatch.setattr(cli, "_exec", _fake_exec([], libs=[{"id": "U1", "name": stored}]))
+    assert cli._resolve_library_id(given) == "U1"
 
 
 def test_resolve_library_id_on_cli_failure(monkeypatch):

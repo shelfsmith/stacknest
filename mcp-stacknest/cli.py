@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from typing import Any
 
 # set のフィールド名（snake_case）→ CLI フラグは keyword_a → --keyword-a 変換
@@ -43,18 +44,27 @@ _SEARCH_ERROR_PREFIX = re.compile(r"^(?:エラー|Error): ", re.MULTILINE)  # l1
 _PER_ID_ERROR_LINE = re.compile(r"^(?:エラー|Error) \(id=(?P<id>\d+)\): .* \[(?P<code>[a-z_]+)\]$", re.MULTILINE)  # l10n:ignore parses the CLI's Japanese error prefix; never shown
 
 
+def _per_id_text(m: re.Match) -> str | None:
+    """The English text for one per-id error line, or None when its code is not one rewritten per id."""
+    code = m.group("code")
+    if code in ("invalid_pattern", "unknown_field"):
+        return None
+    return _SEARCH_QUERY_ERRORS.get(code)
+
+
 def _english_per_id_line(m: re.Match) -> str:
     """Rebuild one per-id error line in English when its code is known; otherwise keep it unchanged."""
-    code = m.group("code")
-    text = _SEARCH_QUERY_ERRORS.get(code)
-    if text is None or code in ("invalid_pattern", "unknown_field"):
+    text = _per_id_text(m)
+    if text is None:
         return m.group(0)
-    return f"Error (id={m.group('id')}): {text} [{code}]"
+    return f"Error (id={m.group('id')}): {text} [{m.group('code')}]"
 
 
 def _english_search_error(stderr: str) -> str:
     """Rewrite a coded CLI error to English using its code; anything else is returned unchanged."""
-    if _PER_ID_ERROR_LINE.search(stderr):
+    # Per-id lines are taken only when at least one of them has a code rewritten per id; otherwise the text
+    # (for example a search pattern that happens to contain such a line) goes through the handling below.
+    if any(_per_id_text(m) is not None for m in _PER_ID_ERROR_LINE.finditer(stderr)):
         return _PER_ID_ERROR_LINE.sub(_english_per_id_line, stderr)
     tail = _SEARCH_ERROR_TAIL.search(stderr)
     if not tail or tail.group("code") not in _SEARCH_QUERY_ERRORS:
@@ -129,8 +139,8 @@ _BUNDLED_CLI_SUFFIX = "/StackNest.app/Contents/Helpers/stacknest-cli"
 
 
 def _checked_default_cli_path(recorded: str) -> str | None:
-    """Return the resolved path of the app-recorded CLI if it has the bundled shape, else None
-    (after printing the reason to stderr)."""
+    """Return the resolved path of the app-recorded CLI if it has the bundled shape and is an existing
+    executable file, else None (after printing the reason to stderr)."""
     resolved = os.path.realpath(recorded)
     if not os.path.isabs(recorded):
         reason = "it is not an absolute path"
@@ -140,6 +150,10 @@ def _checked_default_cli_path(recorded: str) -> str | None:
         reason = "it is on a mounted volume (/Volumes/)"
     elif "/AppTranslocation/" in resolved:
         reason = "it is in an AppTranslocation folder"
+    elif not os.path.exists(resolved):
+        reason = "it does not exist"
+    elif not os.path.isfile(resolved) or not os.access(resolved, os.X_OK):
+        reason = "it is not executable"
     else:
         return resolved
     print(f"stacknest MCP: not using the recorded CLI path {resolved!r} because {reason}; "
@@ -265,6 +279,11 @@ _LOCKED_HINT = ("The library may be locked (unlock it again with stacknest_unloc
                 "or the request may need a higher tier or have been refused.")
 
 
+def _nfc(value: Any) -> Any:
+    """`value` in Unicode NFC if it is a string; anything else is returned as it is."""
+    return unicodedata.normalize("NFC", value) if isinstance(value, str) else value
+
+
 def _resolve_library_id(library: str) -> str | None:
     """Resolve a library name or UUID to its UUID the way the CLI does (exactly one match on id or name).
     None when there is no match, more than one, or the library list can't be read."""
@@ -274,8 +293,11 @@ def _resolve_library_id(library: str) -> str | None:
         return None
     if not isinstance(libs, list):
         return None
+    # Names are compared after NFC normalisation, as Swift's string equality treats composed and decomposed
+    # forms of the same text as equal.
+    wanted = _nfc(library)
     matches = [lib.get("id") for lib in libs
-               if isinstance(lib, dict) and (lib.get("id") == library or lib.get("name") == library)]
+               if isinstance(lib, dict) and (_nfc(lib.get("id")) == wanted or _nfc(lib.get("name")) == wanted)]
     if len(matches) == 1 and isinstance(matches[0], str) and matches[0]:
         return matches[0]
     return None

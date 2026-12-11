@@ -628,6 +628,38 @@ def test_trash_of_a_path_naming_a_root_is_refused(fake, root, suffix):
     assert "remove" not in fake.names()
 
 
+def test_trash_judges_a_parent_link_followed_by_dotdot_as_the_server_does(fake, root, tmp_path):
+    # The server moves <realpath(parent)>/<last component>; a link then ".." in the parent leaves the roots.
+    outside = tmp_path / "outside"
+    (outside / "sub").mkdir(parents=True)
+    open(os.path.join(root, "real.zip"), "w").close()
+    os.symlink(os.path.join(root, "real.zip"), outside / "book.zip")
+    os.symlink(outside / "sub", os.path.join(root, "sym"))
+    fake.book_paths = {1: os.path.join(root, "sym", "..", "book.zip")}
+    srv = server.build_server("write", [root])
+    with pytest.raises(ToolError):
+        _call(srv, "stacknest_remove", {"library": "L", "ids": [1], "trash": True})
+    assert "remove" not in fake.names()
+
+
+def test_trash_refuses_a_root_named_through_a_link_and_dotdot(fake, root):
+    os.symlink(root, os.path.join(root, "self"))
+    fake.book_paths = {1: os.path.join(root, "self", "..", os.path.basename(root))}
+    srv = server.build_server("write", [root])
+    with pytest.raises(ToolError):
+        _call(srv, "stacknest_remove", {"library": "L", "ids": [1], "trash": True})
+    assert "remove" not in fake.names()
+
+
+def test_trash_accepts_a_parent_link_that_stays_under_the_roots(fake, root):
+    os.makedirs(os.path.join(root, "a", "b"))
+    os.symlink(os.path.join(root, "a", "b"), os.path.join(root, "lnk"))
+    fake.book_paths = {1: os.path.join(root, "lnk", "..", "c.zip")}
+    srv = server.build_server("write", [root])
+    _payload(_call(srv, "stacknest_remove", {"library": "L", "ids": [1], "trash": True}))
+    assert fake.names() == ["detail", "remove"]
+
+
 @pytest.mark.parametrize("folder", [{"id": "a"}, {"id": "a", "path": None}, {"id": "a", "path": 5},
                                     {"id": "a", "path": ""}])
 def test_watch_set_names_a_missing_folder_path(fake, root, folder):
