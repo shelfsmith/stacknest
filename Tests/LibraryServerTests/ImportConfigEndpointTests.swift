@@ -342,6 +342,84 @@ struct ImportConfigEndpointTests {
         }
     }
 
+    // MARK: - global PUT と書庫の scope
+
+    /// グラントのモードのサーバ。admin の 2 本（全書庫・1 書庫に限る）を持つ。
+    private func makeGrantApp(fixture: TestLibraryFixture) -> some ApplicationProtocol {
+        let lib = fixture.servedLibrary()
+        let epoch = Date(timeIntervalSince1970: 0)
+        let repo = InMemoryGrantRepository(initial: [
+            Grant(id: "ic-all", label: "all", token: "IC-ALL", tier: .admin, scope: .all, createdAt: epoch),
+            Grant(id: "ic-one", label: "one", token: "IC-ONE", tier: .admin,
+                  scope: .libraries([lib.uuid]), createdAt: epoch),
+        ])
+        return LibraryServerCore(
+            config: .init(port: 0, token: "unused", editToken: nil, grantRepository: repo),
+            dataSource: StaticLibraryDataSource(libraries: [lib])
+        ).buildApplication()
+    }
+
+    /// 書庫を限った admin は全体の既定を変えられない（403・値は変わらない）。
+    @Test func globalPutRejectsLibraryScopedAdmin() async throws {
+        let savedAC = ImportDefaults.globalAutoClassify()
+        let savedTH = ImportDefaults.globalThickThreshold()
+        let savedPT = ImportDefaults.globalPreferEPUBTitle()
+        defer {
+            ImportDefaults.setGlobalAutoClassify(savedAC)
+            ImportDefaults.setGlobalThickThreshold(savedTH)
+            ImportDefaults.setGlobalPreferEPUBTitle(savedPT)
+        }
+        let fixture = try TestLibraryFixture(name: "ICGlobalScoped", bookCount: 0)
+        defer { fixture.cleanup() }
+        let app = makeGrantApp(fixture: fixture)
+        let sentTH = savedTH == 41 ? 42 : 41
+        let body = try JSONEncoder().encode(
+            GlobalImportConfigDTO(autoClassifyEnabled: !savedAC, thickBookThreshold: sentTH, preferEPUBTitle: !savedPT))
+        try await app.test(.router) { client in
+            try await client.execute(
+                uri: "/api/v1/import-config", method: .put,
+                headers: [.authorization: "Bearer IC-ONE", .contentType: "application/json"],
+                body: .init(bytes: Array(body))
+            ) { resp in #expect(resp.status == .forbidden) }
+            // 読むのは今どおり、書庫を限ったグラントでもできる。
+            try await client.execute(
+                uri: "/api/v1/import-config", method: .get,
+                headers: [.authorization: "Bearer IC-ONE"]
+            ) { resp in #expect(resp.status == .ok) }
+        }
+        #expect(ImportDefaults.globalAutoClassify() == savedAC)
+        #expect(ImportDefaults.globalThickThreshold() == savedTH)
+        #expect(ImportDefaults.globalPreferEPUBTitle() == savedPT)
+    }
+
+    /// 全書庫の admin は今どおり変えられる。
+    @Test func globalPutAllowsFullScopeAdmin() async throws {
+        let savedAC = ImportDefaults.globalAutoClassify()
+        let savedTH = ImportDefaults.globalThickThreshold()
+        let savedPT = ImportDefaults.globalPreferEPUBTitle()
+        defer {
+            ImportDefaults.setGlobalAutoClassify(savedAC)
+            ImportDefaults.setGlobalThickThreshold(savedTH)
+            ImportDefaults.setGlobalPreferEPUBTitle(savedPT)
+        }
+        let fixture = try TestLibraryFixture(name: "ICGlobalAll", bookCount: 0)
+        defer { fixture.cleanup() }
+        let app = makeGrantApp(fixture: fixture)
+        let body = try JSONEncoder().encode(
+            GlobalImportConfigDTO(autoClassifyEnabled: savedAC, thickBookThreshold: 37, preferEPUBTitle: savedPT))
+        try await app.test(.router) { client in
+            try await client.execute(
+                uri: "/api/v1/import-config", method: .put,
+                headers: [.authorization: "Bearer IC-ALL", .contentType: "application/json"],
+                body: .init(bytes: Array(body))
+            ) { resp in
+                #expect(resp.status == .ok)
+                let dto = try JSONDecoder().decode(GlobalImportConfigDTO.self, from: Data(buffer: resp.body))
+                #expect(dto.thickBookThreshold == 37)
+            }
+        }
+    }
+
     // MARK: - add 解決（per-library override ?? global）
 
     /// per-library override を設定した状態で add しても本が追加できる

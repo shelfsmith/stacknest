@@ -1879,6 +1879,7 @@ public struct LibraryServerCore: Sendable {
             return LibraryCountsDTO(libraryTotal: libraryTotal, recentCount: recentCount, recentDays: recentDays)
         }
         // A2: グローバル取り込み既定の取得（庫非依存・R 可）。サーバ canonical（UserDefaults）。
+        // context を見ない: 中身は秘密でなく、認証が通った主体なら（書庫を限ったグラントでも）読めてよい。
         api.get("import-config") { _, _ in
             GlobalImportConfigDTO(
                 autoClassifyEnabled: ImportDefaults.globalAutoClassify(), thickBookThreshold: ImportDefaults.globalThickThreshold(),
@@ -1887,6 +1888,8 @@ public struct LibraryServerCore: Sendable {
         // A2: グローバル取り込み既定の更新（庫非依存・admin）。
         api.put("import-config") { request, context in
             try context.requireAdmin()
+            // 全書庫に効く既定なので、書庫を限ったグラントには変えさせない（全書庫の admin だけ）。
+            guard context.scope == .all else { throw HTTPError(.forbidden) }
             let dto = try await request.decode(as: GlobalImportConfigDTO.self, context: context)
             ImportDefaults.setGlobalAutoClassify(dto.autoClassifyEnabled)
             ImportDefaults.setGlobalThickThreshold(dto.thickBookThreshold)

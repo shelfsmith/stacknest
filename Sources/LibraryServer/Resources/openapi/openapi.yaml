@@ -3667,8 +3667,8 @@ paths:
     put:
       summary: 取り込みの全体の既定の変更（admin）
       description: |
-        取り込みの全体の既定を保存し、保存した値を返す（`thickBookThreshold` は 5〜100 に収める）。書庫の scope は見ない。
-        **admin の tier が必要。**
+        取り込みの全体の既定を保存し、保存した値を返す（`thickBookThreshold` は 5〜100 に収める）。
+        **admin の tier で、scope が全書庫（`all`）のグラントが必要。**書庫を限った admin は 403（固定の鍵の admin は全書庫として扱う）。
       tags: [Settings]
       operationId: setGlobalImportConfig
       x-stacknest-tier: admin
