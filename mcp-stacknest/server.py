@@ -77,10 +77,12 @@ def _book_file_under_roots(path: Any, roots: list[str]) -> bool:
     try:
         _paths.check_under_roots(path, roots)
         resolved_parent = _paths.check_under_roots(parent or os.sep, roots)
-        _paths.check_under_roots(os.path.join(resolved_parent, last), roots)
+        target = os.path.join(resolved_parent, last)
+        resolved_target = _paths.check_under_roots(target, roots)
     except (ValueError, TypeError):
         return False
-    return True
+    # A root itself (also one nested under another root, or a link to one) is never moved.
+    return target not in roots and resolved_target not in roots
 
 
 def stacknest_libraries() -> Any:

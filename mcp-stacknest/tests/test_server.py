@@ -651,6 +651,18 @@ def test_trash_refuses_a_root_named_through_a_link_and_dotdot(fake, root):
     assert "remove" not in fake.names()
 
 
+@pytest.mark.parametrize("name", ["sub", "lnk"])
+def test_trash_of_a_nested_root_is_refused(fake, root, name):
+    sub = os.path.join(root, "sub")
+    os.makedirs(sub)
+    os.symlink(sub, os.path.join(root, "lnk"))
+    fake.book_paths = {1: os.path.join(root, name)}
+    srv = server.build_server("write", [root, sub])
+    with pytest.raises(ToolError):
+        _call(srv, "stacknest_remove", {"library": "L", "ids": [1], "trash": True})
+    assert "remove" not in fake.names()
+
+
 def test_trash_accepts_a_parent_link_that_stays_under_the_roots(fake, root):
     os.makedirs(os.path.join(root, "a", "b"))
     os.symlink(os.path.join(root, "a", "b"), os.path.join(root, "lnk"))
