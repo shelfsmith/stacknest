@@ -85,7 +85,7 @@ struct LocalControlGuardTests {
         try await body(defaults)
     }
 
-    @Test("ローカルアクセスが有効でも、テストホストでは起動しない")
+    @Test("ローカルコントロールが有効でも、テストホストでは起動しない")
     func localControlIsNotStartedInTestHost() async {
         // 前提: テストホストとして走っている（判定そのものが壊れたら気づけるように）。
         #expect(AppEnvironment.isRunningUnitTests)

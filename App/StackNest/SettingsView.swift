@@ -33,10 +33,10 @@ struct SettingsView: View {
     /// キー割り当ての節を開閉するたびに `onHeightChange` から `&+=1` されるだけの通知トークン。
     @State private var keyHeightRevision = 0
 
-    /// LocalControlController を @State で保持して observation に載せる（ローカルアクセスタブ用）。
+    /// LocalControlController を @State で保持して observation に載せる（一般タブの「ローカルコントロール」の節用）。
     @State private var localControl = LocalControlController.shared
 
-    /// ローカルアクセス Toggle / 再生成後の body 再評価用トークン。
+    /// 「ローカルコントロールを許可」の Toggle / 再生成後の body 再評価用トークン。
     @State private var localControlRefresh = UUID()
     /// G60 v3: 「外部ビューア」の節の状態の行（`refreshViewerSupportLine` が入れる。nil なら出さない）。
     @State private var viewerSupportLine: String?

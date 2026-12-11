@@ -21,7 +21,7 @@ info:
     - **中継の道（`/relay/...`）。** 127.0.0.1 の口で中継を設定したときだけ存在する。中継の鍵だけが通る。
 
     **ネットワーク:**
-    - LAN 内共有アクセスおよびローカルアクセス（API 専用）の両方に対応。
+    - LAN 内の共有の口と、127.0.0.1 のローカルコントロールの口（API 専用）の両方に対応。127.0.0.1 の口は、アプリの設定 ▸ 一般 の「ローカルコントロールを許可（127.0.0.1）」が ON のときだけ動く（新しく入れたときは OFF）。
     - 本ドキュメント（`/docs`）および `/openapi.yaml` は認証不要で公開されるが、ライブラリのコンテンツは含まない。
     - **127.0.0.1 の口の確かめ。** すべての道（`/api/v1/server/info`・`/docs`・`/openapi.yaml`・`/`・`/local/*`・無い道を含む）で、認証より先に次を確かめ、当たれば 403（本文の文言なし）:
       - `Host` が `127.0.0.1:<port>`・`localhost:<port>`・`[::1]:<port>` のどれでもない（大文字小文字は問わない。ポートの省略・別のポートも 403。ssh のポート転送で別のポートから使うと 403 になる）。
@@ -75,7 +75,7 @@ components:
     Unauthorized:
       description: 鍵が無い、または無効（期限切れのセッションの鍵・失効した本専用の鍵を含む）
     Forbidden:
-      description: 鍵の tier が足りない（中継の道では、中継の鍵でない）
+      description: 鍵の tier が足りない（中継の道では、中継の鍵でない）。`info` の「ネットワーク」に書いた口の確かめに当たったときも、認証より先に 403（本文の文言なし）
     LibraryLocked:
       description: 施錠した書庫に、書庫の鍵（`X-Library-Token` ヘッダ）なしで来た（別の grant が解錠した鍵を含む）
       headers:
@@ -4931,6 +4931,15 @@ paths:
       operationId: streamEvents
       x-stacknest-tier: read
       x-stacknest-lock: none
+      parameters:
+        - name: token
+          in: query
+          required: false
+          description: |
+            `POST /session` で得たセッションの鍵。クエリの鍵を受けるのはこの道だけで、セッションの鍵だけを受ける（グラント・固定の鍵は 401）。
+            `Authorization: Bearer` のヘッダがあればクエリは見ない。127.0.0.1 の口はクエリの鍵を受けない。
+          schema:
+            type: string
       responses:
         '200':
           description: イベントの流れ（`Cache-Control` は no-cache）。切断するまで終わらない

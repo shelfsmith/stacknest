@@ -16,7 +16,7 @@ original [Stackroom](https://aromaticsapp.blogspot.com/p/stackroom.html) library
 > - **Local management** (through Phase 2.9): browse / edit / search, built-in viewer, multi-library, lock, duplicate detection, label customization, DB preventive safety & repair.
 > - **Remote sharing / viewing / editing** (Phase 4): a sharing server with a web browser / web reader, a native client from another Mac, offline download, and a persistent on-disk cache for remote viewing.
 > - **Permission separation**: **share tokens** split read / edit / admin permission and which libraries are visible per recipient. An edit token can edit metadata / stamps / covers remotely; an admin token can also add / delete remotely.
-> - **Automation**: watch-folder auto-import, and local access (CLI `stacknest-cli` / MCP `mcp-stacknest` / OpenAPI + Redoc).
+> - **Automation**: watch-folder auto-import, and Local Control (CLI `stacknest-cli` / MCP `mcp-stacknest` / OpenAPI + Redoc).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/main-ui-dark.webp">
@@ -85,7 +85,7 @@ re-implemented from observation.
 - **Persistent on-disk cache for remote viewing**: cache remote pages / covers to disk (LRU + visible-protection + TTL) so **the cache survives reconnect / restart** (manage size / retention / usage / clear under Settings ▸ "Remote cache"). Also includes built-in-viewer prefetch (forward-priority + skip stride, plus a whole-book prefetch toggle), a cached-range band on the progress bar, and following server-side cover changes on list reload / reconnect
 - **Offline download**: download selected remote books to local storage and browse / read them **without a connection** (resume supported). Formats set to the external viewer open there (video included, handed over under the book's title). Open from the title screen / File menu "Offline". **Multi-select for batch download / delete** (or "Remove from offline" in the remote library's grid / list context menu)
 - **Remote / offline volume navigation**: the built-in viewer's previous / next volume works for remote (adjacent volume streamed, even if not downloaded) and offline (consecutive downloaded volumes). For a half-read volume, choose "continue / from start"
-- **Local access (CLI / MCP automation)**: the bundled **`stacknest-cli`** drives libraries from the command line (list / add / remove / metadata edit / shelf CRUD / watch / lock / import / relink / dedup / share tokens / stamps / labels / **file renaming** [`rename-files` with `@series` `@volume` `@keywordC` tokens]). An **MCP server (mcp-stacknest)** exposes the same to **AI agents**. The local endpoint ships **OpenAPI 3.1 + Redoc** API docs
+- **Local Control (CLI / MCP automation)**: the bundled **`stacknest-cli`** drives libraries from the command line (list / add / remove / metadata edit / shelf CRUD / watch / lock / import / relink / dedup / share tokens / stamps / labels / **file renaming** [`rename-files` with `@series` `@volume` `@keywordC` tokens]). An **MCP server (mcp-stacknest)** exposes the same to **AI agents**. The local endpoint ships **OpenAPI 3.1 + Redoc** API docs. To use it, turn on "Allow Local Control (127.0.0.1)" in Settings ▸ General (off on new installs)
 
 ## Requirements
 
@@ -274,13 +274,13 @@ The same StackNest acts as both a **server (sharing)** and a **client**. You can
 - While connected, **right-click a book → "Download"** to store it locally. **Multi-select mode → batch download** is also available (narrow to a series via facets / search, then "Select all").
 - From the title screen / File menu **"Offline (downloaded)"**, browse and read downloaded books **even without a server connection** (resume and volume navigation supported; formats set to the external viewer open there). Remove unneeded books via multi-select mode (or "Remove from offline" in the remote library's grid / list context menu).
 
-### Local access (automation via CLI / MCP)
+### Local Control (automation via CLI / MCP)
 
 StackNest can drive libraries from the **command line or AI agents** without the GUI.
 
-- **Enable:** turn it on under **"General ▸ Local access"** in app settings (`⌘,`) — a `127.0.0.1`-only local-control endpoint.
-- **CLI:** the bundled **`stacknest-cli`** covers list / add / remove / metadata edit / shelf CRUD / watch config / lock / import / relink / dedup scan / share-token management / stamps / labels / **file damage check** (`integrity scan / status / list / full-scan / job-status / cancel`) (`stacknest-cli --help`). Passwords are read from stdin so they never appear in argv.
-- **MCP:** register **`mcp-stacknest`** (a Model Context Protocol server) to get the same operations from a compatible AI agent. See `mcp-stacknest/README.md`.
+- **Enable:** turn on **General ▸ "Allow Local Control (127.0.0.1)"** in app settings (`⌘,`) — a `127.0.0.1`-only local-control endpoint. It is off on new installs. The CLI and MCP work only while this setting is on.
+- **CLI:** the bundled **`stacknest-cli`** covers list / add / remove / metadata edit / shelf CRUD / watch config / lock / import / relink / dedup scan / share-token management / stamps / labels / **file damage check** (`integrity scan / status / list / full-scan / job-status / cancel`) (`stacknest-cli --help`). Passwords are read from stdin so they never appear in argv. Requires "Allow Local Control (127.0.0.1)" (above) to be on.
+- **MCP:** register **`mcp-stacknest`** (a Model Context Protocol server) to get the same operations from a compatible AI agent. Requires "Allow Local Control (127.0.0.1)" (above) to be on. See `mcp-stacknest/README.md`.
 - **API docs:** the local endpoint is API-only; opening the root (`/`) in a browser shows the **Redoc (OpenAPI 3.1)** API reference.
 
 ## File damage check (Phase G27+)
