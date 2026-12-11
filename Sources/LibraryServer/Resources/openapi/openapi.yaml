@@ -4459,6 +4459,7 @@ paths:
         書籍の原本ファイルをバイナリで返す（オフラインダウンロード用）。
         `Content-Type` は、拡張子が `epub` なら `application/epub+zip`、ほかは `application/octet-stream`（G48-3）。
         ETag 付き。ファイルが存在しない場合は 404。
+        施錠した書庫では `Cache-Control: no-store` を付ける（施錠していない書庫には `Cache-Control` を付けない）。
       tags: [Books]
       operationId: downloadBookFile
       x-stacknest-tier: read

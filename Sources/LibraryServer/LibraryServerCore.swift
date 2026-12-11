@@ -2403,7 +2403,7 @@ public struct LibraryServerCore: Sendable {
         }
         // 原本ファイルの一括ダウンロード（4.2 オフライン機能の土台・ストリーミングは YAGNI）。
         api.get("libraries/:lib/books/:id/file") { [config, dataSource] request, context in
-            let (_, row) = try await resolver.resolveBook(request, context)
+            let (lib, row) = try await resolver.resolveBook(request, context)
             // 返すのは、確かめた実体が通常のファイルで本として読めるときだけ（パッケージの中・ディレクトリ・
             // 本として読めないファイルは 404）。content-type は確かめた実体のファイル名、ETag は保存された行から作る。
             guard let source = await BookFileGuard.downloadableURL(
@@ -2417,6 +2417,9 @@ public struct LibraryServerCore: Sendable {
             headers[.contentType] = source.pathExtension.lowercased() == "epub"
                 ? "application/epub+zip" : "application/octet-stream"
             headers[.eTag] = bookETag(for: row)
+            // 施錠した書庫の本体は、受け取った側（ブラウザ・中継）に保存させない。
+            // 判定は resolver が DB から読んだ施錠の状態（返した書庫の isLocked）で行う。
+            if lib.isLocked { headers[.cacheControl] = "no-store" }
             return Response(
                 status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(bytes: data)))
         }

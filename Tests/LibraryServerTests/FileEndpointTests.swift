@@ -3,6 +3,7 @@ import Testing
 import Foundation
 import Hummingbird
 import HummingbirdTesting
+import HTTPTypes
 import LibraryStore
 import StackroomFormat
 @testable import LibraryServer
@@ -49,6 +50,53 @@ struct FileEndpointTests {
                 #expect(response.status == .notFound)
             }
         }
+    }
+
+    // MARK: - 施錠した書庫の Cache-Control
+
+    /// 書庫の鍵で `/file` を取り、応答の Cache-Control を返す。
+    private func fileCacheControl(locked: Bool) async throws -> String? {
+        let fixture = try TestLibraryFixture(name: locked ? "FLocked" : "FOpen", bookCount: 0,
+                                             locked: locked, password: "pw-file")
+        defer { fixture.cleanup() }
+        let bookID = try fixture.addRealBook(zipFixtureNamed: "pdf-only")
+        let lib = fixture.servedLibrary()
+        let app = LibraryServerCore(
+            config: .init(port: 0, token: "tk"),
+            dataSource: StaticLibraryDataSource(libraries: [lib])
+        ).buildApplication()
+        return try await app.test(.router) { client in
+            var headers: HTTPFields = [.authorization: "Bearer tk"]
+            if locked {
+                try await client.execute(
+                    uri: "/api/v1/libraries/\(lib.uuid)/unlock", method: .post,
+                    headers: [.authorization: "Bearer tk", .contentType: "application/json"],
+                    body: ByteBuffer(string: #"{"password":"pw-file"}"#)
+                ) { resp in
+                    #expect(resp.status == .ok)
+                    struct R: Decodable { let libraryToken: String }
+                    headers[HTTPField.Name("X-Library-Token")!] =
+                        try JSONDecoder().decode(R.self, from: Data(buffer: resp.body)).libraryToken
+                }
+            }
+            return try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/file", method: .get,
+                headers: headers
+            ) { response in
+                #expect(response.status == .ok)
+                return response.headers[.cacheControl]
+            }
+        }
+    }
+
+    /// 施錠した書庫の本体は、鍵で取れても保存させない（no-store）。
+    @Test func lockedLibraryFileIsNoStore() async throws {
+        #expect(try await fileCacheControl(locked: true) == "no-store")
+    }
+
+    /// 施錠していない書庫は今のまま（Cache-Control を付けない）。回帰。
+    @Test func unlockedLibraryFileHasNoCacheControl() async throws {
+        #expect(try await fileCacheControl(locked: false) == nil)
     }
 
     // MARK: - Stored path checks
