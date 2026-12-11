@@ -278,7 +278,7 @@ The same StackNest acts as both a **server (sharing)** and a **client**. You can
 
 StackNest can drive libraries from the **command line or AI agents** without the GUI.
 
-- **Enable:** turn on **General ▸ "Allow Local Control (127.0.0.1)"** in app settings (`⌘,`) — a `127.0.0.1`-only local-control endpoint. It is off on new installs. The CLI and MCP work only while this setting is on.
+- **Enable:** turn on **General ▸ "Allow Local Control (127.0.0.1)"** in app settings (`⌘,`) so the Local Control endpoint (127.0.0.1) accepts CLI and MCP requests. It is off on new installs. The CLI and MCP work only while this setting is on.
 - **CLI:** the bundled **`stacknest-cli`** covers list / add / remove / metadata edit / shelf CRUD / watch config / lock / import / relink / dedup scan / share-token management / stamps / labels / **file damage check** (`integrity scan / status / list / full-scan / job-status / cancel`) (`stacknest-cli --help`). Passwords are read from stdin so they never appear in argv. Requires "Allow Local Control (127.0.0.1)" (above) to be on.
 - **MCP:** register **`mcp-stacknest`** (a Model Context Protocol server) to get the same operations from a compatible AI agent. Requires "Allow Local Control (127.0.0.1)" (above) to be on. See `mcp-stacknest/README.md`.
 - **API docs:** the local endpoint is API-only; opening the root (`/`) in a browser shows the **Redoc (OpenAPI 3.1)** API reference.
