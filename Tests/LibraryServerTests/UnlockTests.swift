@@ -295,6 +295,120 @@ struct UnlockTests {
         }
     }
 
+    /// 本文の誤り（JSON として読めない）は失敗に数えず、それまでの失敗の数も消さない。
+    @Test func malformedBodyKeepsFailureCount() async throws {
+        let (fixture, app, uuid) = try makeLockedFixtureApp()
+        defer { fixture.cleanup() }
+        try await app.test(.router) { client in
+            func send(_ body: String, _ expected: HTTPResponse.Status) async throws {
+                try await client.execute(
+                    uri: "/api/v1/libraries/\(uuid)/unlock", method: .post,
+                    headers: [.authorization: "Bearer tk", .contentType: "application/json"],
+                    body: .init(string: body)
+                ) { #expect($0.status == expected) }
+            }
+            for _ in 0..<4 { try await send(#"{"password":"nope"}"#, .forbidden) }
+            try await send(#"{"password":"#, .badRequest)
+            try await send(#"{"password":"nope"}"#, .forbidden)
+            try await send(#"{"password":"nope"}"#, .tooManyRequests)
+        }
+    }
+
+    /// 1 回の締め出しを起こす（閾値まで失敗させ、締め出しの長さを返す）。
+    private func lockOut(_ rl: UnlockRateLimiter, _ uuid: String, _ principal: String,
+                         at now: Date) async -> Int? {
+        for _ in 0..<5 {   // 既定の閾値
+            #expect(await attempt(rl, uuid, principal, success: false, now: now) == .granted)
+        }
+        if case .lockedOut(let s) = await rl.beginAttempt(uuid, principal: principal, now: now) { return s }
+        return nil
+    }
+
+    /// 締め出しが続けて起きるたびに長さが倍になり、上限で止まる。
+    @Test func repeatedLockoutsDoubleUpToCap() async {
+        let rl = UnlockRateLimiter()
+        var t = Date(timeIntervalSince1970: 1000)
+        for expected in [30, 60, 120, 240, 300, 300] {
+            let length = await lockOut(rl, "L", "p", at: t)
+            #expect(length == expected)
+            t = t.addingTimeInterval(TimeInterval(expected))   // 切れた直後
+        }
+    }
+
+    /// 成功で延びが消え、次の締め出しは 30 秒に戻る。
+    @Test func successResetsLockoutLength() async {
+        let rl = UnlockRateLimiter()
+        var t = Date(timeIntervalSince1970: 1000)
+        #expect(await lockOut(rl, "L", "p", at: t) == 30)
+        t = t.addingTimeInterval(30)
+        #expect(await lockOut(rl, "L", "p", at: t) == 60)
+        t = t.addingTimeInterval(60)
+        #expect(await attempt(rl, "L", "p", success: true, now: t) == .granted)
+        #expect(await lockOut(rl, "L", "p", at: t) == 30)
+    }
+
+    /// 失敗の無い 3600 秒で延びが消える（少し手前では残る）。
+    @Test func lockoutLengthResetsAfterQuietHour() async {
+        let rl = UnlockRateLimiter()
+        let t0 = Date(timeIntervalSince1970: 1000)
+        #expect(await lockOut(rl, "L", "p", at: t0) == 30)
+        #expect(await lockOut(rl, "L", "p", at: t0.addingTimeInterval(3599)) == 60)
+
+        let rl2 = UnlockRateLimiter()
+        #expect(await lockOut(rl2, "L", "p", at: t0) == 30)
+        #expect(await lockOut(rl2, "L", "p", at: t0.addingTimeInterval(3600)) == 30)
+    }
+
+    /// 延びた締め出しはその主体・その書庫だけに掛かる。
+    @Test func extendedLockoutIsScopedToPrincipalAndLibrary() async {
+        let rl = UnlockRateLimiter()
+        var t = Date(timeIntervalSince1970: 1000)
+        #expect(await lockOut(rl, "L", "p", at: t) == 30)
+        t = t.addingTimeInterval(30)
+        #expect(await lockOut(rl, "L", "p", at: t) == 60)
+        #expect(await rl.beginAttempt("L", principal: "other", now: t) == .granted)
+        #expect(await rl.beginAttempt("L2", principal: "p", now: t) == .granted)
+        await rl.finishAttempt("L", principal: "other", success: true, now: t)
+        await rl.finishAttempt("L2", principal: "p", success: true, now: t)
+        // ほかの主体・ほかの書庫の最初の締め出しは 30 秒のまま。
+        #expect(await lockOut(rl, "L", "other", at: t) == 30)
+        #expect(await lockOut(rl, "L2", "p", at: t) == 30)
+    }
+
+    /// 検証中の試行で締め出しが始まり、その後に失敗が届いても 1 回の締め出しとして数える。
+    @Test func lockoutStartedWhileAttemptsInFlightCountsOnce() async {
+        let rl = UnlockRateLimiter()
+        let t0 = Date(timeIntervalSince1970: 1000)
+        for _ in 0..<3 { _ = await attempt(rl, "L", "p", success: false, now: t0) }
+        #expect(await rl.beginAttempt("L", principal: "p", now: t0) == .granted)
+        #expect(await rl.beginAttempt("L", principal: "p", now: t0) == .granted)
+        // 数 3 ＋検証中 2 で閾値に達し、ここで締め出しが始まる。
+        #expect(await rl.beginAttempt("L", principal: "p", now: t0) == .lockedOut(retryAfter: 30))
+        await rl.finishAttempt("L", principal: "p", success: false, now: t0)
+        await rl.finishAttempt("L", principal: "p", success: false, now: t0)
+        #expect(await rl.beginAttempt("L", principal: "p", now: t0.addingTimeInterval(1))
+                == .lockedOut(retryAfter: 29))
+        #expect(await lockOut(rl, "L", "p", at: t0.addingTimeInterval(30)) == 60)
+    }
+
+    /// 枠だけ返す入口は、失敗の数も締め出しも変えずに同時実行の枠を空ける。
+    @Test func releaseAttemptFreesSlotWithoutTouchingCount() async {
+        let rl = UnlockRateLimiter(maxFailures: 4, lockoutSeconds: 30, maxConcurrentAttempts: 1)
+        let t0 = Date(timeIntervalSince1970: 1000)
+        _ = await attempt(rl, "L", "p", success: false, now: t0)
+        _ = await attempt(rl, "L", "p", success: false, now: t0)
+        #expect(await rl.beginAttempt("L", principal: "p", now: t0) == .granted)
+        #expect(await rl.beginAttempt("L", principal: "p", now: t0) == .tooManyConcurrent(retryAfter: 1))
+        await rl.releaseAttempt("L", principal: "p", now: t0)
+        // 枠は空いた。数は 2 のままなので、あと 2 回の失敗で締め出しになる。
+        #expect(await attempt(rl, "L", "p", success: false, now: t0) == .granted)
+        #expect(await attempt(rl, "L", "p", success: false, now: t0) == .granted)
+        #expect(await rl.beginAttempt("L", principal: "p", now: t0) == .lockedOut(retryAfter: 30))
+        // 締め出し中に枠を返しても締め出しは解けない。
+        await rl.releaseAttempt("L", principal: "p", now: t0)
+        #expect(await rl.beginAttempt("L", principal: "p", now: t0) == .lockedOut(retryAfter: 30))
+    }
+
     /// 非ロック庫はライブラリトークン不要。
     @Test func unlockedLibraryNeedsNoLibraryToken() async throws {
         let fixture = try TestLibraryFixture(name: "Open", bookCount: 1)

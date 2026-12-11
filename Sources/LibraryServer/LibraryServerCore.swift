@@ -682,8 +682,8 @@ public struct LibraryServerCore: Sendable {
             do {
                 body = try await request.decode(as: UnlockRequestBody.self, context: context)
             } catch {
-                // 本文不正は試行として数えない（失敗回数を増やさずに枠だけ返す）。
-                await unlockRateLimiter.finishAttempt(uuid, principal: principal, success: true)
+                // 本文不正は試行として数えない。枠だけ返し、それまでの失敗の数と締め出しは残す。
+                await unlockRateLimiter.releaseAttempt(uuid, principal: principal)
                 throw error
             }
             // G25d: 照合した credential 世代を受け取り、その世代にトークンを束縛する。
