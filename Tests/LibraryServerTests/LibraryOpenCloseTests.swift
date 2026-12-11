@@ -286,17 +286,22 @@ struct LibraryOpenCloseTests {
 
     /// `presetID` と `format` を同時に指定したら 400（片方を黙って無視すると
     /// 「指定したはずの書式と違う名前が付いた」に化ける）。
+    /// 書庫は配っているもの（配っていない書庫は本文を読む前に 404）。
     @Test func renameFilesRejectsPresetIDAndFormatTogether() async throws {
+        let fixture = try TestLibraryFixture(name: "改名棚", bookCount: 0)
+        defer { fixture.cleanup() }
+        let lib = fixture.servedLibrary()
         let calls = RenameFilesCallBox()
         let core = makeCore(
             enableLocalLibraryControl: true,
-            renameFiles: { uuid, body in await calls.record(uuid, body); return RenameFilesReply(status: "ok") }
+            renameFiles: { uuid, body in await calls.record(uuid, body); return RenameFilesReply(status: "ok") },
+            libraries: [lib]
         )
         try await core.buildApplication().test(.router) { client in
             let body = try JSONEncoder().encode(
                 RenameFilesRequest(ids: [1], presetID: "preset-a", format: "@title"))
             try await client.execute(
-                uri: "/local/libraries/some-uuid/rename-files", method: .post,
+                uri: "/local/libraries/\(lib.uuid)/rename-files", method: .post,
                 headers: [.authorization: "Bearer W", .contentType: "application/json"],
                 body: .init(bytes: Array(body))
             ) { resp in
