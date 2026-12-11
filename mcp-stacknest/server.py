@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """StackNest MCP server. Wraps the stacknest CLI and exposes it as MCP tools.
 The CLI auto-detects the connection from the same Mac's UserDefaults (assumes StackNest
-is running with Local Access turned ON).
+is running with "Allow Local Control (127.0.0.1)" turned ON).
 
 Tiers (STACKNEST_MCP_TOOLS): `read` (the default), `write` or `admin`, case-insensitive; each tier includes
 the ones below it. Unset or empty means `read`; an unknown value also means `read` and prints one line to stderr.

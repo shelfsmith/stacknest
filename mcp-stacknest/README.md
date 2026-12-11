@@ -1,7 +1,7 @@
 # stacknest MCP server
 
 Operate a StackNest library over MCP (wraps `stacknest-cli` via subprocess).
-StackNest.app must be running with "Settings ▸ General ▸ Local Access" turned ON.
+StackNest.app must be running with "Settings ▸ General ▸ Allow Local Control (127.0.0.1)" turned ON.
 
 ## Setup
 

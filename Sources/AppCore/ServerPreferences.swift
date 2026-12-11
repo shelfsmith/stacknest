@@ -106,7 +106,7 @@ public enum ServerPreferences {
         return t
     }
 
-    /// ローカルアクセスエンドポイントの有効フラグ（未設定なら false）。
+    /// ローカルコントロールのエンドポイントの有効フラグ（未設定なら false）。
     public static func localAutomationEnabled(defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: localAutomationEnabledKey)
     }
@@ -127,7 +127,7 @@ public enum ServerPreferences {
         defaults.set(true, forKey: localAutomationMigratedKey)
     }
 
-    /// ローカルアクセスエンドポイントの有効フラグを設定する。
+    /// ローカルコントロールのエンドポイントの有効フラグを設定する。
     public static func setLocalAutomationEnabled(_ on: Bool, defaults: UserDefaults = .standard) {
         defaults.set(on, forKey: localAutomationEnabledKey)
     }
