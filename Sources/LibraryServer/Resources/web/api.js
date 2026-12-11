@@ -86,6 +86,7 @@ export async function api(path, { libraryUUID, ...options } = {}) {
     if (libraryUUID && libToken(libraryUUID)) headers["X-Library-Token"] = libToken(libraryUUID);
     let res;
     try {
+        // Writes must stay default-mode fetch so the browser sends the page's real Origin (web-tests/writerequestmode).
         res = await fetch(`/api/v1${path}`, { ...options, headers });
     } catch (e) {
         throw new NetworkError(e);
