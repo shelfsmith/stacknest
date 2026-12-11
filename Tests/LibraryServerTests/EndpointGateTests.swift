@@ -8,6 +8,7 @@ import Logging
 import NIOEmbedded
 import LibraryServerAPI
 import AppCore
+import StackNestTestSupport
 @testable import LibraryServer
 
 /// 口の門。127.0.0.1 の口（`allowedAuthorities` のある設定）は Host（authority）・Origin・Sec-Fetch-Site を確かめ、
@@ -222,6 +223,44 @@ struct EndpointGateTests {
                 #expect(r.status == .forbidden)
             }
         }
+    }
+
+    /// 外部ビューアと同じ形の要求（本の鍵の `Authorization`・POST に `Content-Type`・Origin なし）は、
+    /// 本の鍵だけの 127.0.0.1 の口の門を通って道に届く。Origin を付けると門で 403。
+    @Test func viewerShapedRequestsReachBookRoutes() async throws {
+        let fx = try TestLibraryFixture(name: "EG1", bookCount: 0); defer { fx.cleanup() }
+        let (id, _) = try fx.addFolderBook(imageCount: 3)
+        let lib = fx.servedLibrary()
+        let temp = TemporaryDefaults("endpoint-gate-viewer"); defer { temp.remove() }
+        let store = ViewerTokenStore(defaults: temp.defaults)
+        let stamp = ViewerTokenRecord.bookStamp(dateAdded: try #require(try lib.db.fetchBook(id: id)).dateAdded)
+        let token = store.issue(libraryUUID: lib.uuid, bookID: id, bookStamp: stamp, issuer: .localEndpoint,
+                                lockCredential: nil).token
+        let app = LibraryServerCore(
+            config: .init(host: "127.0.0.1", port: 0, token: "unused-read", apiOnly: true, adminTier: true,
+                          viewerTokens: store, viewerTokenIssuer: .localEndpoint, acceptsPrincipalTokens: false,
+                          acceptsQueryCredential: false, allowedAuthorities: ["localhost"]),
+            dataSource: StaticLibraryDataSource(libraries: [lib])
+        ).buildApplication()
+        let base = "/api/v1/libraries/\(lib.uuid)/books/\(id)"
+        try await app.test(.router) { client in
+            try await client.execute(uri: "\(base)/manifest", method: .get,
+                                     headers: [.authorization: "Bearer \(token)"]) { r in
+                #expect(r.status == .ok)
+            }
+            try await client.execute(uri: "\(base)/progress", method: .post,
+                                     headers: [.authorization: "Bearer \(token)", .contentType: "application/json"],
+                                     body: .init(string: #"{"page": 2}"#)) { r in
+                #expect(r.status == .ok)
+            }
+            try await client.execute(uri: "\(base)/progress", method: .post,
+                                     headers: [.authorization: "Bearer \(token)", .contentType: "application/json",
+                                               .origin: "http://localhost"],
+                                     body: .init(string: #"{"page": 1}"#)) { r in
+                #expect(r.status == .forbidden)
+            }
+        }
+        #expect(try fx.db.loadViewerState(bookID: id).lastPage == 2)
     }
 
     /// 回帰: 欄が nil の共有の口は、静的ファイルも Origin 付きの GET も今どおり。
