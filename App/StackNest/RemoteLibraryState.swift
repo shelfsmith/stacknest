@@ -89,7 +89,7 @@ final class RemoteLibraryState {
     var showDetailCover = true
 
     /// Phase 4.2b-1b-1 Task 3: 表示モード + per のグローバル設定（UserDefaults 永続）。
-    private let prefs = RemoteBrowsePreferences()
+    private let prefs: RemoteBrowsePreferences
 
     /// books が更新されるたびに増えるカウンタ。表コーディネータが reloadData の要否判定に使う
     /// （ソートのみの並べ替えで件数・先頭が一致しても確実に再描画）。
@@ -241,10 +241,14 @@ final class RemoteLibraryState {
     ///   **テストは必ず注入すること** — 既定のままだと
     ///   `~/Library/Application Support/StackNest/RemoteCache/` に実データを作ってしまう
     ///   （G25e の Codex レビュー指摘。`RemoteCoverCache(cache: nil, ...)` を渡せば副作用が無い）。
+    /// - Parameter prefs: 表示モード・per・ブラウズ状態の保存先。既定は `UserDefaults.standard`。
+    ///   試験は使い捨ての `UserDefaults(suiteName:)` のものを渡す（アプリの設定の領域に書かない）。
     init(client: RemoteLibraryClient, serverID: UUID, libraryUUID: String, libraryName: String,
          locked: Bool, libraryToken: String? = nil, coverCache: RemoteCoverCache? = nil,
-         offlineStore: OfflineStore = OfflineStore()) {
+         offlineStore: OfflineStore = OfflineStore(),
+         prefs: RemoteBrowsePreferences = RemoteBrowsePreferences()) {
         self.client = client
+        self.prefs = prefs
         self.offlineStore = offlineStore
         self.serverID = serverID
         self.libraryUUID = libraryUUID
@@ -658,10 +662,11 @@ final class RemoteLibraryState {
     }
 
     func invalidateLibraryToken() {
+        // 施錠の 403 が来たなら書庫は施錠されている。鍵を持たずに開いた窓（別の場所で施錠された）でも付け替える。
+        lockIsSet = true
         guard libraryToken != nil else { return }
         libraryToken = nil
         locked = true
-        lockIsSet = true
         errorText = String(localized: "ライブラリのパスワードが変更されました。解錠し直してください。")
     }
 

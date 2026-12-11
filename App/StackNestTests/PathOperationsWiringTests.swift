@@ -220,17 +220,24 @@ final class RemoteMaintenanceStatusStub: URLProtocol, @unchecked Sendable {
 /// 完了は件数なしの文にする。施錠していない書庫はイベントの数をそのまま使う。
 @Suite("リモートの施錠した書庫の保守の表示", .serialized)
 @MainActor
-struct RemoteLockedMaintenanceTests {
+final class RemoteLockedMaintenanceTests {
+    /// 表示の設定・ブラウズ状態は使い捨ての領域に書く（アプリの設定の領域に残さない）。試験ごとに作り、終わったら消す。
+    private let prefsSuiteName = "RemoteLockedMaintenanceTests-\(UUID().uuidString)"
+
+    deinit { UserDefaults().removePersistentDomain(forName: prefsSuiteName) }
+
     private func makeState(locked: Bool) -> RemoteLibraryState {
         RemoteMaintenanceStatusStub.statusHits = 0
         let cfg = URLSessionConfiguration.ephemeral
         cfg.protocolClasses = [RemoteMaintenanceStatusStub.self]
         let client = RemoteLibraryClient(baseURL: URL(string: "http://127.0.0.1:1/")!, deviceToken: "device",
                                          session: URLSession(configuration: cfg))
+        let defaults = UserDefaults(suiteName: prefsSuiteName)!
         let s = RemoteLibraryState(
             client: client, serverID: UUID(), libraryUUID: "LIB-\(UUID().uuidString)",
             libraryName: "テスト", locked: locked, libraryToken: locked ? "lt" : nil,
-            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil))
+            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil),
+            prefs: RemoteBrowsePreferences(defaults: defaults))
         s.tier = .admin
         return s
     }
@@ -269,5 +276,14 @@ struct RemoteLockedMaintenanceTests {
         s.handleLiveEvent(.maintenanceFinished(library: s.libraryUUID, job: "complete-metadata", outcome: "done", count: 5))
         #expect(s.maintenanceResult == String(localized: "\(5) 件を更新しました"))
         #expect(RemoteMaintenanceStatusStub.statusHits == 0)
+    }
+
+    @Test func libraryLockedElsewhereUsesStatusAndCountlessLine() async {
+        // 窓を開いたときは施錠していない書庫（書庫の鍵なし）。別の場所で施錠され、要求が施錠の 403 で断られた。
+        let s = makeState(locked: false)
+        await s.runCompleteMetadata()
+        s.presentRemoteError(.libraryLocked)
+        s.handleLiveEvent(.maintenanceFinished(library: s.libraryUUID, job: "complete-metadata", outcome: "done", count: 0))
+        #expect(s.maintenanceResult == String(localized: "メンテナンスが終わりました"))
     }
 }
