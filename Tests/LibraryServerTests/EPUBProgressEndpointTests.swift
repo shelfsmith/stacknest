@@ -31,7 +31,7 @@ struct EPUBProgressEndpointTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/epub-progress", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"spine":2,"progress":0.4,"engine":"foliate"}"#)
             ) { response in
                 #expect(response.status == .ok)
@@ -61,7 +61,7 @@ struct EPUBProgressEndpointTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/epub-progress", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"spine":1,"progress":2.0}"#)
             ) { response in
                 #expect(response.status == .ok)
@@ -90,7 +90,7 @@ struct EPUBProgressEndpointTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/epub-progress", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"spine":-3,"progress":0.1}"#)
             ) { response in
                 #expect(response.status == .ok)
@@ -146,6 +146,7 @@ struct EPUBProgressEndpointTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/1/epub-progress", method: .post,
+                headers: [.contentType: "application/json"],
                 body: .init(string: #"{"spine":0,"progress":0.0}"#)
             ) { response in
                 #expect(response.status == .unauthorized)
@@ -165,7 +166,7 @@ struct EPUBProgressEndpointTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/999/epub-progress", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"spine":0,"progress":0.0}"#)
             ) { response in
                 #expect(response.status == .notFound)

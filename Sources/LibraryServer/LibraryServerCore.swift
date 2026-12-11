@@ -219,10 +219,9 @@ public struct LibraryRequestContext: RequestContext {
         self.coreContext = .init(source: source)
     }
 
-    public var requestDecoder: JSONDecoder {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return decoder
+    /// 本文を読む前に `Content-Type: application/json` を確かめる（違えば 415）。日付は ISO8601。
+    public var requestDecoder: JSONContentTypeRequestDecoder {
+        JSONContentTypeRequestDecoder()
     }
 
     public var responseEncoder: JSONEncoder {
@@ -426,11 +425,13 @@ public struct LibraryServerCore: Sendable {
     /// `request.decode(as:context:)` は空ボディを `DecodingError.dataCorrupted` → 400 に写像するため、
     /// そのまま使うと「ロックが無い庫への無ボディ DELETE」という既存の後方互換な呼び方まで壊れる。
     /// 空ボディは「現パスワード無し」（nil）として扱い、非空だが不正な JSON のときだけ 400 にする。
+    /// 非空のボディは `Content-Type: application/json` を求める（違えば 415。空のボディは見ない）。
     private static func decodeOptionalLockRemoveBody(
         _ request: Request, context: LibraryRequestContext
     ) async throws -> String? {
         let buffer = try await request.body.collect(upTo: context.maxUploadSize)
         guard buffer.readableBytes > 0 else { return nil }
+        try requireJSONContentType(request.headers)
         let data = Data(buffer.readableBytesView)
         do {
             return try JSONDecoder().decode(LockRemoveRequest.self, from: data).currentPassword

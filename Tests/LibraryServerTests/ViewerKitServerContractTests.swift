@@ -32,7 +32,7 @@ struct ViewerKitServerContractTests {
         let base = "/api/v1/libraries/\(lib.uuid)/books/\(bookID)"
         try await app.test(.router) { client in
             try await client.execute(uri: "\(base)/page-layout", method: .post,
-                                     headers: [.authorization: "Bearer W"],
+                                     headers: [.authorization: "Bearer W", .contentType: "application/json"],
                                      body: .init(string: #"{"page":2,"mode":1}"#)) { response in
                 #expect(response.status == .ok)
             }

@@ -24,6 +24,10 @@ info:
     - LAN 内共有アクセスおよびローカルアクセス（API 専用）の両方に対応。
     - 本ドキュメント（`/docs`）および `/openapi.yaml` は認証不要で公開されるが、ライブラリのコンテンツは含まない。
 
+    **リクエストの本文:**
+    - JSON の本文を受ける操作（`requestBody` が `application/json` のもの）は、ヘッダ `Content-Type: application/json` を求める（`; charset=utf-8` などのパラメータは付けてよい。大文字小文字は問わない）。無い・違うときは 415（本文は読まずに返すので、本文が空でも 415）。
+    - 本文を受けない操作は `Content-Type` を見ない。`DELETE /libraries/{lib}/lock` の任意の本文は、本文があるときだけ確かめる。画像を受ける操作（`PUT /libraries/{lib}/books/{id}/cover-image` の `image/*`）と中継の道（`/relay/{relayID}/progress`。本文はそのまま相手のサーバへ渡す）は、ここでは確かめない。
+
     **日時フォーマット:** ISO 8601（例: `2024-01-15T10:30:00Z`）。
 
 servers:

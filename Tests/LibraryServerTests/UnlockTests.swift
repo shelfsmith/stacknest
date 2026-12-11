@@ -26,7 +26,7 @@ struct UnlockTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(uuid)/unlock", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"password":"pw123"}"#)
             ) { response in
                 #expect(response.status == .ok)
@@ -41,7 +41,7 @@ struct UnlockTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(uuid)/unlock", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"password":"nope"}"#)
             ) { response in
                 #expect(response.status == .forbidden)
@@ -63,7 +63,7 @@ struct UnlockTests {
             var libraryToken = ""
             try await client.execute(
                 uri: "/api/v1/libraries/\(uuid)/unlock", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"password":"pw123"}"#)
             ) { response in
                 struct R: Decodable { let libraryToken: String }
@@ -143,7 +143,7 @@ struct UnlockTests {
             // scope 外（B）: パスワード違いでも 404（存在の有無を漏らさない）
             try await client.execute(
                 uri: "/api/v1/libraries/\(b.uuid)/unlock", method: .post,
-                headers: [.authorization: "Bearer SCA"],
+                headers: [.authorization: "Bearer SCA", .contentType: "application/json"],
                 body: .init(string: #"{"password":"pwB"}"#)
             ) { response in
                 #expect(response.status == .notFound)
@@ -151,7 +151,7 @@ struct UnlockTests {
             // scope 内（A）: 正しいパスワードなら従来どおり 200
             try await client.execute(
                 uri: "/api/v1/libraries/\(a.uuid)/unlock", method: .post,
-                headers: [.authorization: "Bearer SCA"],
+                headers: [.authorization: "Bearer SCA", .contentType: "application/json"],
                 body: .init(string: #"{"password":"pwA"}"#)
             ) { response in
                 #expect(response.status == .ok)
@@ -276,20 +276,20 @@ struct UnlockTests {
             for _ in 0..<5 {   // 既定 maxFailures=5：5 回まで 403
                 try await client.execute(
                     uri: "/api/v1/libraries/\(uuid)/unlock", method: .post,
-                    headers: [.authorization: "Bearer tk"],
+                    headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                     body: .init(string: #"{"password":"nope"}"#)
                 ) { #expect($0.status == .forbidden) }
             }
             // 6 回目はロックアウト → 429
             try await client.execute(
                 uri: "/api/v1/libraries/\(uuid)/unlock", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"password":"nope"}"#)
             ) { #expect($0.status == .tooManyRequests) }
             // ロックアウト中は正しいパスワードでも 429（ブルートフォース抑止）
             try await client.execute(
                 uri: "/api/v1/libraries/\(uuid)/unlock", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"password":"pw123"}"#)
             ) { #expect($0.status == .tooManyRequests) }
         }

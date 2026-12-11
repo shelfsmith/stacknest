@@ -36,7 +36,7 @@ struct LockFromDatabaseTests {
             }
             var libraryToken = ""
             try await client.execute(uri: "/api/v1/libraries/\(lib.uuid)/unlock", method: .post,
-                                     headers: [.authorization: "Bearer tk"],
+                                     headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                                      body: .init(string: #"{"password":"pw"}"#)) { r in
                 libraryToken = try JSONDecoder().decode(UnlockReplyBody.self, from: Data(buffer: r.body)).libraryToken
             }
@@ -79,7 +79,7 @@ struct LockFromDatabaseTests {
         fx.db.close()
         try await makeApp([lib]).test(.router) { client in
             try await client.execute(uri: "/api/v1/libraries/\(lib.uuid)/unlock", method: .post,
-                                     headers: [.authorization: "Bearer tk"],
+                                     headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                                      body: .init(string: #"{"password":"pw"}"#)) { r in
                 #expect(r.status == .serviceUnavailable)
                 #expect(r.headers[.init("X-Library-Locked")!] == nil)
@@ -143,7 +143,7 @@ struct LockFromDatabaseTests {
             }
             var libraryToken = ""
             try await client.execute(uri: "/api/v1/libraries/\(lib.uuid)/unlock", method: .post,
-                                     headers: [.authorization: "Bearer tk"],
+                                     headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                                      body: .init(string: #"{"password":"pw"}"#)) { r in
                 libraryToken = try JSONDecoder().decode(UnlockReplyBody.self, from: Data(buffer: r.body)).libraryToken
             }

@@ -18,7 +18,7 @@ struct ProgressTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/1/progress", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"page": 12}"#)
             ) { response in
                 #expect(response.status == .ok)
@@ -40,7 +40,7 @@ struct ProgressTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/1/progress", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"page": 9}"#)
             ) { response in
                 #expect(response.status == .ok)
@@ -63,7 +63,7 @@ struct ProgressTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/1/progress", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"page": -1}"#)
             ) { response in
                 #expect(response.status == .badRequest)
@@ -85,7 +85,7 @@ struct ProgressTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/999/progress", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"page": 1}"#)
             ) { response in
                 #expect(response.status == .notFound)
@@ -107,7 +107,7 @@ struct ProgressTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/1/progress", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"page": 3}"#)
             ) { response in
                 #expect(response.status == .ok)
@@ -137,7 +137,7 @@ struct ProgressTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/1/progress", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"page": 1}"#)
             ) { response in
                 #expect(response.status == .ok)

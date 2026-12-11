@@ -28,7 +28,7 @@ struct DirectionTests {
             // 書き込み
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/direction", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"direction":"ltr"}"#)
             ) { response in
                 #expect(response.status == .ok)
@@ -60,7 +60,7 @@ struct DirectionTests {
             // 書き込み
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/direction", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"direction":"rtl"}"#)
             ) { response in
                 #expect(response.status == .ok)
@@ -93,7 +93,7 @@ struct DirectionTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/direction", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"direction":null}"#)
             ) { response in
                 #expect(response.status == .ok)
@@ -128,7 +128,7 @@ struct DirectionTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/1/direction", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"direction":"xxx"}"#)
             ) { response in
                 #expect(response.status == .badRequest)
@@ -148,6 +148,7 @@ struct DirectionTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/1/direction", method: .post,
+                headers: [.contentType: "application/json"],
                 body: .init(string: #"{"direction":"ltr"}"#)
             ) { response in
                 #expect(response.status == .unauthorized)
@@ -167,7 +168,7 @@ struct DirectionTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/999/direction", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"direction":"ltr"}"#)
             ) { response in
                 #expect(response.status == .notFound)

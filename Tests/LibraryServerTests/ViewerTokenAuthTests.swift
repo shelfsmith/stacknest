@@ -83,7 +83,7 @@ struct ViewerTokenAuthTests {
                 #expect(r.status == .ok)
             }
             try await client.execute(uri: "\(base)/progress", method: .post,
-                                     headers: [.authorization: "Bearer \(token)"],
+                                     headers: [.authorization: "Bearer \(token)", .contentType: "application/json"],
                                      body: .init(string: #"{"page": 2}"#)) { r in
                 #expect(r.status == .ok)
             }
@@ -116,7 +116,7 @@ struct ViewerTokenAuthTests {
                     }
                 }
                 try await client.execute(uri: "\(base)/progress", method: .post,
-                                         headers: [.authorization: "Bearer \(token)"],
+                                         headers: [.authorization: "Bearer \(token)", .contentType: "application/json"],
                                          body: .init(string: #"{"page": 2}"#)) { r in
                     #expect(r.status == .unauthorized)
                 }
@@ -151,7 +151,7 @@ struct ViewerTokenAuthTests {
         try await makeApp([lib], store: store).test(.router) { client in
             for (method, uri) in cases {
                 try await client.execute(uri: uri, method: method,
-                                         headers: [.authorization: "Bearer \(token)"],
+                                         headers: [.authorization: "Bearer \(token)", .contentType: "application/json"],
                                          body: .init(string: "{}")) { r in
                     #expect(r.status == .forbidden, "\(method) \(uri) は 403 であるべき")
                 }
@@ -393,7 +393,7 @@ struct ViewerTokenAuthTests {
                 #expect(r.status == .unauthorized)
             }
             try await client.execute(uri: "/local/libraries/open", method: .post,
-                                     headers: [.authorization: "Bearer cli-token"],
+                                     headers: [.authorization: "Bearer cli-token", .contentType: "application/json"],
                                      body: .init(string: #"{"path":"/tmp/none.stacknest"}"#)) { r in
                 #expect(r.status == .unauthorized)
             }
@@ -452,7 +452,7 @@ struct ViewerTokenAuthTests {
             for (method, uri) in cases {
                 try await client.execute(uri: uri, method: method,
                                          headers: [.authorization: "Bearer \(issued.token)",
-                                                   Self.viewerHeader: "com.example.viewer/1.0; format=1"],
+                                                   Self.viewerHeader: "com.example.viewer/1.0; format=1", .contentType: "application/json"],
                                          body: .init(string: "{}")) { r in
                     #expect(r.status == .forbidden, "\(method) \(uri)")
                 }

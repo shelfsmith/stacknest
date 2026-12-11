@@ -357,7 +357,7 @@ struct LibraryOpenCloseTests {
             var libraryToken = ""
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/unlock", method: .post,
-                headers: [.authorization: "Bearer R"],
+                headers: [.authorization: "Bearer R", .contentType: "application/json"],
                 body: .init(string: #"{"password":"pw123"}"#)
             ) { resp in
                 #expect(resp.status == .ok)

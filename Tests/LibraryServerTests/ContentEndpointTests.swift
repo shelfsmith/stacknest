@@ -95,7 +95,7 @@ struct ContentEndpointTests {
             var libraryToken = ""
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/unlock", method: .post,
-                headers: [.authorization: "Bearer tk"],
+                headers: [.authorization: "Bearer tk", .contentType: "application/json"],
                 body: .init(string: #"{"password":"pw123"}"#)
             ) { response in
                 struct R: Decodable { let libraryToken: String }

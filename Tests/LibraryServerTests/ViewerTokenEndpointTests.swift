@@ -97,7 +97,7 @@ struct ViewerTokenEndpointTests {
             }
             var libraryToken = ""
             try await client.execute(uri: "/api/v1/libraries/\(lib.uuid)/unlock", method: .post,
-                                     headers: [.authorization: "Bearer READ"],
+                                     headers: [.authorization: "Bearer READ", .contentType: "application/json"],
                                      body: .init(string: #"{"password":"pw"}"#)) { r in
                 libraryToken = try JSONDecoder().decode(UnlockReply.self, from: Data(buffer: r.body)).libraryToken
             }
@@ -178,7 +178,7 @@ struct ViewerTokenEndpointTests {
         try await makeApp(grants: [readGrant(.all)], libs: [lib], store: store).test(.router) { client in
             var libraryToken = ""
             try await client.execute(uri: "/api/v1/libraries/\(lib.uuid)/unlock", method: .post,
-                                     headers: [.authorization: "Bearer READ"],
+                                     headers: [.authorization: "Bearer READ", .contentType: "application/json"],
                                      body: .init(string: #"{"password":"pw"}"#)) { r in
                 libraryToken = try JSONDecoder().decode(UnlockReply.self, from: Data(buffer: r.body)).libraryToken
             }

@@ -48,7 +48,7 @@ struct PageLayoutEndpointTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/page-layout", method: .post,
-                headers: [.authorization: "Bearer W"],
+                headers: [.authorization: "Bearer W", .contentType: "application/json"],
                 body: .init(string: #"{"page":2,"mode":1}"#)
             ) { response in
                 #expect(response.status == .ok)
@@ -77,7 +77,7 @@ struct PageLayoutEndpointTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/page-layout", method: .post,
-                headers: [.authorization: "Bearer W"],
+                headers: [.authorization: "Bearer W", .contentType: "application/json"],
                 body: .init(string: #"{"page":0,"mode":0}"#)
             ) { response in
                 #expect(response.status == .ok)
@@ -98,7 +98,7 @@ struct PageLayoutEndpointTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/page-layout", method: .post,
-                headers: [.authorization: "Bearer W"],
+                headers: [.authorization: "Bearer W", .contentType: "application/json"],
                 body: .init(string: #"{"page":3,"mode":null}"#)
             ) { response in
                 #expect(response.status == .ok)
@@ -126,7 +126,7 @@ struct PageLayoutEndpointTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/page-layout", method: .post,
-                headers: [.authorization: "Bearer R"],
+                headers: [.authorization: "Bearer R", .contentType: "application/json"],
                 body: .init(string: #"{"page":1,"mode":1}"#)
             ) { response in
                 #expect(response.status == .forbidden)
@@ -146,7 +146,7 @@ struct PageLayoutEndpointTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/page-layout", method: .post,
-                headers: [.authorization: "Bearer W"],
+                headers: [.authorization: "Bearer W", .contentType: "application/json"],
                 body: .init(string: #"{"page":1,"mode":7}"#)
             ) { response in
                 #expect(response.status == .badRequest)
@@ -164,7 +164,7 @@ struct PageLayoutEndpointTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/page-layout", method: .post,
-                headers: [.authorization: "Bearer W"],
+                headers: [.authorization: "Bearer W", .contentType: "application/json"],
                 body: .init(string: #"{"page":-1,"mode":1}"#)
             ) { response in
                 #expect(response.status == .badRequest)
@@ -183,7 +183,7 @@ struct PageLayoutEndpointTests {
             // 無制限に溜まり manifest も肥大化する（G17 Codex Medium）。
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/page-layout", method: .post,
-                headers: [.authorization: "Bearer W"],
+                headers: [.authorization: "Bearer W", .contentType: "application/json"],
                 body: .init(string: #"{"page":999999,"mode":1}"#)
             ) { response in
                 #expect(response.status == .badRequest)
@@ -200,6 +200,7 @@ struct PageLayoutEndpointTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/1/page-layout", method: .post,
+                headers: [.contentType: "application/json"],
                 body: .init(string: #"{"page":1,"mode":1}"#)
             ) { response in
                 #expect(response.status == .unauthorized)
@@ -216,7 +217,7 @@ struct PageLayoutEndpointTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books/999/page-layout", method: .post,
-                headers: [.authorization: "Bearer W"],
+                headers: [.authorization: "Bearer W", .contentType: "application/json"],
                 body: .init(string: #"{"page":1,"mode":1}"#)
             ) { response in
                 #expect(response.status == .notFound)
