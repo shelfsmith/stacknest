@@ -88,7 +88,8 @@ public enum ViewerTokenLookup: Sendable, Equatable {
 /// G60: 本専用の読み取りトークンの保存先（spec §5.1）。
 ///
 /// - 保存はハッシュだけ。UserDefaults のキー `viewer_tokens` に JSON で置き、再起動後も有効。
-/// - 有効期限は 30 日。同じ本を開き直すたびに新しいトークンを出す（古いものは期限まで有効）。
+/// - 有効期限は 30 日。同じ本を開き直すたびに新しいトークンを出す。古いものは期限まで有効だが、
+///   単位ごと（`maxTokensPerUnit`）と全体（`maxTokens`）の数を超えたら古いものから消す。
 /// - 期限切れは、発行のたびと起動時（`pruneExpired`）に掃除する。
 ///
 /// 共有サーバ・127.0.0.1 の口・アプリの直接発行が**同じインスタンス（`shared`）**を使う。
@@ -101,6 +102,12 @@ public final class ViewerTokenStore: @unchecked Sendable {
     /// 有効期限（30 日）。
     public static let lifetime: TimeInterval = 30 * 24 * 60 * 60
     public static let shared = ViewerTokenStore()
+    /// 1 つの単位（発行した口・発行した grant・書庫・本・中継）が同時に持てる鍵の数。
+    /// 超えて発行したら、その単位のいちばん古い鍵を消す。中継の鍵は書庫・本が見張りの値で共通なので、
+    /// 中継ごとに別の単位になり、実質は全体の上限だけが掛かる。
+    public static let maxTokensPerUnit = 8
+    /// 保存先全体で持てる鍵の数。超えて発行したら、全体でいちばん古い鍵を消す。
+    public static let maxTokens = 512
 
     private let lock = NSLock()
     private let defaults: UserDefaults
@@ -151,7 +158,18 @@ public final class ViewerTokenStore: @unchecked Sendable {
             bookStamp: bookStamp)
         lock.withLock {
             records.removeAll { $0.expiresAt <= now }
+            // `records` is kept in issue order, so the front is the oldest.
+            let unit = Self.unit(of: record)
+            let inUnit = records.indices.filter { Self.unit(of: records[$0]) == unit }
+            let excess = inUnit.count + 1 - Self.maxTokensPerUnit
+            if excess > 0 {
+                let drop = Set(inUnit.prefix(excess))
+                records = records.indices.filter { !drop.contains($0) }.map { records[$0] }
+            }
             records.append(record)
+            if records.count > Self.maxTokens {
+                records.removeFirst(records.count - Self.maxTokens)
+            }
             persistLocked()
         }
         return IssuedViewerToken(token: token, record: record)
@@ -225,6 +243,20 @@ public final class ViewerTokenStore: @unchecked Sendable {
 
     public func allRecords() -> [ViewerTokenRecord] {
         lock.withLock { records }
+    }
+
+    /// 上限を数える単位。
+    private struct Unit: Equatable {
+        let issuer: ViewerTokenIssuer
+        let grantID: String?
+        let libraryUUID: String
+        let bookID: Int
+        let relayID: String?
+    }
+
+    private static func unit(of record: ViewerTokenRecord) -> Unit {
+        Unit(issuer: record.issuer, grantID: record.issuedByGrantID, libraryUUID: record.libraryUUID,
+             bookID: record.bookID, relayID: record.relayID)
     }
 
     /// `lock` を握った状態で呼ぶこと。

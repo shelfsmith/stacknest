@@ -61,7 +61,7 @@ struct QueryCredentialTests {
 
     @Test func eventStreamAcceptsSessionTokenInQuery() async throws {
         let store = SessionTokenStore(ttl: .seconds(60))
-        let session = await store.issue(grantToken: Self.grant.token)
+        let session = await store.issue(grantToken: Self.grant.token, grantID: Self.grant.id)
         let ctx = try await pass(middleware(store), method: .get, path: "/api/v1/events?token=\(session)")
         #expect(ctx.grantID == "g-1")
         #expect(ctx.tier == .read)
@@ -74,7 +74,7 @@ struct QueryCredentialTests {
 
     @Test func sessionTokenInQueryIsRejectedOffTheEventStream() async throws {
         let store = SessionTokenStore(ttl: .seconds(60))
-        let session = await store.issue(grantToken: Self.grant.token)
+        let session = await store.issue(grantToken: Self.grant.token, grantID: Self.grant.id)
         let mw = middleware(store)
         await expectUnauthorized(mw, .head, "/api/v1/events?token=\(session)")
         await expectUnauthorized(mw, .get, "/api/v1/events/?token=\(session)")
@@ -85,7 +85,7 @@ struct QueryCredentialTests {
 
     @Test func endpointWithoutQueryCredentialsRejectsEventStreamQuery() async throws {
         let store = SessionTokenStore(ttl: .seconds(60))
-        let session = await store.issue(grantToken: Self.grant.token)
+        let session = await store.issue(grantToken: Self.grant.token, grantID: Self.grant.id)
         await expectUnauthorized(middleware(store, acceptsQueryCredential: false),
                                  .get, "/api/v1/events?token=\(session)")
     }
@@ -93,13 +93,26 @@ struct QueryCredentialTests {
     /// 回帰: ヘッダとクエリの両方があれば、ヘッダだけで決まる。
     @Test func headerDecidesWhenBothArePresent() async throws {
         let store = SessionTokenStore(ttl: .seconds(60))
-        let session = await store.issue(grantToken: Self.grant.token)
+        let session = await store.issue(grantToken: Self.grant.token, grantID: Self.grant.id)
         let mw = middleware(store)
         let ctx = try await pass(mw, method: .get, path: "/api/v1/libraries?token=wrong",
                                  headers: [.authorization: "Bearer \(Self.grant.token)"])
         #expect(ctx.grantID == "g-1")
         await expectUnauthorized(mw, .get, "/api/v1/events?token=\(session)",
                                  headers: [.authorization: "Bearer wrong"])
+    }
+
+    /// 上限を超えて出されて無効になったセッションの鍵は、イベントの購読でも 401。新しい鍵は通る。
+    @Test func sessionTokenDroppedByTheCapIsRejectedOnTheEventStream() async throws {
+        let store = SessionTokenStore(ttl: .seconds(600))
+        var issued: [String] = []
+        for _ in 0...SessionTokenStore.maxTokensPerGrant {
+            issued.append(await store.issue(grantToken: Self.grant.token, grantID: Self.grant.id))
+        }
+        let mw = middleware(store)
+        await expectUnauthorized(mw, .get, "/api/v1/events?token=\(issued[0])")
+        let ctx = try await pass(mw, method: .get, path: "/api/v1/events?token=\(try #require(issued.last))")
+        #expect(ctx.grantID == "g-1")
     }
 
     private func expectUnauthorized(_ mw: BearerAuthMiddleware<ProbeContext>, _ method: HTTPRequest.Method,

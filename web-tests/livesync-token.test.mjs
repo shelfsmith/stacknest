@@ -235,6 +235,30 @@ test("張った接続が閉じた後の張り直しも短命の鍵だけを使�
     assert.equal(sources[1].url, "/api/v1/events?token=SESS-I");
 });
 
+// 回帰: 発行数の上限で古いセッションの鍵が効かなくなり（購読が 401 で閉じる）、
+// 次の startLiveSync では古い鍵を使い回さず、交換し直した新しい鍵ですぐに張り直す。
+test("セッションの鍵が効かなくなって閉じたら、交換し直した新しい鍵ですぐに張り直す", async () => {
+    sessionReply = "SESS-OLD";
+    const { calls, h } = handlers();
+    await live.startLiveSync("U1", h);
+    await flush();
+    assert.equal(sources.length, 1);
+    assert.equal(sources[0].url, "/api/v1/events?token=SESS-OLD");
+    assert.equal(exchangeCount, 1);
+
+    sessionReply = "SESS-NEW";
+    sources[0].readyState = FakeEventSource.CLOSED;
+    sources[0].onerror();
+    assert.equal(calls.authLost, 1);
+    assert.ok(sources[0].closed);
+
+    await live.startLiveSync("U1", h);
+    await flush();
+    assert.equal(exchangeCount, 2);
+    assert.equal(sources.length, 2);
+    assert.equal(sources[1].url, "/api/v1/events?token=SESS-NEW");
+});
+
 test("livesync.js は永続の鍵を読まない", () => {
     const src = readFileSync(new URL("../Sources/LibraryServer/Resources/web/livesync.js", import.meta.url), "utf8");
     assert.ok(!src.includes("deviceToken"));

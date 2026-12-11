@@ -553,13 +553,14 @@ public struct LibraryServerCore: Sendable {
 
         // G23 (#9/#10): 永続 grant token を URL に載せないため、短命セッショントークンへ交換する。
         // 発行は Authorization ヘッダでの認証を要求する（クエリ経由の発行は受け付けない）。
-        api.post("session") { request, _ in
+        api.post("session") { request, context in
             guard let header = request.headers[.authorization], header.hasPrefix("Bearer ") else {
                 throw HTTPError(.unauthorized)
             }
             let grantToken = String(header.dropFirst("Bearer ".count))
-            return SessionReply(sessionToken: await sessionTokenStore.issue(grantToken: grantToken),
-                                expiresIn: SessionTokenStore.defaultTTLSeconds)
+            // Counted per connection grant (`legacy` for the fixed tokens).
+            let session = await sessionTokenStore.issue(grantToken: grantToken, grantID: context.grantID)
+            return SessionReply(sessionToken: session, expiresIn: SessionTokenStore.defaultTTLSeconds)
         }
         let dataSource = self.dataSource
         let tokenStore = self.tokenStore

@@ -15,9 +15,12 @@ actor LibraryTokenStore {
         let credential: String
         /// 解錠した主体（grant の id。固定トークンの接続は `"legacy"`）。別の主体の接続では使えない。
         let principal: String
+        /// 発行の順番（大きいほど新しい）。上限を超えたときに古いものから消すのに使う。
+        let sequence: UInt64
         let expiresAt: ContinuousClock.Instant
     }
     private var tokens: [String: Entry] = [:]   // token -> entry
+    private var nextSequence: UInt64 = 0
     private let ttl: Duration
     /// 今の時刻。既定は実時間（`ContinuousClock.now`）。試験では手で進める時計を差し込む。
     private let now: @Sendable () -> ContinuousClock.Instant
@@ -28,13 +31,24 @@ actor LibraryTokenStore {
         self.now = now
     }
 
+    /// 1 つの主体が 1 つの書庫について同時に持てる鍵の数。超えて発行したら、その組のいちばん古い鍵を消す。
+    static let maxTokensPerPrincipalAndLibrary = 128
+
     /// G25d: `credential` には**認証に使った世代**を渡すこと（現在値ではない）。
     /// `principal` は解錠した接続の主体（`context.grantID`）。鍵はこの主体の接続でだけ通る。
     func issueToken(for libraryUUID: String, credential: String, principal: String) -> String {
         tokens = tokens.filter { $0.value.expiresAt > now() }   // 期限切れ掃除
         let token = UUID().uuidString + "-" + UUID().uuidString
         tokens[token] = Entry(libraryUUID: libraryUUID, credential: credential, principal: principal,
-                              expiresAt: now() + ttl)
+                              sequence: nextSequence, expiresAt: now() + ttl)
+        nextSequence += 1
+        // Keep only the newest tokens of this principal for this library.
+        let ofUnit = tokens.filter { $0.value.principal == principal && $0.value.libraryUUID == libraryUUID }
+        if ofUnit.count > Self.maxTokensPerPrincipalAndLibrary {
+            let oldest = ofUnit.sorted { $0.value.sequence < $1.value.sequence }
+                .prefix(ofUnit.count - Self.maxTokensPerPrincipalAndLibrary)
+            for (key, _) in oldest { tokens.removeValue(forKey: key) }
+        }
         return token
     }
 

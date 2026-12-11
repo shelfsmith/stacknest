@@ -29,7 +29,7 @@ struct SessionTokenTests {
 
     @Test func issuedTokenResolvesToGrantToken() async {
         let store = SessionTokenStore(ttl: .seconds(60))
-        let s = await store.issue(grantToken: "GRANT")
+        let s = await store.issue(grantToken: "GRANT", grantID: "g")
         #expect(await store.resolve(s) == "GRANT")
     }
 
@@ -41,7 +41,7 @@ struct SessionTokenTests {
     @Test func expiredTokenIsRejected() async throws {
         let now = ManualNow()
         let store = SessionTokenStore(ttl: .milliseconds(50), now: { now() })
-        let s = await store.issue(grantToken: "GRANT")
+        let s = await store.issue(grantToken: "GRANT", grantID: "g")
         #expect(await store.resolve(s) == "GRANT")
         now.advance(by: .milliseconds(49))
         #expect(await store.resolve(s) == "GRANT")
@@ -52,7 +52,7 @@ struct SessionTokenTests {
     /// 時計を差し込めるようにした後も、既定（引数なし）の時計は実時間で進み、セッショントークンは失効する。
     @Test func defaultClockStillExpires() async throws {
         let store = SessionTokenStore(ttl: .milliseconds(1))
-        let s = await store.issue(grantToken: "GRANT")
+        let s = await store.issue(grantToken: "GRANT", grantID: "g")
         try await waitUntil("session token expires on the default clock") {
             await store.resolve(s) == nil
         }
@@ -60,8 +60,8 @@ struct SessionTokenTests {
 
     @Test func eachIssueReturnsDistinctToken() async {
         let store = SessionTokenStore(ttl: .seconds(60))
-        let a = await store.issue(grantToken: "G")
-        let b = await store.issue(grantToken: "G")
+        let a = await store.issue(grantToken: "G", grantID: "g")
+        let b = await store.issue(grantToken: "G", grantID: "g")
         #expect(a != b)
     }
 
