@@ -177,8 +177,8 @@ struct RefusedFileTargetCodeTests {
             config: .init(port: 0, token: "u", editToken: nil, grantRepository: repo),
             dataSource: StaticLibraryDataSource(libraries: [lib])).buildApplication()
         let cases: [(HTTPRequest.Method, String, String)] = [
-            (.post, "/grants", #"{"label":"x","tier":"read","scope":{"all":{}}}"#),
-            (.patch, "/grants/se", #"{"scope":{"all":{}}}"#),
+            (.post, "/grants", #"{"label":"x","tier":"read","scope":{}}"#),
+            (.patch, "/grants/se", #"{"scope":{}}"#),
         ]
         for (method, uri, body) in cases {
             let reply = try await send(app, method, uri, body: body, token: "SA")

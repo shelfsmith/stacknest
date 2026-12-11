@@ -73,7 +73,7 @@ struct GrantKeyOmissionTests {
         let f = try TestLibraryFixture(name: "GKO3", bookCount: 0); defer { f.cleanup() }
         try await makeApp(local: local, f.servedLibrary()).test(.router) { client in
             let (status, text) = try await send(client, .post, "/api/v1/grants",
-                                                body: #"{"label":"c","tier":"read","scope":{"all":{}}}"#)
+                                                body: #"{"label":"c","tier":"read","scope":{}}"#)
             #expect(status == .ok)
             #expect(text.contains("\"token\""))
             let dto = try JSONDecoder().decode(GrantDTO.self, from: Data(text.utf8))

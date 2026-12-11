@@ -133,7 +133,7 @@ struct GrantUpdateSerializationTests {
         // 自分の grant を別のライブラリへ広げるのは 403。
         let widen = #"{"scope":{"libraries":["\#(b)"]}}"#
         #expect(try await Self.patch(repo, id: "admA", token: "ADMA", json: widen) == .forbidden)
-        #expect(try await Self.patch(repo, id: "admA", token: "ADMA", json: #"{"scope":{"all":{}}}"#) == .forbidden)
+        #expect(try await Self.patch(repo, id: "admA", token: "ADMA", json: #"{"scope":{}}"#) == .forbidden)
         let stored = repo.all()
         let storedOther = stored.first { $0.id == "gB" }
         let storedAdmin = stored.first { $0.id == "admA" }

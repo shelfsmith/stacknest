@@ -124,7 +124,7 @@ struct GrantCrudTests {
             // `.all`（無制限）grant の作成は拒否
             try await client.execute(uri: "/api/v1/grants", method: .post,
                 headers: [.authorization: "Bearer ADMA5", .contentType: "application/json"],
-                body: ByteBuffer(string: #"{"label":"pwn","tier":"admin","scope":{"all":{}}}"#)) { r in
+                body: ByteBuffer(string: #"{"label":"pwn","tier":"admin","scope":{}}"#)) { r in
                 #expect(r.status == .forbidden)
             }
             // 自分の scope 内（A）への作成は従来どおり成功
@@ -161,7 +161,7 @@ struct GrantCrudTests {
             // 自分の grant を `.all` へ昇格させる PATCH は拒否
             try await client.execute(uri: "/api/v1/grants/admA7", method: .patch,
                 headers: [.authorization: "Bearer ADMA7", .contentType: "application/json"],
-                body: ByteBuffer(string: #"{"scope":{"all":{}}}"#)) { r in
+                body: ByteBuffer(string: #"{"scope":{}}"#)) { r in
                 #expect(r.status == .forbidden)
             }
             // 他ライブラリ B へ広げる PATCH も拒否
@@ -180,7 +180,7 @@ struct GrantCrudTests {
             // グローバル admin（scope .all）は従来どおり `.all` grant を作成できる（回帰なし）
             try await client.execute(uri: "/api/v1/grants", method: .post,
                 headers: [.authorization: "Bearer ADM", .contentType: "application/json"],
-                body: ByteBuffer(string: #"{"label":"global","tier":"read","scope":{"all":{}}}"#)) { r in
+                body: ByteBuffer(string: #"{"label":"global","tier":"read","scope":{}}"#)) { r in
                 #expect(r.status == .ok)
             }
         }

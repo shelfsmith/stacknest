@@ -150,6 +150,7 @@ extension L10nTable {
         "閉じました (uuid=%@)": L10nEntry("Closed (uuid=%@)"),
         "--scope / --scope-libraries / --scope-json は同時指定できません": L10nEntry("--scope / --scope-libraries / --scope-json cannot be combined"),
         "--scope は all のみ指定可能（個別指定は --scope-libraries）": L10nEntry("--scope only accepts all (use --scope-libraries to specify individually)"),
+        "--scope-json は {} か {\"libraries\": [\"UUID\", ...]} の形で指定してください": L10nEntry("--scope-json must be {} or {\"libraries\": [\"UUID\", ...]}"),
         "アクセスグラントを管理する (admin)": L10nEntry("Manage access grants (admin)"),
         "グラント一覧を表示する": L10nEntry("List grants"),
         "グラントを作成する（token を返す）": L10nEntry("Create a grant (returns a token)"),

@@ -97,4 +97,16 @@ struct GrantStoreTests {
             #expect(back == s)
         }
     }
+
+    /// 回帰: 全書庫の grant は `"scope":{}` で保存され、そのまま読み戻せる。
+    @Test func storedAllLibrariesGrantLoads() throws {
+        let temp = suite()
+        defer { temp.remove() }
+        let d = temp.defaults
+        GrantStore.add(Grant(id: "all", label: "all", token: "TA", tier: .read, scope: .all,
+                             createdAt: Date(timeIntervalSince1970: 0)), defaults: d)
+        let stored = try #require(d.data(forKey: GrantStore.key))
+        #expect(String(decoding: stored, as: UTF8.self).contains(#""scope":{}"#))
+        #expect(GrantStore.list(defaults: d).first?.scope == .all)
+    }
 }

@@ -220,6 +220,38 @@ public enum GrantScope: Codable, Sendable, Equatable {
     }
 }
 
+/// 要求の本文の scope を読む（grant の作成・更新・CLI の `--scope-json`）。
+/// 受けるのは `{}`（全書庫）と `{"libraries":[...]}` だけ。ほかのキーがある・`libraries` が null・
+/// オブジェクトでないときは `DecodingError` を投げる。保存済みの grant は `GrantScope` の Codable で読む（こちらは使わない）。
+public func decodeStrictGrantScope(from decoder: any Decoder) throws -> GrantScope {
+    let container = try decoder.container(keyedBy: StrictGrantScopeKey.self)
+    let librariesKey = StrictGrantScopeKey(stringValue: "libraries")
+    if let other = container.allKeys.first(where: { $0.stringValue != librariesKey.stringValue }) {
+        throw DecodingError.dataCorruptedError(
+            forKey: other, in: container, debugDescription: "scope accepts only the key \"libraries\"")
+    }
+    guard container.contains(librariesKey) else { return .all }
+    if try container.decodeNil(forKey: librariesKey) {
+        throw DecodingError.dataCorruptedError(
+            forKey: librariesKey, in: container, debugDescription: "scope.libraries must be an array")
+    }
+    return .libraries(try container.decode([String].self, forKey: librariesKey))
+}
+
+/// `decodeStrictGrantScope` がすべてのキーを列挙するための鍵。
+private struct StrictGrantScopeKey: CodingKey {
+    let stringValue: String
+    var intValue: Int? { nil }
+    init(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { nil }
+}
+
+/// 要求の本文の中の scope を `decodeStrictGrantScope` で読むための包み。
+private struct StrictGrantScope: Decodable {
+    let value: GrantScope
+    init(from decoder: any Decoder) throws { value = try decodeStrictGrantScope(from: decoder) }
+}
+
 /// GET /me の応答。提示トークンの tier と role（互換）、スコープを返す。
 public struct MeReply: Codable, Sendable {
     public let role: TokenRole   // 互換: admin/edit→.write, read→.read
@@ -1020,6 +1052,14 @@ public struct GrantCreateRequest: Codable, Sendable {
     public init(label: String, tier: AccessTier, scope: GrantScope) {
         self.label = label; self.tier = tier; self.scope = scope
     }
+    private enum CodingKeys: String, CodingKey { case label, tier, scope }
+    /// scope は `decodeStrictGrantScope` で読む（ほかのキー・`libraries` の null は誤り）。
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        label = try c.decode(String.self, forKey: .label)
+        tier = try c.decode(AccessTier.self, forKey: .tier)
+        scope = try c.decode(StrictGrantScope.self, forKey: .scope).value
+    }
 }
 
 // MARK: - G14: リモートサイドバー安定件数
@@ -1170,6 +1210,14 @@ public struct GrantUpdateRequest: Codable, Sendable {
     public var scope: GrantScope?
     public init(label: String? = nil, tier: AccessTier? = nil, scope: GrantScope? = nil) {
         self.label = label; self.tier = tier; self.scope = scope
+    }
+    private enum CodingKeys: String, CodingKey { case label, tier, scope }
+    /// scope は `decodeStrictGrantScope` で読む。省いた・null の項目は nil（変えない）のまま。
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        label = try c.decodeIfPresent(String.self, forKey: .label)
+        tier = try c.decodeIfPresent(AccessTier.self, forKey: .tier)
+        scope = try c.decodeIfPresent(StrictGrantScope.self, forKey: .scope)?.value
     }
 }
 

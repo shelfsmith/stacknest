@@ -833,13 +833,14 @@ components:
           type: string
           enum: [read, edit, admin]
         scope:
-          description: 全書庫は空のオブジェクト、決めた書庫だけなら libraries にその UUID の配列。呼び手の scope を超えたら 403
+          description: 全書庫は空のオブジェクト、決めた書庫だけなら libraries にその UUID の配列。呼び手の scope を超えたら 403。libraries 以外のキーがある・libraries が null なら 400
           oneOf:
             - type: object
               maxProperties: 0
               description: 全書庫
             - type: object
               required: [libraries]
+              additionalProperties: false
               properties:
                 libraries:
                   type: array
@@ -856,13 +857,14 @@ components:
           type: [string, 'null']
           enum: [read, edit, admin, null]
         scope:
-          description: 全書庫は空のオブジェクト、決めた書庫だけなら libraries にその UUID の配列。呼び手の scope を超えたら 403
+          description: 全書庫は空のオブジェクト、決めた書庫だけなら libraries にその UUID の配列。呼び手の scope を超えたら 403。libraries 以外のキーがある・libraries が null なら 400
           oneOf:
             - type: object
               maxProperties: 0
               description: 全書庫
             - type: object
               required: [libraries]
+              additionalProperties: false
               properties:
                 libraries:
                   type: array
@@ -1602,7 +1604,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/GrantDTO'
         '400':
-          description: 本文が読めない
+          description: 本文が読めない（scope に libraries 以外のキーがある・libraries が null のときを含む）
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1642,7 +1644,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/GrantSummaryDTO'
         '400':
-          description: 本文が読めない
+          description: 本文が読めない（scope に libraries 以外のキーがある・libraries が null のときを含む）
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':

@@ -169,6 +169,8 @@ extension LibraryResolver {
             access.libraryUUID == uuid && context.parameters.get("id", as: Int.self) == access.bookID
                 ? access : nil
         }
+        // 本の鍵の主体は、記録した本の道でだけ通す（ほかの道ではふつうの照合に回さず 403）。
+        if context.viewerBook != nil && viewerAccess == nil { throw HTTPError(.forbidden) }
         guard let lib = try await resolve(
             uuid: uuid, libraryToken: libraryToken(from: request), scope: context.scope,
             principal: context.grantID, viewerAccess: viewerAccess

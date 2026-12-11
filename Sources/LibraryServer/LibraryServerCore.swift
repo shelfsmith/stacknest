@@ -221,8 +221,9 @@ public struct LibraryRequestContext: RequestContext {
     public var role: TokenRole = .read
     /// アクセス階層（read/edit/admin）。BearerAuthMiddleware が認証成功時に刻む（既定 .read）。
     public var tier: AccessTier = .read
-    /// グラントで許可されたライブラリスコープ。BearerAuthMiddleware が認証成功時に刻む（既定 .all）。
-    public var scope: GrantScope = .all
+    /// グラントで許可されたライブラリスコープ。BearerAuthMiddleware が認証成功時に刻む。
+    /// 既定は空（どの書庫も許さない）。刻まれていない要求が書庫を読めないようにするため。
+    public var scope: GrantScope = .libraries([])
     /// G23 (M3): 認証された主体の識別子（grant の id）。unlock のレート制限を principal 単位に
     /// するために使う。**トークンの生値は入れない**。固定トークン経路では `"legacy"` のまま。
     public var grantID: String = "legacy"

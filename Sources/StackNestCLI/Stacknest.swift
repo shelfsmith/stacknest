@@ -1140,13 +1140,23 @@ struct LibraryClose: ParsableCommand {
 /// --scope / --scope-libraries / --scope-json から GrantScope を解決する共通ヘルパ。
 /// いずれも未指定なら nil（update では「変更しない」、create では呼び出し側が .all 既定にする）。
 enum GrantScopeArg {
+    private struct StrictScopeJSON: Decodable {
+        let value: GrantScope
+        init(from decoder: any Decoder) throws { value = try decodeStrictGrantScope(from: decoder) }
+    }
+
     static func resolve(scope: String?, scopeLibraries: String?, scopeJSON: String?) throws -> GrantScope? {
         let specified = [scope, scopeLibraries, scopeJSON].compactMap { $0 }
         if specified.count > 1 {
             throw ValidationError(L10n.text("--scope / --scope-libraries / --scope-json は同時指定できません"))
         }
         if let scopeJSON {
-            return try JSONDecoder().decode(GrantScope.self, from: Data(scopeJSON.utf8))
+            // サーバと同じ読み方（`{}` か `{"libraries":[...]}` だけ）。読めなければ送らずに止める。
+            do {
+                return try JSONDecoder().decode(StrictScopeJSON.self, from: Data(scopeJSON.utf8)).value
+            } catch {
+                throw ValidationError(L10n.text("--scope-json は {} か {\"libraries\": [\"UUID\", ...]} の形で指定してください"))
+            }
         }
         if let scopeLibraries {
             let ids = scopeLibraries.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
