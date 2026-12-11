@@ -1253,7 +1253,7 @@ public struct FinderTagSyncStatusReply: Codable, Sendable, Equatable {
     public var field: String?
     /// 今この庫の同期が走っているか。
     public var running: Bool
-    /// 施錠中か（true なら再照合は断られる）。
+    /// 互換のために残す。サーバが施錠の門（書庫の鍵）を通した後に返すので、通った要求では常に false。
     public var locked: Bool
     public init(field: String?, running: Bool, locked: Bool) {
         self.field = field

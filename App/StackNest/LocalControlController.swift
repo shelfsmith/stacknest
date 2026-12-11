@@ -498,14 +498,17 @@ final class LocalControlController {
 
     /// `GET /local/libraries/:uuid/finder-tags` の実装。
     ///
-    /// **アプリが持っている値をそのまま映す**（DB から組み直さない）。「施錠中か」
-    /// 「走行中か」はアプリ側にしか無い状態で、別経路で再現しようとすると必ずずれる。
+    /// **アプリが持っている値をそのまま映す**（DB から組み直さない）。「走行中か」
+    /// はアプリ側にしか無い状態で、別経路で再現しようとすると必ずずれる。
+    /// `locked` は互換のために残す項目で、常に false。ここに来るのはルート側
+    /// （LibraryServerCore.swift の resolver.resolve）で施錠の門を通った要求だけなので、
+    /// 画面の解錠の状態（`needsUnlock`）は映さない。
     @MainActor
     static func finderTagSyncStatus(uuid: String) -> FinderTagSyncStatusReply? {
         guard let state = appState(libraryUUID: uuid) else { return nil }
         return FinderTagSyncStatusReply(field: state.finderTagSyncField,
                                         running: state.isFinderTagSyncRunning,
-                                        locked: state.needsUnlock)
+                                        locked: false)
     }
 
     /// `PUT /local/libraries/:uuid/finder-tags` の実装。
@@ -518,21 +521,25 @@ final class LocalControlController {
         // **待つ**（走行中の同期が止まってから設定が変わる）。待たずに応答を組むと、
         // 変えたつもりの項目ではなく古い項目を返してしまう。
         await state.setFinderTagSyncField(field)
+        // `locked` は状態の応答と同じく常に false（ルート側で施錠の門を通った後）。
         return FinderTagSyncStatusReply(field: state.finderTagSyncField,
                                         running: state.isFinderTagSyncRunning,
-                                        locked: state.needsUnlock)
+                                        locked: false)
     }
 
     /// `POST /local/libraries/:uuid/finder-tags/resync` の実装。
     ///
     /// **メニューの「Finder タグを再照合」と同じ 1 本を呼ぶ**（`trigger: .manual`）。
-    /// 施錠ゲートも二重起動の抑止もバナーも、すべてそちらに入っているものがそのまま効く。
+    /// 二重起動の抑止もバナーも、そちらに入っているものがそのまま効く。
+    /// 施錠の門だけは rename-files と同じくルート側（LibraryServerCore.swift の resolver.resolve）で
+    /// 書庫の鍵を確かめ済みなので、`lockAlreadyVerified: true` で画面の解錠の状態を見ない
+    /// （見ると、鍵を持つ CLI/MCP からの呼び出しが画面を解錠するまで断られる）。
     @MainActor
     static func resyncFinderTags(uuid: String) async -> FinderTagResyncReply? {
         guard let state = appState(libraryUUID: uuid) else { return nil }
         let field = state.finderTagSyncField
         return await withCheckedContinuation { continuation in
-            let start = state.startFinderTagSync(trigger: .manual) { outcome in
+            let start = state.startFinderTagSync(trigger: .manual, lockAlreadyVerified: true) { outcome in
                 continuation.resume(returning: FinderTagResyncReply(
                     status: FinderTagSyncStart.started.rawValue,
                     field: field,

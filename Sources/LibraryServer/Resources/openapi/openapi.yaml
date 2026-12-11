@@ -46,7 +46,7 @@ security:
 
 components:
   # security の書き方: 施錠を見る操作（`/libraries/{lib}` と `/local/libraries/{uuid}` の下で
-  # `x-stacknest-lock: none` でないもの。`/local` では今は rename-files だけで、finder-tags の 3 つは none）は、
+  # `x-stacknest-lock: none` でないもの。`/local` では finder-tags の 3 つと rename-files）は、
   # 書庫の鍵つき（bearerAuth + libraryToken）と鍵なし（bearerAuth）の 2 通りを並べる。
   # 施錠を見ない操作は全体の既定（bearerAuth）のまま `security` を書かない。認証なしの操作だけ `security: []`。
   securitySchemes:
@@ -1380,7 +1380,7 @@ components:
           description: 今この書庫の同期が走っているか
         locked:
           type: boolean
-          description: アプリでこの書庫が施錠中（解錠していない）か。true なら再照合は断られる
+          description: 互換のために残す項目。サーバが施錠の門（書庫の鍵）を通した後に返すので、通った要求では常に false
 
     FinderTagSyncFieldRequest:
       type: object
@@ -5024,12 +5024,15 @@ paths:
       summary: Finder タグの同期の状態（ローカル・admin）
       description: |
         127.0.0.1 の口で「ローカルコントロールを許可」が ON のときだけある（共有サーバ・読書位置の同期だけの口には無く 404）。
-        動いているアプリが持つ、その書庫の Finder タグの同期の状態（同期する項目・走っているか・施錠中か）を返す。アプリで開いていない書庫は 404。
-        サーバの側では施錠を見ない（書庫の鍵は要らない。施錠中かは応答の `locked` で分かる）。**admin の tier が必要。**
+        動いているアプリが持つ、その書庫の Finder タグの同期の状態（同期する項目・走っているか）を返す。アプリで開いていない書庫・グラントの scope の外の書庫は 404。
+        `/api/v1` と同じく施錠を見る（施錠した書庫では書庫の鍵〔`X-Library-Token`〕が要る）。応答の `locked` は通った要求では常に false。**admin の tier が必要。**
       tags: [Local]
       operationId: getFinderTagSync
       x-stacknest-tier: admin
-      x-stacknest-lock: none
+      security:
+        - bearerAuth: []
+          libraryToken: []
+        - bearerAuth: []
       parameters:
         - name: uuid
           in: path
@@ -5047,22 +5050,27 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/ForbiddenOrLocked'
         '404':
           $ref: '#/components/responses/NotFound'
         '501':
           description: この口には Finder タグの同期の仕組みが無い
+        '503':
+          $ref: '#/components/responses/LibraryUnavailable'
     put:
       summary: Finder タグの同期する項目の変更（ローカル・admin）
       description: |
         127.0.0.1 の口で「ローカルコントロールを許可」が ON のときだけある（共有サーバ・読書位置の同期だけの口には無く 404）。
         Finder タグと同期する書庫の項目を変える（null・空で同期をやめる）。知らない列名は 400（黙って同期をやめない）。項目を変えると前回の同期の値は消える。
-        走っている同期が止まってから変え、変えた後の状態を返す。アプリで開いていない書庫は 404。
-        サーバの側では施錠を見ない（書庫の鍵は要らない）。**admin の tier が必要。**
+        走っている同期が止まってから変え、変えた後の状態を返す。アプリで開いていない書庫・グラントの scope の外の書庫は 404。
+        `/api/v1` と同じく施錠を見る（施錠した書庫では書庫の鍵〔`X-Library-Token`〕が要る。本文より先に確かめる）。応答の `locked` は通った要求では常に false。**admin の tier が必要。**
       tags: [Local]
       operationId: setFinderTagSyncField
       x-stacknest-tier: admin
-      x-stacknest-lock: none
+      security:
+        - bearerAuth: []
+          libraryToken: []
+        - bearerAuth: []
       parameters:
         - name: uuid
           in: path
@@ -5088,11 +5096,13 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/ForbiddenOrLocked'
         '404':
           $ref: '#/components/responses/NotFound'
         '501':
           description: この口には Finder タグの同期の仕組みが無い
+        '503':
+          $ref: '#/components/responses/LibraryUnavailable'
 
   /local/libraries/{uuid}/finder-tags/resync:
     servers:
@@ -5102,12 +5112,15 @@ paths:
       description: |
         127.0.0.1 の口で「ローカルコントロールを許可」が ON のときだけある（共有サーバ・読書位置の同期だけの口には無く 404）。
         アプリのメニューの「Finder タグを再照合」と同じ同期を走らせ、終わるまで待って結果を返す。ユーザーのファイルの Finder タグと書庫の項目を書き換える。
-        始まらなかったとき（走っている・項目が無い・アプリで施錠中など）は 200 で `status` に理由を入れる。アプリで開いていない書庫は 404。
-        サーバの側では施錠を見ない（書庫の鍵は要らない。施錠中はアプリが `locked` で断る）。**admin の tier が必要。**
+        始まらなかったとき（走っている・項目が無いなど）は 200 で `status` に理由を入れる。アプリで開いていない書庫・グラントの scope の外の書庫は 404。
+        `/api/v1` と同じく施錠を見る（施錠した書庫では書庫の鍵〔`X-Library-Token`〕が要る）。鍵が通れば、アプリの画面で解錠していなくても再照合する。**admin の tier が必要。**
       tags: [Local]
       operationId: resyncFinderTags
       x-stacknest-tier: admin
-      x-stacknest-lock: none
+      security:
+        - bearerAuth: []
+          libraryToken: []
+        - bearerAuth: []
       parameters:
         - name: uuid
           in: path
@@ -5125,11 +5138,13 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/ForbiddenOrLocked'
         '404':
           $ref: '#/components/responses/NotFound'
         '501':
           description: この口には Finder タグの同期の仕組みが無い
+        '503':
+          $ref: '#/components/responses/LibraryUnavailable'
 
   /local/libraries/{uuid}/rename-files:
     servers:

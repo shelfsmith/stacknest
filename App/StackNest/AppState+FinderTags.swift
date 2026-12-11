@@ -78,10 +78,15 @@ extension AppState {
     /// - Parameter completion: 同期が**終わった**ところで結果を受け取る（CLI/MCP からの
     ///   再照合が「何件動いたか」を返せるようにするためのもの。UI は使わない）。
     ///   **`self` が消えていても必ず呼ばれる** —— 呼ばれないと待っている側が永久に待つ。
+    /// - Parameter lockAlreadyVerified: 呼び出し元が書庫の鍵をすでに確かめたか。true のときだけ
+    ///   下の画面の施錠の門（`needsUnlock`）を飛ばす。渡すのは 127.0.0.1 の口の再照合
+    ///   （`LocalControlController.resyncFinderTags`。サーバの施錠の門を通った後に呼ばれる）だけで、
+    ///   メニュー・一覧のボタン・設定シート・庫を開いたときは既定の false のまま。
     /// - Returns: 始められたか、始められなかったならその理由。
     @discardableResult
     func startFinderTagSync(
         trigger: FinderTagSyncTrigger,
+        lockAlreadyVerified: Bool = false,
         completion: (@MainActor @Sendable (FinderTagSyncOutcome) -> Void)? = nil
     ) -> FinderTagSyncStart {
         guard !isFinderTagSyncRunning else {
@@ -105,7 +110,8 @@ extension AppState {
         // **庫を開いた後に外部（CLI/MCP/共有サーバ/別窓）から施錠される**と
         // `needsUnlock` は true に戻るのに項目設定は残るため、メニューが有効なままだった。
         // 直したばかりの Critical と**同じ形**（ゲートが実作業の 1 段上にある）。
-        guard !needsUnlock else { return .locked }
+        // 例外は書庫の鍵を確かめ済みの呼び出し（`lockAlreadyVerified`）だけ。
+        guard lockAlreadyVerified || !needsUnlock else { return .locked }
 
         isFinderTagSyncRunning = true
         // ★ 実際に走る子タスクを**保持して**おく。`Task.detached` の子には

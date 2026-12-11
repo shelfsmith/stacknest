@@ -824,7 +824,7 @@ def library_close(uuid: str) -> None:
 
 
 def finder_tags_status(library: str, *, library_token: str | None = None) -> Any:
-    """Return the Finder tag sync status (the synced field, whether it's running, whether it's locked)."""
+    """Return the Finder tag sync status (the synced field, whether it's running; `locked` is kept for compatibility and is false once the lock check passes)."""
     return json.loads(_with_library(library, library_token,
         lambda tok: run(build_argv("finder-tags", sub="status", library=library),
                         library_token=tok)))
@@ -845,7 +845,8 @@ def finder_tags_set(library: str, field: str | None, *, library_token: str | Non
 def finder_tags_resync(library: str, *, library_token: str | None = None) -> Any:
     """Re-sync now and wait for it to finish before returning the result.
 
-    Follows the same path as the app's "Re-sync Finder Tags" menu item, so it doesn't run while locked.
+    Follows the same path as the app's "Re-sync Finder Tags" menu item. A locked library needs its library
+    token; with it, the re-sync runs even if the app window is still locked.
     Measured at 0.4 seconds for 12,000 books, but it can run longer depending on mdfind, so the CLI side
     uses a generous wait."""
     return json.loads(_with_library(library, library_token,

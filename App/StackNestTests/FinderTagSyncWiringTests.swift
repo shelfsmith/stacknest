@@ -399,6 +399,64 @@ struct FinderTagSyncStartOutcomeTests {
         #expect(state.finderTagSyncTask == nil)
     }
 
+    /// 施錠した（画面では解錠していない）庫の状態を作る。本は 0 冊（`mdfind` に触れずに完了まで走る）。
+    @MainActor
+    private func makeLockedState() throws -> (AppState, String) {
+        let db = try Database.openInMemory()
+        try db.migrate()
+        let state = makeState(db: db)
+        let settings = try LibrarySettings(database: db)
+        _ = try settings.setLock(hash: "hash", salt: "salt", expectedHash: nil)
+        let uuid = settings.ensureLibraryUUID()
+        state.librarySettings = settings
+        state.finderTagSyncField = "genre"
+        return (state, uuid)
+    }
+
+    /// 書庫の鍵をサーバが確かめた後の呼び出し（`lockAlreadyVerified: true`）は、画面が施錠中でも走る。
+    @Test("鍵を確かめ済みなら画面が施錠中でも始まる")
+    @MainActor
+    func startsWhenTheLockWasAlreadyVerified() async throws {
+        let (state, _) = try makeLockedState()
+        #expect(state.needsUnlock, "前提: 画面では解錠していない")
+        let outcome: FinderTagSyncOutcome? = await withCheckedContinuation { continuation in
+            let start = state.startFinderTagSync(trigger: .manual, lockAlreadyVerified: true) {
+                continuation.resume(returning: $0)
+            }
+            #expect(start == .started)
+            // 始まらなければ completion は呼ばれないので、ここで返して待ち続けないようにする。
+            if start != .started { continuation.resume(returning: nil) }
+        }
+        #expect(outcome != nil)
+        #expect(outcome?.failure == nil)
+    }
+
+    /// 127.0.0.1 の口の再照合（`LocalControlController.resyncFinderTags`）は、サーバが書庫の鍵を
+    /// 確かめた後に呼ばれるので、画面が施錠中でも始まる。
+    @Test("ローカルの口からの再照合は画面が施錠中でも始まる")
+    @MainActor
+    func localResyncRunsWhileTheWindowIsLocked() async throws {
+        let (state, uuid) = try makeLockedState()
+        AppState.activeInstances.add(state)
+        defer { AppState.activeInstances.remove(state) }
+        let reply = try #require(await LocalControlController.resyncFinderTags(uuid: uuid))
+        #expect(reply.status == FinderTagSyncStart.started.rawValue)
+        #expect(reply.failure == nil)
+    }
+
+    /// 状態の応答の `locked` は、サーバの門を通った後なので false。
+    @Test("ローカルの口の状態の応答は locked が false")
+    @MainActor
+    func localStatusReportsUnlockedAfterTheGate() throws {
+        let (state, uuid) = try makeLockedState()
+        AppState.activeInstances.add(state)
+        defer { AppState.activeInstances.remove(state) }
+        #expect(state.needsUnlock, "前提: 画面では解錠していない")
+        let reply = try #require(LocalControlController.finderTagSyncStatus(uuid: uuid))
+        #expect(reply.locked == false)
+        #expect(reply.field == "genre")
+    }
+
     /// 始まったら、終わったときに結果が渡ること。
     /// **本が 0 冊の庫**を使う ―― ボリュームが 1 つも導出されないので `mdfind` に触れず、
     /// 実マシンの Spotlight 状態に左右されずに完了まで走らせられる。

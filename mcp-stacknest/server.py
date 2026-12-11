@@ -335,7 +335,8 @@ def stacknest_lock_clear(library: str, current_password: str | None = None,
 
 def stacknest_finder_tags_status(library: str, library_token: str | None = None) -> Any:
     """Return the Finder tag sync status (field = the synced column name or None, running = is it running,
-    locked = is it locked). Only works on a library open in the app (errors if it isn't open).
+    locked = kept for compatibility, always false once the request passes the library lock check).
+    Only works on a library open in the app (errors if it isn't open).
     library_token: Only when you obtained a library token elsewhere (e.g. the CLI). Normally omit it; stacknest_unlock covers this session."""
     return cli.finder_tags_status(library, library_token=library_token)
 
@@ -353,7 +354,8 @@ def stacknest_finder_tags_set(library: str, field: str | None = None,
 
 def stacknest_finder_tags_resync(library: str, library_token: str | None = None) -> Any:
     """Re-sync Finder tags now and wait for it to finish before returning the result.
-    Follows the exact same path as the app's "Re-sync Finder Tags" menu item (does not run while locked).
+    Follows the exact same path as the app's "Re-sync Finder Tags" menu item. A locked library needs its
+    library token (stacknest_unlock covers this session); with it, the re-sync runs even if the app window is still locked.
     The result's status is started / noField / locked / alreadyRunning / noLibrary.
     When status is anything other than started, every count is 0 (don't use the counts to distinguish
     "nothing changed" from "refused").

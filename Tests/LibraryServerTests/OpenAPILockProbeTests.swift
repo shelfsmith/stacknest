@@ -14,7 +14,7 @@ import LibraryServerAPI
 /// - 施錠が要る操作（`OpenAPICompletenessTests.isLockChecked`）: 403 かつ `X-Library-Locked: 1`。
 /// - それ以外（`x-stacknest-lock: none`・書庫の道でない操作）: 「403 かつ `X-Library-Locked`」にならない。
 ///   中継の道は admin の鍵で tier の 403 になるので、状態だけでなくヘッダと組で見る。
-/// `/local` の 5 本（open・close・finder-tags）と、受け口が無いと施錠の門より前に 501 で止まる操作
+/// `/local` の 5 本（open・close・finder-tags の 3 つ）と、受け口が無いと施錠の門より前に 501 で止まる操作
 /// （scan-now・import-existing・viewer-token・rename-files）には、数えるだけの偽の受け口をつなぐ。
 @Suite("G75: 文書の施錠とコードの施錠")
 struct OpenAPILockProbeTests {
@@ -43,7 +43,6 @@ struct OpenAPILockProbeTests {
         switch op.key {
         case "POST /local/libraries/open": return #"{"path":"/nonexistent/g75.stacknest"}"#
         case "POST /local/libraries/close": return #"{"uuid":"\#(library)"}"#
-        case "PUT /local/libraries/{uuid}/finder-tags": return #"{"field":null}"#
         default: return nil
         }
     }
@@ -84,9 +83,6 @@ struct OpenAPILockProbeTests {
         "GET /events",
         "POST /local/libraries/open",
         "POST /local/libraries/close",
-        "GET /local/libraries/{uuid}/finder-tags",
-        "PUT /local/libraries/{uuid}/finder-tags",
-        "POST /local/libraries/{uuid}/finder-tags/resync",
     ]
 
     @Test func lockNoneOperationsAndSplitArePinned() throws {
@@ -97,8 +93,8 @@ struct OpenAPILockProbeTests {
         let locked = ops.filter { Self.probe(for: $0) == .locked }.count
         let notLocked = ops.filter { Self.probe(for: $0) == .notLocked }.count
         let skipped = ops.count - locked - notLocked
-        #expect((locked, notLocked, skipped) == (63, 20, 2),
-                "施錠が要る・要らない・呼ばないの数が \(locked)・\(notLocked)・\(skipped)（63・20・2 を期待）")
+        #expect((locked, notLocked, skipped) == (66, 17, 2),
+                "施錠が要る・要らない・呼ばないの数が \(locked)・\(notLocked)・\(skipped)（66・17・2 を期待）")
     }
 
     @Test func documentedLockMatchesTheCode() async throws {
@@ -157,13 +153,16 @@ struct OpenAPILockProbeTests {
             }
         }
         #expect(calls.count("probe:locked") > 0 && calls.count("probe:notLocked") > 0)
-        // 施錠を見ない /local の 5 本は、それぞれ受け口まで届いた（1 回ずつ）。
-        for name in ["open", "close", "finderTagsGet", "finderTagsPut", "finderTagsResync"] {
+        // 施錠を見ない /local の 2 本は、それぞれ受け口まで届いた（1 回ずつ）。
+        for name in ["open", "close"] {
             #expect(calls.count(name) == 1, "\(name) の受け口が \(calls.count(name)) 回呼ばれた（1 回を期待）")
         }
         // 施錠が要る受け口は、施錠の門で止まって呼ばれない。
         #expect(calls.count("scanNow") == 0, "scan-now・import-existing が施錠を抜けて受け口まで届いた")
         #expect(calls.count("renameFiles") == 0, "rename-files が施錠を抜けて受け口まで届いた")
+        for name in ["finderTagsGet", "finderTagsPut", "finderTagsResync"] {
+            #expect(calls.count(name) == 0, "\(name) が施錠を抜けて受け口まで届いた")
+        }
         // 偽の受け口も鍵なしの呼び出しも、配った書庫の行を変えていない（sha256 は -wal・-shm で揺れるので行で比べる）。
         let rowsAfter = try fixture.db.fetchAllBooks().map { "\($0.id):\($0.title)" }.sorted()
         #expect(rowsAfter == rowsBefore, "施錠の確かめが書庫の本を変えた")

@@ -2536,10 +2536,15 @@ public struct LibraryServerCore: Sendable {
             // リモートのクライアントからは触れない（spec §6）。加えて再照合は
             // **ユーザーのファイルを書き換える**ので、任意パスを開ける open/close と
             // 同じ扱い（127.0.0.1 限定・admin）にする。
-            local.get("libraries/:uuid/finder-tags") { [finderTagSyncStatus = config.finderTagSyncStatus] _, context in
+            local.get("libraries/:uuid/finder-tags") { [finderTagSyncStatus = config.finderTagSyncStatus] request, context in
                 try context.requireAdmin()
                 guard let finderTagSyncStatus else { throw HTTPError(.notImplemented) }
                 let uuid = try context.parameters.require("uuid", as: String.self)
+                // 施錠した書庫は /api/v1 と同じ門を通す（書庫の鍵が無ければ 403。scope の外・配っていない書庫は 404）。
+                guard try await resolver.resolve(uuid: uuid, libraryToken: libraryToken(from: request),
+                                                 scope: context.scope, principal: context.grantID) != nil else {
+                    throw HTTPError(.notFound)
+                }
                 guard let reply = await finderTagSyncStatus(uuid) else { throw HTTPError(.notFound) }
                 return reply
             }
@@ -2547,6 +2552,11 @@ public struct LibraryServerCore: Sendable {
                 try context.requireAdmin()
                 guard let setFinderTagSyncField else { throw HTTPError(.notImplemented) }
                 let uuid = try context.parameters.require("uuid", as: String.self)
+                // 施錠した書庫は /api/v1 と同じ門を通す（書庫の鍵が無ければ 403。scope の外・配っていない書庫は 404）。
+                guard try await resolver.resolve(uuid: uuid, libraryToken: libraryToken(from: request),
+                                                 scope: context.scope, principal: context.grantID) != nil else {
+                    throw HTTPError(.notFound)
+                }
                 let body = try await request.decode(as: FinderTagSyncFieldRequest.self, context: context)
                 let raw = body.field?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let field: String? = (raw?.isEmpty ?? true) ? nil : raw
@@ -2558,10 +2568,15 @@ public struct LibraryServerCore: Sendable {
                 guard let reply = await setFinderTagSyncField(uuid, field) else { throw HTTPError(.notFound) }
                 return reply
             }
-            local.post("libraries/:uuid/finder-tags/resync") { [resyncFinderTags = config.resyncFinderTags] _, context in
+            local.post("libraries/:uuid/finder-tags/resync") { [resyncFinderTags = config.resyncFinderTags] request, context in
                 try context.requireAdmin()
                 guard let resyncFinderTags else { throw HTTPError(.notImplemented) }
                 let uuid = try context.parameters.require("uuid", as: String.self)
+                // 施錠した書庫は /api/v1 と同じ門を通す（書庫の鍵が無ければ 403。scope の外・配っていない書庫は 404）。
+                guard try await resolver.resolve(uuid: uuid, libraryToken: libraryToken(from: request),
+                                                 scope: context.scope, principal: context.grantID) != nil else {
+                    throw HTTPError(.notFound)
+                }
                 // **同期が終わるまで待って結果を返す**（12,000 冊で実測 0.4 秒）。
                 // 待たずに 202 を返すと、呼び出し側は「何件動いたか」を別経路で
                 // 数えるほかなくなり、それは同期の結果ではなく DB の観察になってしまう。
