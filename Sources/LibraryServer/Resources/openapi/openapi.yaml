@@ -10,11 +10,11 @@ info:
     - **鍵の種類。**
       - グラントの鍵: tier と scope（全書庫、または決めた書庫だけ）を持つ。共有サーバはグラントのモードで動く。最初の鍵は、サーバを動かしているアプリのメニュー「共有」→「サーバ設定…」の「共有トークン」の節（アプリではグラントを共有トークンと呼ぶ）で「＋ 共有トークンを追加」から作り、その行の「トークンコピー」で写す（Web の画面は同じ行の「QR」を読むと、URL の `#token=` で鍵を受け取る）。API からは admin の鍵で `POST /grants`。
       - 固定の鍵（読み取り用と編集用）: グラントの無い口だけで照らす。共有サーバの昔の固定の鍵は、起動時にグラントへ移してある。127.0.0.1 の口では CLI の鍵がこれに当たり、admin の口なので admin になる。
-      - セッションの鍵: `POST /session` に `Authorization: Bearer` で鍵を出して引き換える 30 分の鍵。`?token=` で渡したときだけ効く（ヘッダで出してもセッションとしては引かれない）。
+      - セッションの鍵: `POST /session` に `Authorization: Bearer` で鍵を出して引き換える 30 分の鍵。`GET /events` の `?token=` で渡したときだけ効く（ヘッダで出してもセッションとしては引かれない）。
       - 本専用の鍵（外部ビューア用）: その本の 4 つの道（manifest・pages・cover・progress）だけに通る。ヘッダだけで、`?token=` では通らない。
       - 中継の鍵: 127.0.0.1 の口の `/relay/{relayID}/` の 4 つの道だけに通る。ほかの鍵は read・edit・admin でも 403。
-    - **渡し方。** ヘッダ `Authorization: Bearer <token>` が優先。`?token=<token>` も受け付け、セッションの鍵として引けなければグラント・固定の鍵として扱う（既存のクライアントとの互換）。`/api/v1/server/info` は認証不要。
-    - **書庫の鍵。** 施錠した書庫の道は、`POST /libraries/{lib}/unlock` で得た鍵を `X-Library-Token`（または `?lt=`）で渡さないと 403 とヘッダ `X-Library-Locked: 1` を返す。例外として、本専用の鍵は、発行時の施錠の世代が今も同じなら、書庫の鍵なしでその本の道を通る。施錠の状態は毎回書庫の DB から読み、読めない（書庫を閉じた直後・読み取りの失敗）ときは 503（`X-Library-Locked` は付かない。送り直せば通ることがある）。
+    - **渡し方。** ヘッダ `Authorization: Bearer <token>`。クエリの `?token=` は `GET /events` だけで、セッションの鍵だけを受ける（グラント・固定の鍵をクエリで渡すと 401。ほかの道・ほかのメソッドのクエリは鍵が無いものとして 401。127.0.0.1 の口は `/events` でもクエリを受けない）。ヘッダとクエリの両方があればヘッダだけを見る。`/api/v1/server/info` は認証不要。
+    - **書庫の鍵。** 施錠した書庫の道は、`POST /libraries/{lib}/unlock` で得た鍵を `X-Library-Token` のヘッダで渡さないと 403 とヘッダ `X-Library-Locked: 1` を返す。例外として、本専用の鍵は、発行時の施錠の世代が今も同じなら、書庫の鍵なしでその本の道を通る。施錠の状態は毎回書庫の DB から読み、読めない（書庫を閉じた直後・読み取りの失敗）ときは 503（`X-Library-Locked` は付かない。送り直せば通ることがある）。
     - **範囲外の書庫は 404。** path に書庫を持つ道では、scope の外の書庫は、在るか無いかを漏らさないため 403 ではなく 404。例外: `GET /viewer-tokens/{tokenID}` は scope の外の書庫の記録に 403。グラントの作成・更新で、呼び手の権限を超える scope・tier を指定したら 403（在るグラントが scope の外なら 404）。
     - **tier の確認は書庫の解決より先。** 低い tier の鍵には、書庫や本の有無を返さない。
     - **`/local/*` の口。** 127.0.0.1 の口で「ローカルコントロールを許可」が ON のときだけある（admin。タグ `Local` を参照）。
@@ -44,7 +44,7 @@ components:
       scheme: bearer
       description: |
         read・edit・admin の 3 段のグラント、または固定の鍵。
-        クエリパラメータ `?token=<token>` によるフォールバックも可。
+        クエリの `?token=` は `GET /events` のセッションの鍵だけ（ほかの道では 401）。
         本専用の読み取りトークン（`POST /libraries/{lib}/books/{id}/viewer-token` で発行）は
         **`Authorization: Bearer` のヘッダでだけ**受け付ける（`?token=` のクエリでは 401）。
         本専用トークンで使えるのは、その本の `GET manifest`・`GET pages/{n}`・`GET cover`・`POST progress` だけ。
@@ -56,7 +56,7 @@ components:
       name: X-Library-Token
       description: |
         ロック庫へのアクセスに必要な短命トークン。
-        `POST /libraries/{lib}/unlock` で取得し、ヘッダ `X-Library-Token`、またはクエリ `?lt=<token>` で渡す（ヘッダが優先）。
+        `POST /libraries/{lib}/unlock` で取得し、ヘッダ `X-Library-Token` で渡す（クエリでは受けない）。
         有効期間は発行から 24 時間（使っても延びない）。サーバの再起動、またはその書庫のパスワードの変更・解除で失効する。
 
   responses:
@@ -65,7 +65,7 @@ components:
     Forbidden:
       description: 鍵の tier が足りない（中継の道では、中継の鍵でない）
     LibraryLocked:
-      description: 施錠した書庫に、書庫の鍵（`X-Library-Token` ヘッダか `?lt=`）なしで来た
+      description: 施錠した書庫に、書庫の鍵（`X-Library-Token` ヘッダ）なしで来た
       headers:
         X-Library-Locked:
           description: 施錠による拒否のとき `1`
@@ -746,7 +746,7 @@ components:
       properties:
         sessionToken:
           type: string
-          description: '`?token=` で渡す短命の鍵。ヘッダ（`Authorization: Bearer`）で出してもセッションとしては引かれない'
+          description: '`GET /events` の `?token=` で渡す短命の鍵。ヘッダ（`Authorization: Bearer`）で出してもセッションとしては引かれない'
         expiresIn:
           type: integer
           description: 有効期間（秒・今は 1800）。使っても延びない。サーバの再起動でも失効する
@@ -1527,8 +1527,8 @@ paths:
       summary: セッションの鍵への引き換え
       description: |
         ヘッダ `Authorization: Bearer` で出した鍵（グラント・固定の鍵）を、30 分だけ効くセッションの鍵に引き換える。
-        セッションの鍵は `?token=` で渡したときだけ効き、元の鍵と同じ tier と scope を持つ（使うたびに元の鍵で照らし直すので、元のグラントを消すと効かなくなる）。
-        ヘッダを付けられない EventSource（`GET /events`）や `<img>` のために、永続の鍵を URL・履歴・ログに残さないで済ませる。
+        セッションの鍵は `GET /events` の `?token=` で渡したときだけ効き、元の鍵と同じ tier と scope を持つ（使うたびに元の鍵で照らし直すので、元のグラントを消すと効かなくなる）。
+        ヘッダを付けられない EventSource（`GET /events`）のために、永続の鍵を URL・履歴・ログに残さないで済ませる。
         `?token=` だけで呼んだら 401（クエリでの発行は受け付けない）。
       tags: [Auth]
       operationId: createSession
@@ -1686,7 +1686,7 @@ paths:
       summary: ロック庫の解錠（ライブラリトークン取得）
       description: |
         パスワードを送信してロック庫を解錠し、短命なライブラリトークンを取得する。
-        取得したトークンをヘッダ `X-Library-Token`、またはクエリ `?lt=<token>` で渡すと（ヘッダが優先）、ロック庫の API にアクセスできる。
+        取得したトークンをヘッダ `X-Library-Token` で渡すと、ロック庫の API にアクセスできる（クエリでは受けない）。
         トークンの有効期間は発行から 24 時間で、使っても延びない。
         サーバの再起動、またはその書庫のパスワードの変更・解除でも失効する（securitySchemes の `libraryToken` と同じ）。
         施錠の状態を書庫の DB から読めない（書庫を閉じた直後）ときは、パスワードを照らさずに 503 を返す（失敗の回数にも数えない）。
@@ -4889,7 +4889,7 @@ paths:
       summary: ライブ同期のイベント（SSE）
       description: |
         書庫の変化を Server-Sent Events（`text/event-stream`）で流し続ける。鍵の scope の外の書庫のイベントは流さない。この口が配信していない書庫（共有サーバでは共有を切った・共有していない・閉じた書庫）のイベントも、scope にかかわらず流さない。
-        EventSource はヘッダを付けられないので、`POST /session` で得たセッションの鍵を `?token=` で渡す。
+        EventSource はヘッダを付けられないので、`POST /session` で得たセッションの鍵を `?token=` で渡す。クエリで受けるのは短命のセッションの鍵だけ（グラント・固定の鍵は 401）。メソッドは `GET` だけで、パスは完全一致（末尾のスラッシュ・大文字違いは通さない）。127.0.0.1 の口はクエリの鍵を受けない（ヘッダで渡す）。
         約 5 秒ごとに心拍（`: ping` のコメント行）を送る。グラントのモードでは心拍ごとにグラントを確かめ直し、グラントが消えた・scope が変わったら流れを閉じる（tier だけの変更では閉じない。消えたグラントで繋ぎ直すと 401）。
         施錠を見ない（書庫の鍵は要らない）。施錠中の書庫の `bookChanged` は、本の ID から蔵書数の目安が漏れないよう `bookId` を落とした `structureChanged` に丸める。施錠は書庫の DB から読み、読めなければ施錠中として丸める。
         イベントの名前（`event:`）と `data:` の JSON:

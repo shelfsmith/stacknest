@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 
-/// G23 (#9/#10): URL クエリに載せるための短命トークン。
+/// G23 (#9/#10): イベントの購読（`GET /api/v1/events`）のクエリに載せる短命トークン。
 ///
-/// `EventSource` と `<img>` はカスタムヘッダを送れないため、認証情報を URL に置かざるを得ない。
-/// そこに**永続の grant token** をそのまま載せるとブラウザ履歴やプロキシログに残り続けるので、
-/// 短命なセッショントークンへ交換してからクエリに載せる。
+/// `EventSource` はカスタムヘッダを送れないため、購読の鍵だけは URL に置く。そこには永続の grant token ではなく、
+/// ヘッダで認証した `POST /session` で交換した短命のセッションの鍵を載せる（`BearerAuthMiddleware` はほかの道の
+/// クエリの鍵を受けない）。
 ///
-/// 設計は `LibraryTokenStore`（ロック庫の `lt`）と同じ: TTL 付き・メモリのみ・サーバ再起動で失効。
-/// あちらは既にこの形だったのに、grant token だけがこの設計から漏れていた。
+/// 設計は `LibraryTokenStore`（ロック庫の書庫の鍵）と同じ: TTL 付き・メモリのみ・サーバ再起動で失効。
 actor SessionTokenStore {
     private struct Entry { let grantToken: String; let expiresAt: ContinuousClock.Instant }
     private var entries: [String: Entry] = [:]

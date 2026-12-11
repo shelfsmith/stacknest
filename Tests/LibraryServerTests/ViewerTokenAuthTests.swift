@@ -156,7 +156,7 @@ struct ViewerTokenAuthTests {
                     #expect(r.status == .forbidden, "\(method) \(uri) は 403 であるべき")
                 }
             }
-            // クエリ（?token=）で出した本専用トークンは照合しない（401）。
+            // クエリ（?token=）で出した本専用トークンは照合しない（401。クエリの鍵は /events のセッションの鍵だけ）。
             try await client.execute(uri: "/api/v1/libraries?token=\(token)", method: .get) { r in
                 #expect(r.status == .unauthorized)
             }

@@ -214,6 +214,8 @@ final class LocalControlController {
             viewerTokens: ViewerTokenStore.shared,
             viewerTokenIssuer: .localEndpoint,
             acceptsPrincipalTokens: mode.acceptsPrincipalTokens,
+            // 手元の口はクエリの鍵を受けない（CLI・MCP・外部ビューアはヘッダで鍵を送り、イベントの購読もしない）。
+            acceptsQueryCredential: false,
             // G60 v3（spec §5.8・試用）: リモートの本を中継する（本専用トークンだけの形でも、全権の形でも）。
             viewerRelay: viewerRelay,
             // ファイルの場所を指定する操作（本の追加・再リンク・監視フォルダの追加と変更）は、全権の形でだけ許す

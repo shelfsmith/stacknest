@@ -45,16 +45,15 @@ struct ContentEndpointTests {
         }
     }
 
-    /// `<img src>` 経路: 表紙が `?token=` クエリだけ（ヘッダ無し）で 200 を返す。
-    @Test func coverServedViaTokenQueryWithoutHeader() async throws {
+    /// 表紙は `?token=` クエリだけ（ヘッダ無し）では返さない（401）。
+    @Test func coverRejectsTokenQueryWithoutHeader() async throws {
         let (fixture, app, uuid, bookID) = try makeContentApp()
         defer { fixture.cleanup() }
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(uuid)/books/\(bookID)/cover?token=tk", method: .get
             ) { response in
-                #expect(response.status == .ok)
-                #expect(Data(buffer: response.body).prefix(2) == Data([0xFF, 0xD8]))
+                #expect(response.status == .unauthorized)
             }
         }
     }
@@ -72,8 +71,8 @@ struct ContentEndpointTests {
         }
     }
 
-    /// ロック庫の表紙: `?token=&lt=` クエリだけで 200、`lt` 無しでは 403。
-    @Test func lockedCoverServedViaTokenAndLtQuery() async throws {
+    /// ロック庫の表紙: 書庫の鍵は `X-Library-Token` ヘッダで受け、`?lt=` クエリは読まない（403）。
+    @Test func lockedCoverNeedsLibraryTokenHeader() async throws {
         let fixture = try TestLibraryFixture(
             name: "LC", bookCount: 0, locked: true, password: "pw123")
         let bookID = try fixture.addRealBook(zipFixtureNamed: "pdf-only")
@@ -85,9 +84,10 @@ struct ContentEndpointTests {
             dataSource: StaticLibraryDataSource(libraries: [lib])
         ).buildApplication()
         try await app.test(.router) { client in
-            // lt 無し（token のみ）→ 403（ロック庫）
+            // 書庫の鍵なし → 403（ロック庫）
             try await client.execute(
-                uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/cover?token=tk", method: .get
+                uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/cover", method: .get,
+                headers: [.authorization: "Bearer tk"]
             ) { response in
                 #expect(response.status == .forbidden)
             }
@@ -102,10 +102,18 @@ struct ContentEndpointTests {
                 libraryToken = try JSONDecoder().decode(
                     R.self, from: Data(buffer: response.body)).libraryToken
             }
-            // token + lt クエリのみ（ヘッダ無し）→ 200
+            // `?lt=` クエリだけ → 403（クエリの書庫の鍵は読まない）
             try await client.execute(
-                uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/cover"
-                    + "?token=tk&lt=\(libraryToken)", method: .get
+                uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/cover?lt=\(libraryToken)", method: .get,
+                headers: [.authorization: "Bearer tk"]
+            ) { response in
+                #expect(response.status == .forbidden)
+                #expect(response.headers[.init("X-Library-Locked")!] == "1")
+            }
+            // `X-Library-Token` ヘッダ → 200
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/cover", method: .get,
+                headers: [.authorization: "Bearer tk", .init("X-Library-Token")!: libraryToken]
             ) { response in
                 #expect(response.status == .ok)
             }

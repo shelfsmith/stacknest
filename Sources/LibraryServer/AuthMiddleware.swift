@@ -12,14 +12,13 @@ import LibraryServerAPI
 /// adminTier=true のとき: R/W いずれのトークンも admin tier（role=write）として扱う（LAN 信頼環境向け）。
 /// adminTier=false のとき: R → read tier、W → edit tier。
 ///
-/// セキュリティ注記: `Authorization: Bearer` ヘッダが無い場合に限り `?token=<t>` クエリを
-/// fallback として受理する。`<img>`/`<video>` はカスタムヘッダを送れないための妥協で、
-/// トークンが URL/サーバログに残る。トークンは LAN 用・再生成可能・既に QR/localStorage に
-/// 存在するため許容する（ヘッダ優先・クエリは fallback）。R/RW いずれも同じコードパスで受理する。
+/// 鍵は `Authorization: Bearer` のヘッダで受ける。クエリの鍵はイベントの購読だけに使う:
+/// ヘッダが無く、この口がクエリの鍵を受ける設定（`acceptsQueryCredential`）で、要求が `GET /api/v1/events`
+/// （パスの完全一致）のときに限り、`?token=` の値を短命のセッションの鍵（`SessionTokenStore`）として解決する。
+/// 解決できない値・ほかの道・ほかのメソッドのクエリは、鍵が無いものとして 401 にする。
 /// G60: 本専用の読み取りトークン（`ViewerTokenStore`）も受け付ける。その本の manifest・pages・cover（GET）と
 /// progress（POST）だけを通し（`ViewerTokenRoutes`）、ほかはすべて 403。期限切れは 401。
-/// 本専用トークンは Authorization ヘッダでだけ受け付ける（クエリの fallback は `<img>` 用の妥協で、ビューアには
-/// 要らない。URL に残る面を増やさない）。発行元のグラントが消えた（scope から外れた）ものは 401。
+/// 本専用トークンは Authorization ヘッダでだけ受け付ける。発行元のグラントが消えた（scope から外れた）ものは 401。
 struct BearerAuthMiddleware<Context: RequestContext & RoleHoldingContext>: RouterMiddleware {
     let token: String
     let editToken: String?
@@ -35,6 +34,11 @@ struct BearerAuthMiddleware<Context: RequestContext & RoleHoldingContext>: Route
     var viewerTokenIssuer: ViewerTokenIssuer = .sharedServer
     /// G60: false なら grant・R/RW トークンを受け付けない（本専用トークンだけの口）。
     var acceptsPrincipalTokens: Bool = true
+    /// `?token=` のクエリを受けるか（`LibraryServerConfig.acceptsQueryCredential`）。
+    var acceptsQueryCredential: Bool = true
+
+    /// クエリの鍵を受ける唯一の道（パスの完全一致で比べる）。
+    static var eventStreamPath: String { "/api/v1/events" }
 
     func handle(
         _ request: Request, context: Context,
@@ -46,11 +50,11 @@ struct BearerAuthMiddleware<Context: RequestContext & RoleHoldingContext>: Route
         if let header = request.headers[.authorization], header.hasPrefix("Bearer ") {
             presented = String(header.dropFirst("Bearer ".count))   // ヘッダ優先
             presentedInHeader = true
-        } else if let rawQueryToken = request.uri.queryParameters.get("token") {
-            let queryToken = String(rawQueryToken)
-            // G23 (#9/#10): クエリに載るのは短命セッショントークン。
-            // 解決できなければ、従来どおり grant token 直挿しとして扱う（既存クライアント互換）。
-            presented = await sessionTokenStore.resolve(queryToken) ?? queryToken
+        } else if acceptsQueryCredential, request.method == .get, request.uri.path == Self.eventStreamPath,
+                  let rawQueryToken = request.uri.queryParameters.get("token") {
+            // イベントの購読（`EventSource` はヘッダを付けられない）だけ、クエリのセッションの鍵を受ける。
+            // セッションの鍵として解決できなければ、鍵が無いものとして扱う。
+            presented = await sessionTokenStore.resolve(String(rawQueryToken))
             presentedInHeader = false
         } else {
             presented = nil

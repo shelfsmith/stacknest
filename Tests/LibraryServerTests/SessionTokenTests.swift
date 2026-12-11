@@ -8,12 +8,10 @@ import LibraryServerAPI
 import AppCore
 @testable import LibraryServer
 
-/// G23 (#9/#10): URL クエリに載せるトークンを短命なセッショントークンへ置き換える。
+/// G23 (#9/#10): イベントの購読のクエリに載せる鍵は、短命なセッショントークン。
 ///
-/// EventSource と `<img>` はカスタムヘッダを送れないため認証情報を URL に置かざるを得ないが、
-/// そこに**永続の grant token** が載るとブラウザ履歴やプロキシログに残り続ける。
-/// `lt`（ライブラリトークン）は既に TTL 付き・メモリのみで設計されており、grant token だけが
-/// その設計から漏れていた。
+/// `EventSource` はカスタムヘッダを送れないため、購読の鍵だけは URL に置く。そこには永続の grant token ではなく、
+/// ヘッダで認証して交換したセッショントークンを載せる。ほかの道はクエリの鍵を受けない。
 @Suite("SessionToken")
 struct SessionTokenTests {
 
@@ -83,8 +81,8 @@ struct SessionTokenTests {
         }
     }
 
-    /// 発行されたセッショントークンは `?token=` クエリで認証に使える（EventSource / img 用）。
-    @Test func sessionTokenAuthenticatesViaQuery() async throws {
+    /// 発行されたセッショントークンでも、`/events` 以外の道の `?token=` クエリは 401。
+    @Test func sessionTokenInQueryIsRejectedOffTheEventStream() async throws {
         let f = try TestLibraryFixture(name: "ST2", bookCount: 1); defer { f.cleanup() }
         try await makeApp([admin()], f.servedLibrary()).test(.router) { client in
             var session = ""
@@ -93,7 +91,7 @@ struct SessionTokenTests {
                 session = try JSONDecoder().decode(SessionReply.self, from: r.body).sessionToken
             }
             try await client.execute(uri: "/api/v1/libraries?token=\(session)", method: .get) { r in
-                #expect(r.status == .ok)
+                #expect(r.status == .unauthorized)
             }
         }
     }
@@ -108,12 +106,12 @@ struct SessionTokenTests {
         }
     }
 
-    /// 後方互換: 既存クライアントが永続トークンを直接クエリに載せても通る。
-    @Test func legacyGrantTokenInQueryStillWorks() async throws {
+    /// 永続トークンをそのままクエリに載せても受けない（401）。
+    @Test func grantTokenInQueryIsUnauthorized() async throws {
         let f = try TestLibraryFixture(name: "ST4", bookCount: 1); defer { f.cleanup() }
         try await makeApp([admin()], f.servedLibrary()).test(.router) { client in
             try await client.execute(uri: "/api/v1/libraries?token=ADM", method: .get) { r in
-                #expect(r.status == .ok)
+                #expect(r.status == .unauthorized)
             }
         }
     }

@@ -43,13 +43,13 @@ struct AuthTests {
         }
     }
 
-    /// `<img>` はカスタムヘッダを送れないため、`?token=` クエリを fallback として受理する。
-    @Test func acceptsTokenAsQueryFallback() async throws {
+    /// `/events` 以外の道では、正しい鍵でも `?token=` のクエリは受けない（401）。
+    @Test func rejectsTokenInQueryOffTheEventStream() async throws {
         try await makeApp().test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries?token=secret-token", method: .get
             ) { response in
-                #expect(response.status == .ok)
+                #expect(response.status == .unauthorized)
             }
         }
     }

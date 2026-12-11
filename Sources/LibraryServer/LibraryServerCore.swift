@@ -101,6 +101,9 @@ public struct LibraryServerConfig: Sendable {
     /// G60: false のとき grant・R/RW トークンを一切受け付けない（本専用トークンだけの口）。
     /// 「ローカルコントロールを許可」が OFF で「読書位置を同期する」が ON の 127.0.0.1 の口で使う。
     public var acceptsPrincipalTokens: Bool
+    /// `?token=` のクエリで鍵を受けるか。true でも受けるのは `GET /api/v1/events` のセッションの鍵だけ
+    /// （`EventSource` はヘッダを付けられない）。共有サーバは true、127.0.0.1 の口は false。
+    public var acceptsQueryCredential: Bool
     /// G60 v3（spec §5.8・試用）: リモートの本の中継。127.0.0.1 の口だけに付ける（nil なら中継のルートを生やさない）。
     /// 付けるなら `viewerTokenIssuer` は `.localEndpoint` でなければならない（`relayConfigurationIsValid`。
     /// `LibraryServerCore.init` が precondition で確かめ、ルートの登録も同じ条件で絞る）。
@@ -144,6 +147,7 @@ public struct LibraryServerConfig: Sendable {
                 viewerTokens: ViewerTokenStore? = nil,
                 viewerTokenIssuer: ViewerTokenIssuer = .sharedServer,
                 acceptsPrincipalTokens: Bool = true,
+                acceptsQueryCredential: Bool = true,
                 viewerRelay: ViewerRelayConfig? = nil,
                 userExtensions: @escaping @Sendable () -> UserExtensionMap = { UserExtensionStore.shared.snapshot },
                 allowsPathOperations: @escaping @Sendable () -> Bool = { false }) {
@@ -173,6 +177,7 @@ public struct LibraryServerConfig: Sendable {
         self.viewerTokens = viewerTokens
         self.viewerTokenIssuer = viewerTokenIssuer
         self.acceptsPrincipalTokens = acceptsPrincipalTokens
+        self.acceptsQueryCredential = acceptsQueryCredential
         self.viewerRelay = viewerRelay
         self.userExtensions = userExtensions
         self.allowsPathOperations = allowsPathOperations
@@ -297,7 +302,7 @@ public struct LibraryServerCore: Sendable {
     let dataSource: any LibraryServerDataSource
     /// ロック庫の短命トークン（メモリのみ・再起動で失効）。
     let tokenStore = LibraryTokenStore()
-    /// G23 (#9/#10): URL クエリ用の短命セッショントークン（EventSource / `<img>` 向け）。
+    /// G23 (#9/#10): イベントの購読（`GET /api/v1/events`）のクエリに載せる短命セッショントークン。
     let sessionTokenStore = SessionTokenStore()
     /// #2: ロック庫 unlock のブルートフォース抑止（ライブラリ単位の失敗回数＋ロックアウト）。
     public let unlockRateLimiter = UnlockRateLimiter()
@@ -519,7 +524,8 @@ public struct LibraryServerCore: Sendable {
                 grantsProvider: effectiveGrantsProvider, sessionTokenStore: sessionTokenStore,
                 // G60: 本専用トークンは /api/v1 の側でだけ受け付ける（/local には渡さない）。
                 viewerTokens: config.viewerTokens, viewerTokenIssuer: config.viewerTokenIssuer,
-                acceptsPrincipalTokens: config.acceptsPrincipalTokens))
+                acceptsPrincipalTokens: config.acceptsPrincipalTokens,
+                acceptsQueryCredential: config.acceptsQueryCredential))
 
         // G23 (#9/#10): 永続 grant token を URL に載せないため、短命セッショントークンへ交換する。
         // 発行は Authorization ヘッダでの認証を要求する（クエリ経由の発行は受け付けない）。
@@ -2433,7 +2439,8 @@ public struct LibraryServerCore: Sendable {
                     token: config.token, editToken: config.editToken, adminTier: config.adminTier,
                     grantsProvider: effectiveGrantsProvider, sessionTokenStore: sessionTokenStore,
                     // G60: 本専用トークンだけの口では、仮にこのルートがあっても CLI のトークンを通さない。
-                    acceptsPrincipalTokens: config.acceptsPrincipalTokens))
+                    acceptsPrincipalTokens: config.acceptsPrincipalTokens,
+                    acceptsQueryCredential: config.acceptsQueryCredential))
             local.post("libraries/open") { [openLibrary = config.openLibrary] request, context in
                 try context.requireAdmin()
                 guard let openLibrary else { throw HTTPError(.notImplemented) }

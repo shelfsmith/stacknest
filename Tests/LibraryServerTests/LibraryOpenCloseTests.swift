@@ -326,7 +326,7 @@ struct LibraryOpenCloseTests {
         )
         try await core.buildApplication().test(.router) { client in
             let body = try JSONEncoder().encode(RenameFilesRequest(ids: [1]))
-            // ライブラリトークン無し（X-Library-Token も ?lt= も無い）。
+            // ライブラリトークン無し（X-Library-Token が無い）。
             try await client.execute(
                 uri: "/local/libraries/\(lib.uuid)/rename-files", method: .post,
                 headers: [.authorization: "Bearer W", .contentType: "application/json"],
