@@ -351,6 +351,19 @@ final class RemoteLockedMaintenanceTests {
         #expect(s.maintenanceResult == String(localized: "\(2) 件を更新しました"))
     }
 
+    /// 続けて届いた設定の変化は、取得中の 1 本と、その後の取り直し 1 本にまとめる。
+    @Test func repeatedSettingsChangesShareOneRefresh() async {
+        let s = makeState(locked: true)
+        RemoteMaintenanceStatusStub.listed = LibraryDTO(id: s.libraryUUID, name: "テスト", locked: false, bookCount: 3)
+        for _ in 0..<5 { s.handleLiveEvent(.settingsChanged(library: s.libraryUUID)) }
+        await waitForLockRefresh(s)
+        // Let any stray refresh tasks run before counting.
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(!s.isLockStateRefreshInFlight)
+        #expect(RemoteMaintenanceStatusStub.librariesHits <= 2)
+        #expect(RemoteMaintenanceStatusStub.librariesHits >= 1)
+    }
+
     /// 一覧が取れなければ、施錠の状態は変えない。
     @Test func failedRefreshKeepsLockState() async {
         let s = makeState(locked: true)
