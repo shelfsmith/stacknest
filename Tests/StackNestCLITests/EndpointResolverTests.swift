@@ -154,6 +154,15 @@ struct EndpointResolverTests {
         }
     }
 
+    @Test func authenticationFailedMessageNamesTheSetting() {
+        L10nLang.$requestOverride.withValue(.ja) {
+            #expect(authenticationFailedText() == "エラー: 認証に失敗しました（HTTP 401）。設定 ▸ 一般 ▸ ローカルコントロール で「ローカルコントロールを許可（127.0.0.1）」が ON か確かめ、トークンを確認してください（必要なら「再生成」。または --token で指定）。\n")
+        }
+        L10nLang.$requestOverride.withValue(.en) {
+            #expect(authenticationFailedText() == "Error: Authentication failed (HTTP 401). Under Settings ▸ General ▸ Local Control, make sure “Allow Local Control (127.0.0.1)” is on, then check your token (Regenerate it if needed, or pass --token).\n")
+        }
+    }
+
     @Test func unreachableServerMessageNamesTheSetting() {
         L10nLang.$requestOverride.withValue(.ja) {
             #expect(serverUnreachableText() == "エラー: サーバに接続できません。\nStackNest を起動し、設定 ▸ 一般 で「ローカルコントロールを許可（127.0.0.1）」を ON にしてください（または --url / --token）。\n")

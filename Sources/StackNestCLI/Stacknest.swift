@@ -82,7 +82,7 @@ extension ParsableCommand {
                 fputs(L10n.text("エラー: アクセスが拒否されました（HTTP 403）。ロック庫の場合はライブラリトークン（env STACKNEST_LIBRARY_TOKEN）が失効している可能性があります。unlock で再取得してください。\n"), stderr)
                 code = 3
             case .http(let s) where s == 401:
-                fputs(L10n.text("エラー: 認証に失敗しました（HTTP 401）。トークンを確認してください（設定 ▸ ローカルアクセス ▸ 再生成、または --token で指定）。\n"), stderr)
+                fputs(authenticationFailedText(), stderr)
                 code = 2
             case .notFound:
                 fputs(L10n.text("エラー: 対象が見つかりません（HTTP 404）。\n"), stderr)
@@ -146,6 +146,11 @@ extension ParsableCommand {
             throw ExitCode(2)
         }
     }
+}
+
+/// 認証に失敗した（HTTP 401）ときの標準エラーの文。
+func authenticationFailedText() -> String {
+    L10n.text("エラー: 認証に失敗しました（HTTP 401）。設定 ▸ 一般 ▸ ローカルコントロール で「ローカルコントロールを許可（127.0.0.1）」が ON か確かめ、トークンを確認してください（必要なら「再生成」。または --token で指定）。\n")
 }
 
 /// サーバにつながらなかったときの標準エラーの文。
