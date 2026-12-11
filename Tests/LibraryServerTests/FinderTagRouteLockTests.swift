@@ -8,7 +8,7 @@ import AppCore
 import LibraryServerAPI
 @testable import LibraryServer
 
-/// `/local/libraries/:uuid/finder-tags` の 3 本（GET・PUT・resync）も、`/api/v1` と同じ施錠の門を通る。
+/// `/local/libraries/:uuid/finder-tags` の 3 本（GET・PUT・resync）と `rename-files` も、`/api/v1` と同じ施錠の門を通る。
 /// 施錠した書庫では書庫の鍵（`X-Library-Token`）が無ければ 403＋`X-Library-Locked: 1` で受け口に届かない。
 @Suite("Finder タグの道と書庫の施錠")
 struct FinderTagRouteLockTests {
@@ -38,6 +38,7 @@ struct FinderTagRouteLockTests {
         Route(suffix: "finder-tags", method: .get, body: nil, hook: "get"),
         Route(suffix: "finder-tags", method: .put, body: #"{"field":"genre"}"#, hook: "put"),
         Route(suffix: "finder-tags/resync", method: .post, body: nil, hook: "resync"),
+        Route(suffix: "rename-files", method: .post, body: #"{"ids":[1],"apply":false}"#, hook: "rename"),
     ]
 
     private func makeCore(libraries: [ServedLibrary], calls: Calls,
@@ -53,7 +54,8 @@ struct FinderTagRouteLockTests {
                 resyncFinderTags: { _ in calls.hit("resync"); return FinderTagResyncReply(status: "started") },
                 setFinderTagSyncField: { _, field in
                     calls.hit("put"); return FinderTagSyncStatusReply(field: field, running: false, locked: false)
-                }),
+                },
+                renameFiles: { _, _ in calls.hit("rename"); return RenameFilesReply(status: "ok") }),
             dataSource: StaticLibraryDataSource(libraries: libraries))
     }
 

@@ -5163,7 +5163,7 @@ paths:
       description: |
         127.0.0.1 の口で「ローカルコントロールを許可」が ON のときだけある（共有サーバ・読書位置の同期だけの口には無く 404）。
         選んだ本のファイル名を、ファイル名の書式（`presetID` か `format`。どちらも無ければ書庫の既定のプリセット）から作り直す。`apply: true` のときだけファイルを動かし、false なら計画だけを返す。
-        `presetID` と `format` を両方付けたら 400。書庫に無い ID は `missingIDs` に入れる。アプリで開いていない書庫は 404。
+        `presetID` と `format` を両方付けたら 400。書庫に無い ID は `missingIDs` に入れる。アプリで開いていない書庫・グラントの scope の外の書庫は 404。
         `/api/v1` と同じく施錠を見る（施錠した書庫では書庫の鍵〔`X-Library-Token`〕が要る）。**admin の tier が必要。**
       tags: [Local]
       operationId: renameFiles

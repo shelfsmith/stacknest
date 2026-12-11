@@ -2497,6 +2497,15 @@ public struct LibraryServerCore: Sendable {
                     // G60: 本専用トークンだけの口では、仮にこのルートがあっても CLI のトークンを通さない。
                     acceptsPrincipalTokens: config.acceptsPrincipalTokens,
                     acceptsQueryCredential: config.acceptsQueryCredential))
+            // 書庫を path に持つ道の門。施錠した書庫は /api/v1 と同じ門を通す（書庫の鍵が無ければ 403。
+            // scope の外・配っていない書庫は 404）。
+            let requireServedLibrary: @Sendable (String, Request, LibraryRequestContext) async throws -> Void = {
+                uuid, request, context in
+                guard try await resolver.resolve(uuid: uuid, libraryToken: libraryToken(from: request),
+                                                 scope: context.scope, principal: context.grantID) != nil else {
+                    throw HTTPError(.notFound)
+                }
+            }
             local.post("libraries/open") { [openLibrary = config.openLibrary] request, context in
                 try context.requireAdmin()
                 guard let openLibrary else { throw HTTPError(.notImplemented) }
@@ -2540,11 +2549,7 @@ public struct LibraryServerCore: Sendable {
                 try context.requireAdmin()
                 guard let finderTagSyncStatus else { throw HTTPError(.notImplemented) }
                 let uuid = try context.parameters.require("uuid", as: String.self)
-                // 施錠した書庫は /api/v1 と同じ門を通す（書庫の鍵が無ければ 403。scope の外・配っていない書庫は 404）。
-                guard try await resolver.resolve(uuid: uuid, libraryToken: libraryToken(from: request),
-                                                 scope: context.scope, principal: context.grantID) != nil else {
-                    throw HTTPError(.notFound)
-                }
+                try await requireServedLibrary(uuid, request, context)
                 guard let reply = await finderTagSyncStatus(uuid) else { throw HTTPError(.notFound) }
                 return reply
             }
@@ -2552,11 +2557,7 @@ public struct LibraryServerCore: Sendable {
                 try context.requireAdmin()
                 guard let setFinderTagSyncField else { throw HTTPError(.notImplemented) }
                 let uuid = try context.parameters.require("uuid", as: String.self)
-                // 施錠した書庫は /api/v1 と同じ門を通す（書庫の鍵が無ければ 403。scope の外・配っていない書庫は 404）。
-                guard try await resolver.resolve(uuid: uuid, libraryToken: libraryToken(from: request),
-                                                 scope: context.scope, principal: context.grantID) != nil else {
-                    throw HTTPError(.notFound)
-                }
+                try await requireServedLibrary(uuid, request, context)
                 let body = try await request.decode(as: FinderTagSyncFieldRequest.self, context: context)
                 let raw = body.field?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let field: String? = (raw?.isEmpty ?? true) ? nil : raw
@@ -2572,11 +2573,7 @@ public struct LibraryServerCore: Sendable {
                 try context.requireAdmin()
                 guard let resyncFinderTags else { throw HTTPError(.notImplemented) }
                 let uuid = try context.parameters.require("uuid", as: String.self)
-                // 施錠した書庫は /api/v1 と同じ門を通す（書庫の鍵が無ければ 403。scope の外・配っていない書庫は 404）。
-                guard try await resolver.resolve(uuid: uuid, libraryToken: libraryToken(from: request),
-                                                 scope: context.scope, principal: context.grantID) != nil else {
-                    throw HTTPError(.notFound)
-                }
+                try await requireServedLibrary(uuid, request, context)
                 // **同期が終わるまで待って結果を返す**（12,000 冊で実測 0.4 秒）。
                 // 待たずに 202 を返すと、呼び出し側は「何件動いたか」を別経路で
                 // 数えるほかなくなり、それは同期の結果ではなく DB の観察になってしまう。
@@ -2595,10 +2592,7 @@ public struct LibraryServerCore: Sendable {
                 // 有効なライブラリトークンがあれば通し、無ければ resolver が 403 を投げる。
                 // GUI の解錠状態（AppState.isUnlocked）に依存しない —— それだと
                 // CLI/MCP からは解錠しようがない（トークンを持っていても断られる）。
-                _ = try await resolver.resolve(uuid: uuid,
-                                               libraryToken: libraryToken(from: request),
-                                               scope: context.scope,
-                                               principal: context.grantID)
+                try await requireServedLibrary(uuid, request, context)
                 let body = try await request.decode(as: RenameFilesRequest.self, context: context)
                 // presetID と format の同時指定は弾く。片方を黙って無視すると
                 // 「指定したはずの書式と違う名前が付いた」に化ける。
