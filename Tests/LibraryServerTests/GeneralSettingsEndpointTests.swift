@@ -73,7 +73,7 @@ struct GeneralSettingsEndpointTests {
             ) { resp in #expect(resp.status == .ok) }
             try await client.execute(
                 uri: "/api/v1/libraries/\(adminLib.uuid)/general-settings",
-                method: .get, headers: [.authorization: "Bearer R"]
+                method: .get, headers: [.authorization: "Bearer W"]
             ) { resp in
                 let dto = try JSONDecoder().decode(GeneralSettingsDTO.self, from: Data(buffer: resp.body))
                 #expect(dto.displayName == "New")
@@ -125,7 +125,7 @@ struct GeneralSettingsEndpointTests {
             }
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/general-settings",
-                method: .get, headers: [.authorization: "Bearer R"]
+                method: .get, headers: [.authorization: "Bearer W"]
             ) { resp in
                 let dto = try JSONDecoder().decode(GeneralSettingsDTO.self, from: Data(buffer: resp.body))
                 #expect(dto.backupGenerations == 20)

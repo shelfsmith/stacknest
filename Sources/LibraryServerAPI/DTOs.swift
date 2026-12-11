@@ -181,7 +181,7 @@ public enum TokenRole: String, Codable, Sendable { case read, write }
 /// アクセス階層（read < edit < admin の 3 段）。
 /// - read: R トークン（読み取り専用）
 /// - edit: W トークン（通常の編集権限・adminTier=false 時）
-/// - admin: W または R トークン（adminTier=true のサーバでは全トークンが admin に昇格）
+/// - admin: adminTier=true のサーバの W トークン（R トークンは照らさない）
 public enum AccessTier: String, Codable, Sendable, Comparable {
     case read, edit, admin
     private var rank: Int { switch self { case .read: return 0; case .edit: return 1; case .admin: return 2 } }

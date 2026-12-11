@@ -383,7 +383,7 @@ struct BooksEndpointTests {
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/books?per=50", method: .get,
-                headers: [.authorization: "Bearer R"]
+                headers: [.authorization: "Bearer W"]
             ) { response in
                 #expect(response.status == .ok)
                 let page = try Self.makeDecoder().decode(BookPageDTO.self, from: Data(buffer: response.body))

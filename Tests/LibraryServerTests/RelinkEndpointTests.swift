@@ -12,9 +12,9 @@ import StackroomFormat
 @Suite("POST /books/:id/relink endpoint")
 struct RelinkEndpointTests {
 
-    private func makeApp(fixture: TestLibraryFixture) -> some ApplicationProtocol {
+    private func makeApp(fixture: TestLibraryFixture, adminTier: Bool = true) -> some ApplicationProtocol {
         LibraryServerCore(
-            config: fixture.openConfig(adminTier: true),
+            config: fixture.openConfig(adminTier: adminTier),
             dataSource: StaticLibraryDataSource(libraries: [fixture.servedLibrary()])
         ).buildApplication()
     }
@@ -307,7 +307,8 @@ struct RelinkEndpointTests {
         let fixture = try TestLibraryFixture(name: "RelinkForbidden", bookCount: 1)
         defer { fixture.cleanup() }
         let lib = fixture.servedLibrary()
-        #expect(try await relink(makeApp(fixture: fixture), lib: lib, bookID: 1, to: "/x.zip", token: "R") == .forbidden)
+        #expect(try await relink(makeApp(fixture: fixture, adminTier: false), lib: lib, bookID: 1, to: "/x.zip",
+                                 token: "R") == .forbidden)
     }
 
     /// 配信中の別の書庫のバンドル（拡張子の無いディレクトリ）の中も、パッケージとして断る。

@@ -9,7 +9,8 @@ import LibraryServerAPI
 /// R トークン（読み取り）と RW トークン（編集）の双方を受理し、提示トークンに応じて
 /// context.role / context.tier を刻む（RW ゲートは下流ハンドラが role/tier を見て判断する・4.2b-3・B1）。
 ///
-/// adminTier=true のとき: R/W いずれのトークンも admin tier（role=write）として扱う（LAN 信頼環境向け）。
+/// adminTier=true のとき: W トークンだけを admin tier（role=write）として扱う（R トークンは照らさない）。
+/// W が nil の口には主体が無い（本専用トークンなど、ほかの経路だけが通る）。
 /// adminTier=false のとき: R → read tier、W → edit tier。
 ///
 /// 鍵は `Authorization: Bearer` のヘッダで受ける。クエリの鍵はイベントの購読だけに使う:
@@ -143,8 +144,8 @@ struct BearerAuthMiddleware<Context: RequestContext & RoleHoldingContext>: Route
             return Principal(role: (g.tier == .read) ? .read : .write, tier: g.tier, scope: g.scope, grantID: g.id)
         }
         if adminTier {
-            // adminTier モード: R/W いずれかのトークンが一致すれば admin 昇格。
-            if constantTimeEquals(presented, token) || (editToken.map { constantTimeEquals(presented, $0) } ?? false) {
+            // adminTier モード: W トークンが一致したときだけ admin。R トークンは照らさない。
+            if let editToken, constantTimeEquals(presented, editToken) {
                 return Principal(role: .write, tier: .admin, scope: .all, grantID: nil)
             }
             return nil

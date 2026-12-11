@@ -67,7 +67,7 @@ struct WatchConfigEndpointTests {
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/watch-config",
                 method: .get,
-                headers: [.authorization: "Bearer R"]
+                headers: [.authorization: "Bearer W"]
             ) { response in
                 #expect(response.status == .ok)
                 let dto = try JSONDecoder().decode(WatchConfigDTO.self, from: Data(buffer: response.body))
@@ -192,7 +192,7 @@ struct WatchConfigEndpointTests {
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/watch-config",
                 method: .get,
-                headers: [.authorization: "Bearer R"]
+                headers: [.authorization: "Bearer W"]
             ) { response in
                 #expect(response.status == .ok)
                 let dto = try JSONDecoder().decode(WatchConfigDTO.self, from: Data(buffer: response.body))
@@ -287,7 +287,7 @@ struct WatchConfigEndpointTests {
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/watch-config",
                 method: .get,
-                headers: [.authorization: "Bearer R"]
+                headers: [.authorization: "Bearer W"]
             ) { response in
                 #expect(response.status == .ok)
                 let dto = try JSONDecoder().decode(WatchConfigDTO.self, from: Data(buffer: response.body))
@@ -326,7 +326,7 @@ struct WatchConfigEndpointTests {
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/watch-config",
                 method: .get,
-                headers: [.authorization: "Bearer R"]
+                headers: [.authorization: "Bearer W"]
             ) { response in
                 #expect(response.status == .ok)
                 let dto = try JSONDecoder().decode(WatchConfigDTO.self, from: Data(buffer: response.body))
@@ -362,7 +362,7 @@ struct WatchConfigEndpointTests {
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/watch-config",
                 method: .get,
-                headers: [.authorization: "Bearer R"]
+                headers: [.authorization: "Bearer W"]
             ) { response in
                 #expect(response.status == .ok)
                 let dto = try JSONDecoder().decode(WatchConfigDTO.self, from: Data(buffer: response.body))
@@ -422,7 +422,7 @@ struct WatchConfigEndpointTests {
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/watch-config",
                 method: .get,
-                headers: [.authorization: "Bearer R"]
+                headers: [.authorization: "Bearer W"]
             ) { response in
                 #expect(response.status == .ok)
                 let dto = try JSONDecoder().decode(WatchConfigDTO.self, from: Data(buffer: response.body))
@@ -655,7 +655,7 @@ struct WatchConfigEndpointTests {
             config: .init(port: 0, token: "R", editToken: "W", adminTier: true),
             dataSource: StaticLibraryDataSource(libraries: [fixture.servedLibrary()])
         ).buildApplication()
-        #expect(try await getWatchConfig(closed, uuid: uuid, token: "R").pathOperationsAllowed == false)
+        #expect(try await getWatchConfig(closed, uuid: uuid, token: "W").pathOperationsAllowed == false)
         let open = LibraryServerCore(
             config: fixture.openConfig(),
             dataSource: StaticLibraryDataSource(libraries: [fixture.servedLibrary()])

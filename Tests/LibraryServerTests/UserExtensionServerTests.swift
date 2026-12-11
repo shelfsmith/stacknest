@@ -44,7 +44,7 @@ struct UserExtensionServerTests {
 
     private func manifest(_ client: some TestClientProtocol, _ uuid: String, _ id: Int) async throws -> (HTTPResponse.Status, ManifestDTO?) {
         try await client.execute(uri: "/api/v1/libraries/\(uuid)/books/\(id)/manifest", method: .get,
-                                 headers: [.authorization: "Bearer R"]) { response in
+                                 headers: [.authorization: "Bearer W"]) { response in
             (response.status, try? JSONDecoder().decode(ManifestDTO.self, from: Data(buffer: response.body)))
         }
     }
@@ -64,17 +64,17 @@ struct UserExtensionServerTests {
                 #expect(dto?.format == "archive")
                 #expect(dto?.pageCount == 3)
                 try await client.execute(uri: "/api/v1/libraries/\(uuid)/books/\(id)/pages/0", method: .get,
-                                         headers: [.authorization: "Bearer R"]) { response in
+                                         headers: [.authorization: "Bearer W"]) { response in
                     #expect(response.status == .ok)
                 }
                 try await client.execute(uri: "/api/v1/libraries/\(uuid)/books/\(id)/cover-candidates", method: .get,
-                                         headers: [.authorization: "Bearer R"]) { response in
+                                         headers: [.authorization: "Bearer W"]) { response in
                     let dto = try JSONDecoder().decode(CoverCandidatesDTO.self, from: Data(buffer: response.body))
                     #expect(dto.entries == ["p1.png", "p2.png", "p3.png"])
                 }
                 // entry-image も同じ振り分け（足した tgz でも選んだページの画像を返す）。
                 try await client.execute(uri: "/api/v1/libraries/\(uuid)/books/\(id)/entry-image?name=p1.png", method: .get,
-                                         headers: [.authorization: "Bearer R"]) { response in
+                                         headers: [.authorization: "Bearer W"]) { response in
                     #expect(response.status == .ok)
                     #expect(response.body.readableBytes > 0)
                 }
@@ -95,7 +95,7 @@ struct UserExtensionServerTests {
             #expect(dto?.pageCount == 1)
             // 内容のキャッシュもサーバの一覧で作る（足した画像として 1 ページを返す。一覧を無視すると archive 扱いになり開けない）。
             try await client.execute(uri: "/api/v1/libraries/\(fixture.servedLibrary().uuid)/books/\(id)/pages/0",
-                                     method: .get, headers: [.authorization: "Bearer R"]) { response in
+                                     method: .get, headers: [.authorization: "Bearer W"]) { response in
                 #expect(response.status == .ok)
             }
         }

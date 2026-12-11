@@ -121,7 +121,7 @@ struct LibraryOpenCloseTests {
 
     /// 読み取り専用（admin tier 未満）トークンは拒否される（他の admin 専用ルートと同じ扱い・
     /// FullScanEndpointTests.readOnlyTokenCannotStart と同じ形で adminTier: false にして tier を分ける
-    /// ―― 実運用の LocalControlController は adminTier: true で R/W いずれも admin 昇格するため、
+    /// ―― 実運用の LocalControlController は adminTier: true で W トークンだけが admin になるため、
     /// これは requireAdmin() ゲート自体の回帰防止テスト）。
     @Test func readOnlyTokenCannotOpen() async throws {
         let core = makeCore(
@@ -357,7 +357,7 @@ struct LibraryOpenCloseTests {
             var libraryToken = ""
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/unlock", method: .post,
-                headers: [.authorization: "Bearer R", .contentType: "application/json"],
+                headers: [.authorization: "Bearer W", .contentType: "application/json"],
                 body: .init(string: #"{"password":"pw123"}"#)
             ) { resp in
                 #expect(resp.status == .ok)

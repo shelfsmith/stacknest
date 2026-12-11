@@ -41,7 +41,7 @@ public struct LibraryServerConfig: Sendable {
     public var onLibraryStructureChanged: (@Sendable (String) -> Void)?
     /// true でアプリ Web UI を配信せず /docs（Redoc）を / に出す（ローカルエンドポイント用）。
     public var apiOnly: Bool
-    /// true のとき、提示トークン（R/W いずれも）を admin tier として扱う（LAN 信頼環境向け）。
+    /// true のとき、W トークン（`editToken`）だけを admin tier として扱う（R トークンは照らさない）。
     public var adminTier: Bool
     /// グラント解決クロージャ（毎リクエスト現在値を返す＝ライブ反映・C-③a）。
     /// nil = 旧来の token/editToken 経路。本番は { GrantStore.list() } を注入する。

@@ -45,7 +45,7 @@ struct ImportConfigEndpointTests {
             }
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/import-config",
-                method: .get, headers: [.authorization: "Bearer R"]
+                method: .get, headers: [.authorization: "Bearer W"]
             ) { resp in
                 let dto = try JSONDecoder().decode(ImportConfigDTO.self, from: Data(buffer: resp.body))
                 #expect(dto.thickBookThreshold == clamped)
@@ -88,7 +88,7 @@ struct ImportConfigEndpointTests {
             ) { resp in #expect(resp.status == .ok) }
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/import-config",
-                method: .get, headers: [.authorization: "Bearer R"]
+                method: .get, headers: [.authorization: "Bearer W"]
             ) { resp in
                 let dto = try JSONDecoder().decode(ImportConfigDTO.self, from: Data(buffer: resp.body))
                 #expect(dto.autoClassifyEnabled == false)
@@ -116,7 +116,7 @@ struct ImportConfigEndpointTests {
             ) { resp in #expect(resp.status == .ok) }
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/import-config",
-                method: .get, headers: [.authorization: "Bearer R"]
+                method: .get, headers: [.authorization: "Bearer W"]
             ) { resp in
                 let dto = try JSONDecoder().decode(ImportConfigDTO.self, from: Data(buffer: resp.body))
                 #expect(dto.autoClassifyEnabled == nil)
@@ -161,7 +161,7 @@ struct ImportConfigEndpointTests {
             ) { resp in #expect(resp.status == .ok) }
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/import-config",
-                method: .get, headers: [.authorization: "Bearer R"]
+                method: .get, headers: [.authorization: "Bearer W"]
             ) { resp in
                 let dto = try JSONDecoder().decode(ImportConfigDTO.self, from: Data(buffer: resp.body))
                 #expect(dto.preferEPUBTitle == true)
@@ -187,7 +187,7 @@ struct ImportConfigEndpointTests {
             ) { resp in #expect(resp.status == .ok) }
             try await client.execute(
                 uri: "/api/v1/libraries/\(lib.uuid)/import-config",
-                method: .get, headers: [.authorization: "Bearer R"]
+                method: .get, headers: [.authorization: "Bearer W"]
             ) { resp in
                 let dto = try JSONDecoder().decode(ImportConfigDTO.self, from: Data(buffer: resp.body))
                 #expect(dto.preferEPUBTitle == nil)
@@ -281,7 +281,7 @@ struct ImportConfigEndpointTests {
             }
             try await client.execute(
                 uri: "/api/v1/import-config",
-                method: .get, headers: [.authorization: "Bearer R"]
+                method: .get, headers: [.authorization: "Bearer W"]
             ) { resp in
                 let dto = try JSONDecoder().decode(GlobalImportConfigDTO.self, from: Data(buffer: resp.body))
                 #expect(dto.autoClassifyEnabled == false)
@@ -317,7 +317,7 @@ struct ImportConfigEndpointTests {
             }
             try await client.execute(
                 uri: "/api/v1/import-config",
-                method: .get, headers: [.authorization: "Bearer R"]
+                method: .get, headers: [.authorization: "Bearer W"]
             ) { resp in
                 let dto = try JSONDecoder().decode(GlobalImportConfigDTO.self, from: Data(buffer: resp.body))
                 #expect(dto.preferEPUBTitle == true)
