@@ -48,39 +48,74 @@ struct AppEnvironmentTests {
 
 /// G31 Task 2 の回帰テスト ―― **テストホストがローカル制御サーバを立てていないこと**。
 ///
-/// **このテストが存在する理由**: ガード（`StackNestApp.swift` の
-/// `if !AppEnvironment.isRunningUnitTests { LocalControlController.shared.startIfEnabled() }`）が
-/// 外れても、**CI では何も落ちない**。症状が出るのは利用者の手元 ―― `xcodebuild test` が
-/// テストホストとして 2 個目の `StackNest.app` を起動し、稼働中の実アプリが握っている
+/// **このテストが存在する理由**: ガード（`StackNestAppDelegate.prepareLocalControlAtLaunch` の
+/// `isRunningUnitTests` の判定）が外れても、**CI では何も落ちない**。症状が出るのは利用者の手元 ――
+/// `xcodebuild test` がテストホストとして 2 個目の `StackNest.app` を起動し、稼働中の実アプリが握っている
 /// ローカル制御ポートに bind できず**再採番して共有 UserDefaults を書き換える**ため、
 /// 実アプリは旧ポートで listen したまま defaults だけが新ポートを指し、
 /// **CLI と MCP が実アプリ再起動まで接続不能になる**（2026-08-08 実測: defaults 14830 /
-/// 実リッスン 46729）。壊れても気づきにくい類なので、ここで縛っておく。
+/// 実リッスン 46729）。同じ段取りの中で「ローカルコントロールを許可」の既定の移行も走るので、
+/// ガードが外れると作者の設定も書き換わる。壊れても気づきにくい類なので、ここで縛っておく。
 ///
-/// テストホスト自身の `LocalControlController` を見れば足りる ―― このプロセスで
-/// `startIfEnabled()` が呼ばれていなければ `isRunning` は false のままである。
+/// 起動の判断は引数で受ける（使い捨ての controller と UserDefaults の suite）。本物の設定
+/// （`.standard`）にも `LocalControlController.shared` にも触れずに、「有効でも起動しない」ことを見る。
 @MainActor
 @Suite("ローカル制御サーバはテストホストで起動しない（G31）")
 struct LocalControlGuardTests {
-    /// **★ Codex レビュー(Medium) を受けて前提を明示した。**
-    /// `isRunning == false` を見るだけでは不十分だった ―― `startIfEnabled()` は
-    /// `ServerPreferences.localAutomationEnabled()` が false のときも**何もせず返る**ため、
-    /// ガードを外してもこのテストは通ってしまう（＝検査になっていない）。
-    /// 「ローカルアクセスが有効なのに起動していない」まで言って初めて、
-    /// **ガードだけが起動を止めている**ことの証拠になる。
-    ///
-    /// 既定値は true（`ServerPreferences.localAutomationEnabled` は未設定なら true を返す）なので、
-    /// 通常はこの前提が満たされる。満たされない環境ではこのテストは**落ちる** ――
-    /// 「検査できていない」ことを黙って緑にするより、落ちて気づく方がよい。
-    @Test("ローカルアクセスが有効でも、テストホストでは起動していない")
-    func localControlIsNotStartedInTestHost() {
-        // 前提 1: テストホストとして走っている（判定そのものが壊れたら気づけるように）。
+    /// 使い捨ての controller。口は「有効」（`.full`）で、ポートも起動も偽物（本物の設定・ポートに触れない）。
+    private func makeController(started: StartCounter) -> LocalControlController {
+        let c = LocalControlController()
+        c.endpointModeProvider = { .full }
+        c.portProvider = { 50_901 }
+        c.portRegenerator = { 50_902 }
+        c.serverRunnerOverride = { _, _ in
+            started.count += 1
+            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+        }
+        return c
+    }
+
+    @MainActor final class StartCounter { var count = 0 }
+
+    /// 使い捨ての suite を作り、終わったらその suite だけを消す。
+    private func withSuite(_ body: (UserDefaults) async throws -> Void) async rethrows {
+        let name = "stacknest-test-launch-guard-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        try await body(defaults)
+    }
+
+    @Test("ローカルアクセスが有効でも、テストホストでは起動しない")
+    func localControlIsNotStartedInTestHost() async {
+        // 前提: テストホストとして走っている（判定そのものが壊れたら気づけるように）。
         #expect(AppEnvironment.isRunningUnitTests)
-        // 前提 2: ローカルアクセスは有効 ―― これが false だと startIfEnabled() は
-        // ガードの有無に関わらず何もしないので、次の #expect が検査にならない。
-        #expect(ServerPreferences.localAutomationEnabled(),
-                "ローカルアクセスが無効なため、このテストはガードの有無を区別できない")
-        // 本題: それでも起動していない＝ガードが効いている。
+        await withSuite { defaults in
+            let started = StartCounter()
+            let c = makeController(started: started)
+            // 既定の引数（isRunningUnitTests）のまま呼ぶ。
+            StackNestAppDelegate.prepareLocalControlAtLaunch(controller: c, defaults: defaults)
+            #expect(c.isRunning == false)
+            #expect(started.count == 0)
+            // 移行も走らない。
+            #expect(defaults.object(forKey: "local_automation_enabled") == nil)
+        }
+        // 本物の controller も起動していない。
         #expect(LocalControlController.shared.isRunning == false)
+    }
+
+    /// 対照: 試験のホストでなければ、同じ段取りで移行が済み、有効な口が起動する（上の試験が判定を見ていることの裏付け）。
+    @Test("試験のホストでなければ、移行してから起動する")
+    func localControlStartsOutsideTheTestHost() async throws {
+        try await withSuite { defaults in
+            let started = StartCounter()
+            let c = makeController(started: started)
+            StackNestAppDelegate.prepareLocalControlAtLaunch(controller: c, defaults: defaults,
+                                                            isRunningUnitTests: false)
+            #expect(c.isRunning)
+            #expect(defaults.object(forKey: "local_automation_enabled") as? Bool == false)
+            for _ in 0..<200 where started.count == 0 { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(started.count == 1)
+            c.stop()
+        }
     }
 }

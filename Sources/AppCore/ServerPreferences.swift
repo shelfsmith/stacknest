@@ -106,10 +106,25 @@ public enum ServerPreferences {
         return t
     }
 
-    /// ローカルアクセスエンドポイントの有効フラグ（未設定なら true）。
+    /// ローカルアクセスエンドポイントの有効フラグ（未設定なら false）。
     public static func localAutomationEnabled(defaults: UserDefaults = .standard) -> Bool {
-        if defaults.object(forKey: localAutomationEnabledKey) == nil { return true }
-        return defaults.bool(forKey: localAutomationEnabledKey)
+        defaults.bool(forKey: localAutomationEnabledKey)
+    }
+
+    /// `migrateLocalAutomationDefault` を済ませた印。
+    static let localAutomationMigratedKey = "local_automation_default_migrated"
+
+    /// 有効フラグの保存値を一度だけ埋める。`localControlToken()` を最初に呼ぶより前（起動時）に呼ぶこと。
+    /// 保存値が無いときは、保存済みの鍵の有無をそのまま書く（鍵があれば true、無ければ false）。
+    /// 保存値があればそのまま。どの場合も印を書き、2 回目以降は何もしない（その後の未設定は false と読む）。
+    /// 鍵の有無は保存値だけで見る（`localControlToken()` は鍵を作るので呼ばない）。
+    public static func migrateLocalAutomationDefault(defaults: UserDefaults) {
+        guard !defaults.bool(forKey: localAutomationMigratedKey) else { return }
+        if defaults.object(forKey: localAutomationEnabledKey) == nil {
+            let hasToken = defaults.string(forKey: localControlTokenKey).map { !$0.isEmpty } ?? false
+            defaults.set(hasToken, forKey: localAutomationEnabledKey)
+        }
+        defaults.set(true, forKey: localAutomationMigratedKey)
     }
 
     /// ローカルアクセスエンドポイントの有効フラグを設定する。

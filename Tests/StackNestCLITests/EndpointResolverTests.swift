@@ -139,4 +139,27 @@ struct EndpointResolverTests {
             #expect(text != endpointResolutionErrorText(.missingToken))
         }
     }
+
+    /// 接続先が無いとき・つながらないときは、設定の場所と名前を案内する。
+    @Test func missingEndpointMessageNamesTheSetting() {
+        L10nLang.$requestOverride.withValue(.ja) {
+            for error in [EndpointResolutionError.missingURL, .missingToken] {
+                #expect(endpointResolutionErrorText(error) == "エラー: 接続先を解決できませんでした。\nStackNest の 設定 ▸ 一般 で「ローカルコントロールを許可（127.0.0.1）」を ON にしてください。\n--url / --token で明示指定することもできます。\n")
+            }
+        }
+        L10nLang.$requestOverride.withValue(.en) {
+            for error in [EndpointResolutionError.missingURL, .missingToken] {
+                #expect(endpointResolutionErrorText(error) == "Error: Could not resolve the server endpoint.\nIn StackNest, turn on “Allow Local Control (127.0.0.1)” under Settings ▸ General.\nYou can also specify --url / --token explicitly.\n")
+            }
+        }
+    }
+
+    @Test func unreachableServerMessageNamesTheSetting() {
+        L10nLang.$requestOverride.withValue(.ja) {
+            #expect(serverUnreachableText() == "エラー: サーバに接続できません。\nStackNest を起動し、設定 ▸ 一般 で「ローカルコントロールを許可（127.0.0.1）」を ON にしてください（または --url / --token）。\n")
+        }
+        L10nLang.$requestOverride.withValue(.en) {
+            #expect(serverUnreachableText() == "Error: Could not connect to the server.\nMake sure StackNest is running, and turn on “Allow Local Control (127.0.0.1)” under Settings ▸ General (or pass --url / --token).\n")
+        }
+    }
 }

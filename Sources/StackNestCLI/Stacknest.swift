@@ -91,7 +91,7 @@ extension ParsableCommand {
                 fputs(L10n.format("エラー: サーバが HTTP %lld を返しました。\n", s), stderr)
                 code = 2
             case .network:
-                fputs(L10n.text("エラー: サーバに接続できません。\nStackNest を起動し「ローカルアクセスを許可」が ON か確認してください（または --url / --token）。\n"), stderr)
+                fputs(serverUnreachableText(), stderr)
                 code = 2
             case .decode:
                 fputs(L10n.text("エラー: サーバ応答を解釈できませんでした。\n"), stderr)
@@ -148,13 +148,18 @@ extension ParsableCommand {
     }
 }
 
+/// サーバにつながらなかったときの標準エラーの文。
+func serverUnreachableText() -> String {
+    L10n.text("エラー: サーバに接続できません。\nStackNest を起動し、設定 ▸ 一般 で「ローカルコントロールを許可（127.0.0.1）」を ON にしてください（または --url / --token）。\n")
+}
+
 /// 接続先を解決できなかったときの標準エラーの文。
 func endpointResolutionErrorText(_ error: EndpointResolutionError) -> String {
     switch error {
     case .explicitURLWithoutToken:
         return L10n.text("エラー: 接続先（--url・STACKNEST_URL）を指定したときは、トークンも STACKNEST_TOKEN か --token で指定してください。\n")
     case .missingURL, .missingToken:
-        return L10n.text("エラー: 接続先を解決できませんでした。\nStackNest を起動し「ローカルアクセスを許可」が ON か確認してください。\n--url / --token で明示指定することもできます。\n")
+        return L10n.text("エラー: 接続先を解決できませんでした。\nStackNest の 設定 ▸ 一般 で「ローカルコントロールを許可（127.0.0.1）」を ON にしてください。\n--url / --token で明示指定することもできます。\n")
     }
 }
 

@@ -1350,6 +1350,18 @@ final class StackNestAppDelegate: NSObject, NSApplicationDelegate {
     /// C-④a: 終了処理中フラグ。終了時に窓が閉じても open-set から削除しない（開いていた庫を復元対象に残す）。
     static var isTerminating = false
 
+    /// 起動時のローカル制御の段取り: 既定の移行を済ませてから、有効なら口を起動する。
+    /// 試験のホスト（`isRunningUnitTests`）では何もしない。試験は使い捨ての controller と suite を渡す。
+    static func prepareLocalControlAtLaunch(
+        controller: LocalControlController = .shared,
+        defaults: UserDefaults = .standard,
+        isRunningUnitTests: Bool = AppEnvironment.isRunningUnitTests
+    ) {
+        guard !isRunningUnitTests else { return }
+        ServerPreferences.migrateLocalAutomationDefault(defaults: defaults)
+        controller.startIfEnabled()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 4.2c-9 (#5): StackNest はウィンドウタブを使わないため標準タブバーを無効化する
         //（「表示 ▸ タブバーを表示／すべてのタブを表示」メニューを消す）。allowsAutomaticWindowTabbing
@@ -1376,9 +1388,10 @@ final class StackNestAppDelegate: NSObject, NSApplicationDelegate {
         // 2026-08-08 に実測: defaults 上の local_control_port は 14830 のままなのに、実アプリが
         // 実際に listen していたのは 46729 だった。ガードは既存の `AppEnvironment.isRunningUnitTests`
         // をもう 1 箇所で使うだけで新しい仕組みは足さない。
-        if !AppEnvironment.isRunningUnitTests {
-            LocalControlController.shared.startIfEnabled()
-        }
+        //
+        // 「ローカルコントロールを許可」の既定を決める移行も、口の起動（と最初の鍵の読み出し）より前に
+        // ここで走らせる。試験のホストでは走らせない（作者のアプリと UserDefaults を共有するため）。
+        Self.prepareLocalControlAtLaunch()
         // G69: 自動アップデートの係を作り、Sparkle を起動する（既定で 24 時間ごとに確認する）。
         // テストホストでは Sparkle を起動しない守りは `AppUpdater.shared` の中にある
         // （メニューの「アップデートを確認…」が先に `shared` を参照することもあるため）。

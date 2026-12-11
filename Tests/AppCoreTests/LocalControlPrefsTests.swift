@@ -17,8 +17,10 @@ struct LocalControlPrefsTests {
         let t2 = ServerPreferences.regenerateLocalControlToken()
         #expect(t2 != t1)
     }
-    @Test func enabledDefaultsTrue() {
-        UserDefaults.standard.removeObject(forKey: "local_automation_enabled")
-        #expect(ServerPreferences.localAutomationEnabled() == true)
+    @Test func enabledDefaultsFalse() {
+        let name = "stacknest-test-local-control-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        #expect(ServerPreferences.localAutomationEnabled(defaults: defaults) == false)
     }
 }
