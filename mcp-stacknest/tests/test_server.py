@@ -663,13 +663,44 @@ def test_trash_of_a_nested_root_is_refused(fake, root, name):
     assert "remove" not in fake.names()
 
 
-def test_trash_accepts_a_parent_link_that_stays_under_the_roots(fake, root):
-    os.makedirs(os.path.join(root, "a", "b"))
-    os.symlink(os.path.join(root, "a", "b"), os.path.join(root, "lnk"))
-    fake.book_paths = {1: os.path.join(root, "lnk", "..", "c.zip")}
+def test_trash_refuses_a_dangling_link_then_dotdot_in_the_parent(fake, root, tmp_path):
+    # The server stops resolving before a link whose destination is missing; ".." then climbs from the
+    # link's own place. A parent holding "." or ".." is refused rather than resolved two ways.
+    os.makedirs(os.path.join(root, "deep"))
+    os.symlink(os.path.join(root, "a", "b", "gone"), os.path.join(root, "deep", "broken"))
+    open(tmp_path / "x.zip", "w").close()
+    fake.book_paths = {1: os.path.join(root, "deep", "broken", "..", "..", "..", "x.zip")}
     srv = server.build_server("write", [root])
-    _payload(_call(srv, "stacknest_remove", {"library": "L", "ids": [1], "trash": True}))
-    assert fake.names() == ["detail", "remove"]
+    with pytest.raises(ToolError):
+        _call(srv, "stacknest_remove", {"library": "L", "ids": [1], "trash": True})
+    assert "remove" not in fake.names()
+
+
+@pytest.mark.parametrize("parent", ["sub/.", "sub/..", "./sub", "lnk/.."])
+def test_trash_refuses_dot_components_in_the_parent(fake, root, parent):
+    os.makedirs(os.path.join(root, "sub", "inner"))
+    os.symlink(os.path.join(root, "sub", "inner"), os.path.join(root, "lnk"))
+    fake.book_paths = {1: os.path.join(root, *parent.split("/"), "c.zip")}
+    srv = server.build_server("write", [root])
+    with pytest.raises(ToolError):
+        _call(srv, "stacknest_remove", {"library": "L", "ids": [1], "trash": True})
+    assert "remove" not in fake.names()
+
+
+def test_trash_accepts_ordinary_paths(fake, root):
+    os.makedirs(os.path.join(root, "sub", "folder-book"))
+    open(os.path.join(root, "sub", "a.zip"), "w").close()
+    open(os.path.join(root, "b.zip"), "w").close()
+    fake.book_paths = {
+        1: os.path.join(root, "sub", "a.zip"),          # a file in a subfolder
+        2: os.path.join(root, "b.zip"),                 # directly under a root
+        3: os.path.join(root, "sub", "folder-book"),    # a folder book
+        4: os.path.join(root, "sub", "folder-book") + "/",
+        5: root + "//sub//a.zip",
+    }
+    srv = server.build_server("write", [root])
+    _payload(_call(srv, "stacknest_remove", {"library": "L", "ids": [1, 2, 3, 4, 5], "trash": True}))
+    assert fake.names()[-1] == "remove"
 
 
 @pytest.mark.parametrize("folder", [{"id": "a"}, {"id": "a", "path": None}, {"id": "a", "path": 5},

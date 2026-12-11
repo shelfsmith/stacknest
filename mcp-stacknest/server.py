@@ -66,13 +66,17 @@ def _checked_path(path: Any) -> str:
 def _book_file_under_roots(path: Any, roots: list[str]) -> bool:
     """True if a book's file (a path from the library) and the entry the server would move to the Trash both
     resolve under the roots. The server moves <resolved parent folder>/<last component>, so the same place is
-    computed here: the parent is resolved as a whole (links and ".." in it included) before the last component
-    is added. The last component must not be empty, "." or ".."."""
+    computed here: the parent is resolved as a whole (links in it included) before the last component
+    is added. The last component must not be empty, "." or "..", and the parent must not contain "." or ".."."""
     if not isinstance(path, str) or not path or not os.path.isabs(path):
         return False
     trimmed = path.rstrip(os.sep)
     parent, last = os.path.split(trimmed)
     if last in ("", ".", ".."):
+        return False
+    # "." and ".." in the parent are refused: a link before ".." can be resolved differently here and on the
+    # server (for example a link whose destination is missing). Stored paths are normalised without them.
+    if any(part in (".", "..") for part in parent.split(os.sep)):
         return False
     try:
         _paths.check_under_roots(path, roots)
