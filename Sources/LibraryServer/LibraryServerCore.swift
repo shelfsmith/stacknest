@@ -231,8 +231,8 @@ public struct LibraryRequestContext: RequestContext {
     /// グラントで許可されたライブラリスコープ。BearerAuthMiddleware が認証成功時に刻む。
     /// 既定は空（どの書庫も許さない）。刻まれていない要求が書庫を読めないようにするため。
     public var scope: GrantScope = .libraries([])
-    /// G23 (M3): 認証された主体の識別子（grant の id）。unlock のレート制限を principal 単位に
-    /// するために使う。**トークンの生値は入れない**。固定トークン経路では `"legacy"` のまま。
+    /// G23 (M3): 認証された grant の id（監査・grant の照合に使う）。**トークンの生値は入れない**。
+    /// 固定トークン経路では `"legacy"` のまま。書庫の鍵と unlock のレート制限の主体は `libraryPrincipal`。
     public var grantID: String = "legacy"
     /// 固定トークン（読み取り・編集）で認証されたときの主体の名前（`SessionTokenStore.bucket(grantToken:grantID:)`。
     /// 鍵の SHA-256 の先頭から作り、平文は入れない）。grant・本専用トークンでは nil。
@@ -268,7 +268,7 @@ public protocol RoleHoldingContext {
     var role: TokenRole { get set }
     var tier: AccessTier { get set }
     var scope: GrantScope { get set }
-    /// G23 (M3): 認証された主体の識別子（grant の id・固定トークン経路は "legacy"）。
+    /// G23 (M3): 認証された grant の id（固定トークン経路は "legacy"）。書庫の鍵の主体は `libraryPrincipal`。
     var grantID: String { get set }
     /// 固定トークンで認証されたときの、鍵ごとの主体の名前（それ以外は nil）。
     var fixedCredentialPrincipal: String? { get set }

@@ -67,8 +67,8 @@ struct BearerAuthMiddleware<Context: RequestContext & RoleHoldingContext>: Route
             ctx.role = p.role
             ctx.tier = p.tier
             ctx.scope = p.scope
-            // G23 (M3): unlock のレート制限を principal 単位にするための識別子。
-            // トークンの生値ではなく grant の id を使う（ログや状態に秘密を残さない）。
+            // grant は grant の id を、固定トークンは鍵ごとの名前（ハッシュの先頭）を主体にする。
+            // 書庫の鍵と unlock のレート制限はこの主体（`libraryPrincipal`）で数える。トークンの生値は残さない。
             if let grantID = p.grantID {
                 ctx.grantID = grantID
             } else {

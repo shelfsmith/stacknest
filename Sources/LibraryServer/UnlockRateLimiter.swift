@@ -15,7 +15,8 @@ import Foundation
 ///
 /// G23 (M3): キーを library 単体から library＋principal へ変更した。
 /// 単体だと、閲覧トークンを渡した相手が失敗を繰り返すだけで**正当な所有者を締め出せた**
-/// （可用性攻撃）。principal は grant の id を用い、**トークンの生値は使わない**。
+/// （可用性攻撃）。principal は接続の `libraryPrincipal`（grant の id、固定トークンは鍵ごとの名前）を用い、
+/// **トークンの生値は使わない**。
 public actor UnlockRateLimiter {
     private struct State {
         var count: Int = 0
