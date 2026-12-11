@@ -114,6 +114,11 @@ public struct LibraryServerConfig: Sendable {
     /// この口で、ファイルの場所を指定する操作を許すか。1 回の要求で読むたびに今の値を返す。
     /// 既定は false（許さない）。`/me` の `pathOperationsAllowed` で知らせる。
     public var allowsPathOperations: @Sendable () -> Bool
+    /// この口が受ける authority（`Host`）の集合（`ホスト:ポート`。大文字小文字は問わない）。
+    /// nil なら authority を確かめない（共有の口）。nil でない口では、集合に無い authority・`Origin` のある要求・
+    /// `Sec-Fetch-Site` が `same-origin`・`none` 以外の要求を 403 にする（`EndpointGateMiddleware`）。
+    /// 127.0.0.1 の口（`LocalControlController.makeConfig`）だけが入れる。`apiOnly`・`adminTier` からは導かない。
+    public var allowedAuthorities: Set<String>?
 
     /// G60 v3: 中継を付けてよい形か（中継は 127.0.0.1 の口だけ＝発行先 `.localEndpoint` の口だけ）。
     /// 共有サーバ（`.sharedServer`）に誤って中継を渡すと、ネットワークの向こうからリモートのサーバへ
@@ -150,7 +155,8 @@ public struct LibraryServerConfig: Sendable {
                 acceptsQueryCredential: Bool = true,
                 viewerRelay: ViewerRelayConfig? = nil,
                 userExtensions: @escaping @Sendable () -> UserExtensionMap = { UserExtensionStore.shared.snapshot },
-                allowsPathOperations: @escaping @Sendable () -> Bool = { false }) {
+                allowsPathOperations: @escaping @Sendable () -> Bool = { false },
+                allowedAuthorities: Set<String>? = nil) {
         self.host = host
         self.port = port
         self.token = token
@@ -181,6 +187,7 @@ public struct LibraryServerConfig: Sendable {
         self.viewerRelay = viewerRelay
         self.userExtensions = userExtensions
         self.allowsPathOperations = allowsPathOperations
+        self.allowedAuthorities = allowedAuthorities
     }
 }
 
@@ -489,6 +496,8 @@ public struct LibraryServerCore: Sendable {
         // API の説明（Redoc）の道だけ緩い CSP にする。
         router.add(middleware: SecurityHeadersMiddleware(
             relaxedPaths: config.apiOnly ? ["/docs", "/"] : ["/docs"]))
+        // 口の門（authority・Origin・Sec-Fetch-Site）。保護のヘッダの次、ほかのどの道よりも前に置く。
+        router.add(middleware: EndpointGateMiddleware(allowedAuthorities: config.allowedAuthorities))
         // G55: エラー文などの言語をリクエストの Accept-Language で決める（認証より前に置く）。
         router.add(middleware: LanguageMiddleware())
         // /server/info は認証不要（ペアリング前の到達性確認用）。

@@ -220,7 +220,10 @@ final class LocalControlController {
             viewerRelay: viewerRelay,
             // ファイルの場所を指定する操作（本の追加・再リンク・監視フォルダの追加と変更）は、全権の形でだけ許す
             // （この口の admin は Mac の持ち主と同じ）。本専用トークンだけの形では許さない。
-            allowsPathOperations: { allowsPathOperations }
+            allowsPathOperations: { allowsPathOperations },
+            // 手元の口は、この口を指す 3 つの authority（`Host`）だけを受ける。ブラウザからの要求
+            // （`Origin` あり・`Sec-Fetch-Site` が `same-origin`・`none` 以外）も断る（`EndpointGateMiddleware`）。
+            allowedAuthorities: ["127.0.0.1:\(usedPort)", "localhost:\(usedPort)", "[::1]:\(usedPort)"]
         )
     }
 

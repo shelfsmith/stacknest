@@ -23,6 +23,12 @@ info:
     **ネットワーク:**
     - LAN 内共有アクセスおよびローカルアクセス（API 専用）の両方に対応。
     - 本ドキュメント（`/docs`）および `/openapi.yaml` は認証不要で公開されるが、ライブラリのコンテンツは含まない。
+    - **127.0.0.1 の口の確かめ。** すべての道（`/api/v1/server/info`・`/docs`・`/openapi.yaml`・`/`・`/local/*`・無い道を含む）で、認証より先に次を確かめ、当たれば 403（本文の文言なし）:
+      - `Host` が `127.0.0.1:<port>`・`localhost:<port>`・`[::1]:<port>` のどれでもない（大文字小文字は問わない。ポートの省略・別のポートも 403。ssh のポート転送で別のポートから使うと 403 になる）。
+      - `Origin` のヘッダがある。
+      - `Sec-Fetch-Site` のヘッダが `same-origin`・`none` 以外。
+      - CLI・外部ビューア・`URLSession` は `Origin` も `Sec-Fetch-Site` も付けないので通る。ブラウザでこの口の `/` を直に開くのは `Sec-Fetch-Site: none` で通る。
+    - **共有の口の書き込み。** GET・HEAD 以外の要求で、`Origin` があり、そのホストとポートが `Host` と違えば 403（スキームは比べない。ポートの省略は 80 とみなす。`Origin: null` も 403）。`Origin` の無い要求と、GET・HEAD は確かめない。共有の口は `Host` を確かめない。
 
     **リクエストの本文:**
     - JSON の本文を受ける操作（`requestBody` が `application/json` のもの）は、ヘッダ `Content-Type: application/json` を求める（`; charset=utf-8` などのパラメータは付けてよい。大文字小文字は問わない）。無い・違うときは 415（本文は読まずに返すので、本文が空でも 415）。

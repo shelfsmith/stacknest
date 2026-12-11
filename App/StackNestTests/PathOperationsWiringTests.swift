@@ -73,6 +73,34 @@ struct QueryCredentialWiringTests {
     }
 }
 
+/// 口ごとに受ける authority（`Host`）のつなぎ。手元の口は 3 つの `ホスト:ポート` だけを受け、共有の口は確かめない。
+@Suite("口ごとの authority")
+@MainActor
+struct AllowedAuthoritiesWiringTests {
+    private static let expected: Set<String> = ["127.0.0.1:12345", "localhost:12345", "[::1]:12345"]
+
+    @Test func sharedServerDoesNotCheckAuthority() throws {
+        let name = "AllowedAuthoritiesWiringTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        #expect(ServerController.makeConfig(defaults: defaults).allowedAuthorities == nil)
+    }
+
+    @Test(.enabled(if: localControlTokenExists, fullModeSkipReason))
+    func localControlFullModeAllowsLoopbackAuthorities() {
+        let controller = LocalControlController()
+        let config = LocalControlController.makeConfig(port: 12345, mode: .full, viewerRelay: controller.viewerRelay)
+        #expect(config.allowedAuthorities == Self.expected)
+    }
+
+    @Test func localControlViewerModeAllowsLoopbackAuthorities() {
+        let controller = LocalControlController()
+        let config = LocalControlController.makeConfig(port: 12345, mode: .viewerTokensOnly,
+                                                       viewerRelay: controller.viewerRelay)
+        #expect(config.allowedAuthorities == Self.expected)
+    }
+}
+
 /// 試験のホストは作者のアプリと UserDefaults を共有する。`LocalControlController.makeConfig(mode: .full)` は
 /// `ServerPreferences.localControlToken()` を呼び、鍵が無ければ作って保存するので、鍵が既にあるときだけ呼ぶ。
 /// キーの名前は `ServerPreferences` の非公開の定数と同じ（ここでは読むだけ）。
