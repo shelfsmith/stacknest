@@ -165,7 +165,7 @@ struct SharingSettingsView: View {
 
             // 既定はオフ。サーバの再起動なしに効く（`ServerController.makeConfig` の tailscaleOnlyPeers）。
             Toggle("Tailscale からの接続だけ受ける", isOn: $acceptsOnlyTailscalePeers)
-            Text("オンにすると、共有サーバは Tailscale を通った接続と、この Mac の中からの接続だけを受け、LAN などほかからの接続を断ります。切り替えは共有の再起動なしに、次の接続から効きます。")
+            Text("オンにすると、共有サーバは Tailscale を通った接続と、この Mac の中からの接続だけを受け、LAN などほかからの接続を断ります。切り替えは共有の再起動なしに、次の要求から効きます。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

@@ -2787,12 +2787,12 @@
         }
       }
     },
-    "オンにすると、共有サーバは Tailscale を通った接続と、この Mac の中からの接続だけを受け、LAN などほかからの接続を断ります。切り替えは共有の再起動なしに、次の接続から効きます。" : {
+    "オンにすると、共有サーバは Tailscale を通った接続と、この Mac の中からの接続だけを受け、LAN などほかからの接続を断ります。切り替えは共有の再起動なしに、次の要求から効きます。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "When on, the shared server accepts only connections through Tailscale and connections from this Mac, and refuses connections from the LAN and elsewhere. Changes take effect from the next connection without restarting sharing."
+            "value" : "When on, the shared server accepts only connections through Tailscale and connections from this Mac, and refuses connections from the LAN and elsewhere. Changes take effect from the next request without restarting sharing."
           }
         }
       }

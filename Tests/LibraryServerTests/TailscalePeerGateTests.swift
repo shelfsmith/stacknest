@@ -81,6 +81,14 @@ struct TailscalePeerGateTests {
                               localTailscale: ["", "not-an-address", Self.tsV4]))
     }
 
+    /// 一覧の側も書き方をそろえてから比べる（`::ffff:` の IPv4・省略しない大文字の IPv6）。
+    @Test func localListInOtherNotationsMatches() {
+        let list = ["::ffff:\(Self.tsV4)", "FD7A:115C:A1E0:0:0:0:0:ABCD"]
+        #expect(isAllowedPeer(remote: Self.addr("100.64.0.1"), local: Self.addr(Self.tsV4), localTailscale: list))
+        #expect(isAllowedPeer(remote: Self.addr("fd7a:115c:a1e0::1"), local: Self.addr(Self.tsV6), localTailscale: list))
+        #expect(!isAllowedPeer(remote: Self.addr("100.64.0.1"), local: Self.addr("100.64.9.9"), localTailscale: list))
+    }
+
     // MARK: - 中間処理を直接呼ぶ
 
     private func context(remote: String?, local: String?) -> LibraryRequestContext {
@@ -170,6 +178,7 @@ struct TailscalePeerGateTests {
                     #expect(r.status == .forbidden, "\(uri)")
                     #expect(r.headers[.xContentTypeOptions] == "nosniff", "\(uri)")
                     #expect(r.headers[Self.referrerPolicy] == "no-referrer", "\(uri)")
+                    #expect(r.body.readableBytes == 0, "\(uri)")
                 }
             }
         }
