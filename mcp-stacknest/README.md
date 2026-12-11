@@ -99,8 +99,8 @@ the MCP is reconnected (for example by restarting Claude Code).
 every call.
 
 **Do not use the `admin` tier in a session that reads library strings (titles, memos and so on).** While it is
-open, text in the library can reach unlocking, watched folders and the other admin tools. Switch to `admin` only
-for the task that needs it, and back afterwards.
+open, text in the library can reach removing or changing a library's lock, watched folders, sharing grants and
+the other admin tools. Switch to `admin` only for the task that needs it, and back afterwards.
 
 ## Path roots (`STACKNEST_MCP_PATH_ROOTS`)
 
