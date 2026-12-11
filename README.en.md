@@ -262,7 +262,7 @@ The same StackNest acts as both a **server (sharing)** and a **client**. You can
 **On the server side (share)**
 1. Open the library you want to share and turn **sharing ON** via the **antenna (delivery indicator)** in the toolbar (or the sharing settings).
 2. In server settings, create **share tokens** that split **permission (read / edit / admin)** and **scope (which libraries are visible)** per recipient, and hand the token's **URL / QR code / token** to the connecting side (NIC selection and IPv6 supported). Creating / renaming / regenerating / revoking a token takes effect **without restarting the server**. Locked libraries require a password unlock on the connecting side.
-3. **Security:** do not expose the port directly to the internet; prefer access over a VPN such as **Tailscale** (LAN use is the assumption).
+3. **Security:** do not expose the port directly to the internet; prefer access over a VPN such as **Tailscale** (LAN use is the assumption). Turning on "Accept Only Tailscale Connections" in the server settings makes the shared server accept only connections through Tailscale and connections from this Mac (off by default).
 
 **From a web browser**
 - Open the share URL on the connecting side to browse with list / grid, full-text search, sort, and paging; open a book to read in the web reader (prefetch, spread / single-page, resume, page-direction sync). Text EPUBs can be read too: single-image pages are shown full screen, and the book's detail sheet offers resume / start over.

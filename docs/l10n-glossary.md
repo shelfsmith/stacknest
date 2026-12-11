@@ -187,7 +187,7 @@ App の文字列カタログは **1 つの日本語キーに 1 つの英訳**し
 | Tailscale からの接続だけ受ける | Accept Only Tailscale Connections | G82。共有の設定のスイッチ。文中で説明するときは accept only connections through Tailscale |
 | この Mac の中からの接続 | connections from this Mac | G82。loopback（127.0.0.1・::1）の接続。「Tailscale からの接続だけ受ける」の説明とヘルプ |
 | ライブ同期のイベントの流れ | live sync event stream | G82。`/events` の応答。「Tailscale からの接続だけ受ける」のヘルプで、オンにした時点で続いている応答の例 |
-| 代理（`tailscale serve`・funnel など） | proxy | G82。同じ Mac で共有サーバへ取り次ぐもの。ヘルプでは reverse proxy とも書く |
+| 代理（`tailscale serve`・funnel など） | proxy | G82。共有サーバへ取り次ぐもの（同じ Mac で動かすものを含む）。ヘルプでは「代理（リバースプロキシ）」・reverse proxy とも書く |
 | 対応アプリ | supported app | G60 v3。Info.plist の `StackNestViewerSupport` で対応を宣言したアプリ。文中は小文字 |
 | 〈アプリ名〉 が本を読み込んでいません | 〈app〉 hasn't loaded the book. | G60 v3。参照ファイルを渡してから一定時間後のお知らせ |
 | 従来の開き方で開く | Open the Usual Way | G60 v3。そのお知らせのボタン（ローカル＝ファイルのまま、リモート＝内蔵ビューア） |
