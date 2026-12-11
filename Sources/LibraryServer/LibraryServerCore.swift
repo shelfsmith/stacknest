@@ -65,6 +65,8 @@ public struct LibraryServerConfig: Sendable {
     /// （共有サーバ）は絶対に true にしないこと。これがルートの有無そのものを分ける唯一のゲートで、
     /// フラグが false の buildApplication() はこのルートを一切登録しない（tier 判定より手前の防御・
     /// 共有サーバ側では 404 になる）。
+    /// G81: 本の詳細（`/detail` と PATCH の応答）に `path` を載せるかどうかもこのフラグで決まる
+    /// （true のときに admin の要求にだけ載せる）。別の用途でこのフラグを立てないこと。
     public var enableLocalLibraryControl: Bool
     /// 庫を「開く」実装（App 層が注入）。既存の GUI ウィンドウ経路（openWindow）に乗せるため、
     /// 実装はロック取得・初回起動・状態復元をすべて App 層に委ねる。戻り値は開いた（または既に
@@ -853,9 +855,9 @@ public struct LibraryServerCore: Sendable {
                 coverImageName: row.coverImageName,
                 coverCropRectJSON: row.coverCropRect.map(BookRow.encodeCoverCropRect),
                 pageDirection: row.pageDirection.map { directionString($0) },
-                // 4.2c-6b: path 自体は秘匿。拡張子だけ返してリモートの「ファイル形式」表示に使う。
+                // 4.2c-6b: 拡張子はリモートの「ファイル形式」表示に使う（path を返すのはローカル制御の口の admin だけで、共有の口では返さない）。
                 fileExtension: row.path.map { ($0 as NSString).pathExtension.lowercased() },
-                // G12b-3a Task 6: basename のみ返す（フルパスは秘匿のまま）。
+                // G12b-3a Task 6: 表示用の basename（フルパスは上の path に、ローカル制御の口の admin にだけ載る）。
                 filename: row.path.map { ($0 as NSString).lastPathComponent },
                 previous: previous
             )
@@ -1972,9 +1974,8 @@ public struct LibraryServerCore: Sendable {
                 throw HTTPError(.badRequest, message: "unknown integrity status: \(raw)")
             }
             let items = try lib.db.integrityRecords(status: status).map { book, rec in
-                // Critical fix: path をそのまま返すとディレクトリ構成が read tier トークンにも
-                // 漏れる（このエンドポイントは requireEdit していない）。他の場所と同じ redaction
-                // 規約（DTOs.swift の path 秘匿コメント参照）に合わせ、basename だけを返す。
+                // このエンドポイントは requireEdit しておらず read tier でも読めるため、path は返さず
+                // basename だけを返す（本の詳細が path を返すのはローカル制御の口の admin だけで、共有の口では返さない）。
                 IntegrityItemDTO(bookID: book.id, title: book.title,
                                  filename: book.path.map { ($0 as NSString).lastPathComponent },
                                  status: rec.status.rawValue, checkedAt: rec.checkedAt,

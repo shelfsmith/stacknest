@@ -6,6 +6,7 @@ import HummingbirdTesting
 @testable import LibraryServer
 import LibraryServerAPI
 import LibraryStore
+import AppCore
 
 /// G81: 本の詳細の path は 127.0.0.1 の口（ローカル制御）の admin にだけ返す。共有の口では tier にかかわらず返さない。
 @Suite("Book detail path by endpoint")
@@ -93,6 +94,38 @@ struct BookDetailPathTests {
                 #expect(status == .ok)
                 #expect(detail?.path == nil)
             }
+        }
+    }
+
+    /// グラントのモードの 127.0.0.1 の口（admin のグラントもある形）で、read・edit のグラントには path を返さない。
+    @Test func localControlReadAndEditGrantsDoNotGetThePath() async throws {
+        let fixture = try TestLibraryFixture(name: "LocalGrants", bookCount: 0)
+        defer { fixture.cleanup() }
+        let id = try fixture.addRealBook(zipFixtureNamed: "three_pages")
+        let stored = try #require(try fixture.db.fetchBook(id: id)?.path)
+        let lib = fixture.servedLibrary()
+        let epoch = Date(timeIntervalSince1970: 0)
+        let repo = InMemoryGrantRepository(initial: [
+            Grant(id: "r", label: "r", token: "GR", tier: .read, scope: .all, createdAt: epoch),
+            Grant(id: "e", label: "e", token: "GE", tier: .edit, scope: .all, createdAt: epoch),
+            Grant(id: "a", label: "a", token: "GA", tier: .admin, scope: .all, createdAt: epoch),
+        ])
+        let app = LibraryServerCore(
+            config: .init(port: 0, token: "unused", editToken: nil, apiOnly: true, adminTier: false,
+                          grantRepository: repo, enableLocalLibraryControl: true),
+            dataSource: StaticLibraryDataSource(libraries: [lib])
+        ).buildApplication()
+        try await app.test(.router) { client in
+            for token in ["GR", "GE"] {
+                let (status, detail, text) = try await getDetail(client, lib, id, token: token)
+                #expect(status == .ok)
+                #expect(detail?.path == nil)
+                #expect(!text.contains(stored))
+            }
+            // 同じ口の admin のグラントには返す（この形で path を載せる設定になっていることの確かめ）。
+            let (status, detail, _) = try await getDetail(client, lib, id, token: "GA")
+            #expect(status == .ok)
+            #expect(detail?.path == stored)
         }
     }
 }

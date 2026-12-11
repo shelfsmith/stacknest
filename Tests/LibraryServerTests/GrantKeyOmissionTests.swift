@@ -64,6 +64,7 @@ struct GrantKeyOmissionTests {
             let obj = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] ?? [:]
             #expect(obj["id"] as? String == "g2")
             #expect(obj["label"] as? String == "renamed")
+            #expect(Set(obj.keys) == ["id", "label", "tier", "scope"])
         }
     }
 

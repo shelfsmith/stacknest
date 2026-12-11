@@ -117,7 +117,8 @@ the setting counts as unset.
   or without roots. `trash=True` needs roots (`Moving files to the Trash needs STACKNEST_MCP_PATH_ROOTS.`): the MCP
   first reads each book's file path with `stacknest_detail` and calls the CLI only if every file is under the
   roots. Reading that path needs StackNest 0.18.3 or later; with an older app the detail has no path, so
-  `trash=True` is refused (removing without trash still works).
+  `trash=True` is refused (removing without trash still works). When `STACKNEST_URL` points at a shared server,
+  the detail never has a path, so `trash=True` is always refused there.
 
 ## Results
 
@@ -146,9 +147,10 @@ No tool returns sharing-grant keys, library tokens or passwords:
 - Passwords (`stacknest_unlock`, `stacknest_lock_set`, `stacknest_lock_clear`) go to the CLI via stdin, so they
   are not in the process's argv. They do remain in the conversation history.
 
-**Book paths.** The MCP talks to the app's local `127.0.0.1` connection, which is admin. With StackNest 0.18.3 or
-later, `stacknest_detail` there includes the book's file `path`, even when the MCP runs at the `read` tier, and
-`stacknest_list` can search with `path:`. The shared server never returns a book's path.
+**Book paths.** The MCP talks to the app's local `127.0.0.1` connection, which is admin. There, `stacknest_list`
+can search with `path:` (unchanged; works with 0.18.2 or later). With StackNest 0.18.3 or later,
+`stacknest_detail` there also includes the book's file `path`, even when the MCP runs at the `read` tier. The
+shared server never returns a book's path.
 
 ## Tools
 

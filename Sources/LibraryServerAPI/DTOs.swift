@@ -442,8 +442,8 @@ public struct BookDetailDTO: Codable, Sendable {
     public let coverImageName: String?
     public let coverCropRectJSON: String?
     public let pageDirection: String?
-    /// 4.2c-6b: ファイル拡張子（"zip"/"rar"/""=フォルダ/nil=不明）。path は秘匿で返さないため、
-    /// リモート詳細ペインの「ファイル形式」表示用に拡張子だけを別途返す。
+    /// 4.2c-6b: ファイル拡張子（"zip"/"rar"/""=フォルダ/nil=不明）。path を返すのはローカル制御の口の admin だけで
+    /// 共有の口では返さないため、リモート詳細ペインの「ファイル形式」表示用に拡張子を別途返す。
     public let fileExtension: String?
     /// G12b-3a: リモート一般タブ等での表示用ファイル名（拡張子込み）。旧サーバ/旧 JSON には無いため後方互換で nil 許容。
     public let filename: String?
@@ -965,8 +965,8 @@ public struct IntegrityScanReply: Codable, Sendable {
 public struct IntegrityItemDTO: Codable, Sendable {
     public let bookID: Int
     public let title: String
-    /// path は秘匿で返さないため、ファイル名（basename）だけを返す（read tier でも取得できる
-    /// エンドポイントのため、path をそのまま返すとディレクトリ構成が漏れる）。
+    /// ファイル名（basename）だけを返し、path は返さない（read tier でも取得できるエンドポイントのため。
+    /// 本の詳細が path を返すのはローカル制御の口の admin だけで、共有の口では返さない）。
     public let filename: String?
     public let status: String
     public let checkedAt: Int64

@@ -54,11 +54,15 @@ def test_file_under_second_root_is_allowed(root, tmp_path):
     assert paths.check_under_roots(os.path.join(other, "x"), [root, other]) == os.path.join(other, "x")
 
 
-def test_sibling_with_same_prefix_is_refused(root):
+def test_sibling_with_same_prefix_is_refused(root, tmp_path):
     with pytest.raises(paths.PathNotAllowed):
         paths.check_under_roots(root + "2/x", [root])
+    # Both folders exist, so the refusal comes from the boundary check alone.
+    base = os.path.realpath(tmp_path)
+    os.makedirs(os.path.join(base, "root", "x"))
+    os.makedirs(os.path.join(base, "root2", "x"))
     with pytest.raises(paths.PathNotAllowed):
-        paths.check_under_roots("/Volumes/ecomic2/x", ["/Volumes/ecomic"])
+        paths.check_under_roots(os.path.join(base, "root2", "x"), [os.path.join(base, "root")])
 
 
 def test_dotdot_leaving_root_is_refused(root):
