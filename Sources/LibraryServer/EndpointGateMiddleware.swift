@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
+import AppCore
 import HTTPTypes
 import Hummingbird
+import NIOCore
 
 /// authority（`Host`）が許した集合のどれかと完全に一致するか。大文字小文字は問わない。
 /// nil・空・`@` を含むもの・ホストの末尾が点のものは一致としない。
@@ -58,30 +60,77 @@ private func normalizedHostPort(_ value: String) -> String? {
     return "\(parts.host):\(parts.port ?? "80")"
 }
 
+/// 「Tailscale からの接続だけ受ける」ときに通す相手か。次のどちらかのときだけ true:
+/// - 相手が Tailscale の範囲にあり、受けた側のアドレスが `localTailscale`（この Mac の Tailscale のアドレス）のどれか
+/// - 相手も受けた側も loopback（`127.0.0.0/8`・`::1`）
+/// `::ffff:` で表した IPv4 は IPv4 にそろえてから比べる。ポートは見ない。どちらかのアドレスが無い・IP でないときは false。
+/// `localTailscale` は `getifaddrs` から得た数値表記だけを渡す（読めない項目は無視する）。
+func isAllowedPeer(remote: SocketAddress?, local: SocketAddress?, localTailscale: [String]) -> Bool {
+    guard let remote = remote.flatMap(canonicalBytes), let local = local.flatMap(canonicalBytes) else { return false }
+    if isLoopback(remote) { return isLoopback(local) }
+    guard TailscaleAddress.contains(bytes: remote) else { return false }
+    return localTailscale.contains { entry in
+        TailscaleAddress.parse(entry).map(TailscaleAddress.canonical) == local
+    }
+}
+
+/// ソケットのアドレスのバイト列（IPv4 は 4・IPv6 は 16。`::ffff:` の IPv4 は 4 にそろえる）。IP でなければ nil。
+private func canonicalBytes(_ address: SocketAddress) -> [UInt8]? {
+    switch address {
+    case .v4(let v4):
+        return withUnsafeBytes(of: v4.address.sin_addr) { Array($0) }
+    case .v6(let v6):
+        return TailscaleAddress.canonical(withUnsafeBytes(of: v6.address.sin6_addr) { Array($0) })
+    default:
+        return nil
+    }
+}
+
+/// `canonicalBytes` の形で loopback か（`127.0.0.0/8`・`::1`）。
+private func isLoopback(_ bytes: [UInt8]) -> Bool {
+    switch bytes.count {
+    case 4: return bytes[0] == 127
+    case 16: return bytes[0..<15].allSatisfy { $0 == 0 } && bytes[15] == 1
+    default: return false
+    }
+}
+
 /// 口の門。`SecurityHeadersMiddleware` の次、ほかのどの道よりも前に登録する
 /// （`router.add(middleware:)` は後から登録した道にしか効かない）。断るときは 403 を投げる。
 ///
 /// - `allowedAuthorities` がある口（127.0.0.1 の口）: authority が集合に無い・`Origin` がある・
 ///   `Sec-Fetch-Site` が `same-origin`・`none` 以外のときに断る。
 /// - 無い口（共有の口）: GET・HEAD 以外で、`Origin` のホストとポートが authority と違うときに断る。
+/// - `tailscaleOnlyPeers` が配列を返すとき（「Tailscale からの接続だけ受ける」が ON）: 道・メソッドを問わず、
+///   `isAllowedPeer` が false の要求を断る。閉包は要求のたびに 1 回呼ぶ（設定の切り替えと Tailscale の接続の変化が
+///   次の要求から効く）。
 struct EndpointGateMiddleware: RouterMiddleware {
     typealias Context = LibraryRequestContext
 
     let allowedAuthorities: Set<String>?
+    let tailscaleOnlyPeers: (@Sendable () -> [String]?)?
 
     static let secFetchSite = HTTPField.Name("Sec-Fetch-Site")!
     private static let allowedFetchSites: Set<String> = ["same-origin", "none"]
 
-    init(allowedAuthorities: Set<String>?) {
+    init(allowedAuthorities: Set<String>?, tailscaleOnlyPeers: (@Sendable () -> [String]?)? = nil) {
         self.allowedAuthorities = allowedAuthorities
+        self.tailscaleOnlyPeers = tailscaleOnlyPeers
     }
 
     func handle(
         _ request: Request, context: Context,
         next: (Request, Context) async throws -> Response
     ) async throws -> Response {
+        try checkPeer(context)
         try check(request)
         return try await next(request, context)
+    }
+
+    func checkPeer(_ context: Context) throws {
+        guard let localTailscale = tailscaleOnlyPeers?() else { return }
+        guard isAllowedPeer(remote: context.remoteAddress, local: context.localAddress,
+                            localTailscale: localTailscale) else { throw HTTPError(.forbidden) }
     }
 
     func check(_ request: Request) throws {

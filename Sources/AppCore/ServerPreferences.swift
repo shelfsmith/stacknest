@@ -150,6 +150,16 @@ public enum ServerPreferences {
         defaults.set(on, forKey: allowsRemotePathOperationsKey)
     }
 
+    /// 共有サーバで、Tailscale からの接続（とこの Mac の中からの接続）だけを受けるか（既定 false）。
+    /// @AppStorage 用に key を公開。サーバは要求のたびに読む。
+    public static let acceptsOnlyTailscalePeersKey = "server_tailscale_only"
+    public static func acceptsOnlyTailscalePeers(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: acceptsOnlyTailscalePeersKey)
+    }
+    public static func setAcceptsOnlyTailscalePeers(_ on: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(on, forKey: acceptsOnlyTailscalePeersKey)
+    }
+
     // MARK: - 同梱 CLI パス（MCP の自動解決用）
 
     private static let cliPathKey = "cli_path"

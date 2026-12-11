@@ -25,6 +25,8 @@ public enum TailscaleAddress {
 
     /// 数値表記のアドレスをバイト列にする（IPv4 は 4 バイト・IPv6 は 16 バイト）。
     /// ゾーン（`%en0` など）は外してから読む。読めなければ nil。
+    /// 読み方は緩い（空のゾーン・IPv4 に付いたゾーンも受ける）ので、渡すのはソケットや `getifaddrs` から得た文字列だけにする。
+    /// `::ffff:` で表した IPv4 は 16 バイトのまま返す（比べる前に `canonical` で 4 バイトにそろえる）。
     public static func parse(_ address: String) -> [UInt8]? {
         let host = address.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false)
             .first.map(String.init) ?? address
@@ -37,6 +39,11 @@ public enum TailscaleAddress {
             return withUnsafeBytes(of: &v6) { Array($0) }
         }
         return nil
+    }
+
+    /// 比べるための形。`::ffff:` で表した IPv4 は 4 バイトにし、ほかはそのまま返す。
+    public static func canonical(_ bytes: [UInt8]) -> [UInt8] {
+        isV4Mapped(bytes) ? Array(bytes[12..<16]) : bytes
     }
 
     static func isV4Mapped(_ bytes: [UInt8]) -> Bool {

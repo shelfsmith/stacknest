@@ -31,6 +31,9 @@ struct SharingSettingsView: View {
     /// 共有サーバから、ファイルの場所を指定する操作を許すか（ServerPreferences と同一キー。サーバは要求のたびに読む）。
     @AppStorage(ServerPreferences.allowsRemotePathOperationsKey) private var allowsRemotePathOperations = false
 
+    /// 共有サーバで Tailscale からの接続だけを受けるか（ServerPreferences と同一キー。サーバは要求のたびに読む）。
+    @AppStorage(ServerPreferences.acceptsOnlyTailscalePeersKey) private var acceptsOnlyTailscalePeers = false
+
     /// startError の portInUse 変化を検出するためのトークン。
     private var portInUseToken: String {
         if case .portInUse(let p) = server.startError { return "inuse-\(p)" }
@@ -157,6 +160,12 @@ struct SharingSettingsView: View {
             // 既定はオフ。サーバの再起動なしに効く（`ServerController.makeConfig` の allowsPathOperations）。
             Toggle("共有サーバから、ファイルの場所を指定する操作を許可する", isOn: $allowsRemotePathOperations)
             Text("本の追加・再リンク・監視フォルダの追加と変更を、共有トークンで行えるようにします。オンにすると、管理者の共有トークンを持つ人が、この Mac のファイルを読んだりゴミ箱に移したりでき、ライブラリを限った共有トークンでもその限定が効きません。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            // 既定はオフ。サーバの再起動なしに効く（`ServerController.makeConfig` の tailscaleOnlyPeers）。
+            Toggle("Tailscale からの接続だけ受ける", isOn: $acceptsOnlyTailscalePeers)
+            Text("オンにすると、共有サーバは Tailscale を通った接続と、この Mac の中からの接続だけを受け、LAN などほかからの接続を断ります。切り替えは共有の再起動なしに、次の接続から効きます。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

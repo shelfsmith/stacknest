@@ -168,7 +168,13 @@ final class ServerController {
             viewerTokenIssuer: .sharedServer,
             // ファイルの場所を指定する操作（本の追加・再リンク・監視フォルダの追加と変更）は設定のスイッチに従う。
             // 要求のたびに読むので、スイッチはサーバの再起動なしに効く。
-            allowsPathOperations: { ServerPreferences.allowsRemotePathOperations(defaults: switchDefaults) }
+            allowsPathOperations: { ServerPreferences.allowsRemotePathOperations(defaults: switchDefaults) },
+            // 「Tailscale からの接続だけ受ける」。要求のたびに設定とこの Mac の Tailscale のアドレスを読むので、
+            // スイッチの切り替えも、アプリより後に Tailscale がつながったときも、再起動なしに効く。
+            tailscaleOnlyPeers: {
+                ServerPreferences.acceptsOnlyTailscalePeers(defaults: switchDefaults)
+                    ? NetworkInterfaces.tailscaleAddressStrings() : nil
+            }
         )
     }
 

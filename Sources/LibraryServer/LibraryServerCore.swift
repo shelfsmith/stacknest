@@ -119,6 +119,11 @@ public struct LibraryServerConfig: Sendable {
     /// `Sec-Fetch-Site` が `same-origin`・`none` 以外の要求を 403 にする（`EndpointGateMiddleware`）。
     /// 127.0.0.1 の口（`LocalControlController.makeConfig`）だけが入れる。`apiOnly`・`adminTier` からは導かない。
     public var allowedAuthorities: Set<String>?
+    /// 「Tailscale からの接続だけ受ける」。要求のたびに呼ぶ。nil を返せば確かめない（OFF）。
+    /// 配列を返せば ON で、配列はこの Mac の今の Tailscale のアドレス（数値表記。`getifaddrs` から得たもの）。
+    /// ON のときは、相手が Tailscale の範囲で受けた側がその配列のどれか、または両側が loopback の要求だけを通し、
+    /// ほかは 403（`EndpointGateMiddleware`）。欄が nil なら確かめない（127.0.0.1 の口）。
+    public var tailscaleOnlyPeers: (@Sendable () -> [String]?)?
 
     /// G60 v3: 中継を付けてよい形か（中継は 127.0.0.1 の口だけ＝発行先 `.localEndpoint` の口だけ）。
     /// 共有サーバ（`.sharedServer`）に誤って中継を渡すと、ネットワークの向こうからリモートのサーバへ
@@ -156,7 +161,8 @@ public struct LibraryServerConfig: Sendable {
                 viewerRelay: ViewerRelayConfig? = nil,
                 userExtensions: @escaping @Sendable () -> UserExtensionMap = { UserExtensionStore.shared.snapshot },
                 allowsPathOperations: @escaping @Sendable () -> Bool = { false },
-                allowedAuthorities: Set<String>? = nil) {
+                allowedAuthorities: Set<String>? = nil,
+                tailscaleOnlyPeers: (@Sendable () -> [String]?)? = nil) {
         self.host = host
         self.port = port
         self.token = token
@@ -188,6 +194,7 @@ public struct LibraryServerConfig: Sendable {
         self.userExtensions = userExtensions
         self.allowsPathOperations = allowsPathOperations
         self.allowedAuthorities = allowedAuthorities
+        self.tailscaleOnlyPeers = tailscaleOnlyPeers
     }
 }
 
@@ -221,9 +228,15 @@ public struct LibraryRequestContext: RequestContext {
     public var grantID: String = "legacy"
     /// G60: 本専用トークンで認証されたとき、読める 1 冊。BearerAuthMiddleware が刻む（既定 nil）。
     public var viewerBook: ViewerBookAccess? = nil
+    /// 相手のアドレス（接続のソケットから控える。取れなければ nil）。口の門の「Tailscale だけ」の判定に使う。
+    var remoteAddress: SocketAddress?
+    /// 受けた側（この Mac）のアドレス。`::` で待ち受けると IPv4 は `::ffff:` の形で入る。
+    var localAddress: SocketAddress?
 
     public init(source: Source) {
         self.coreContext = .init(source: source)
+        self.remoteAddress = source.channel.remoteAddress
+        self.localAddress = source.channel.localAddress
     }
 
     /// 本文を読む前に `Content-Type: application/json` を確かめる（違えば 415）。日付は ISO8601。
@@ -496,8 +509,9 @@ public struct LibraryServerCore: Sendable {
         // API の説明（Redoc）の道だけ緩い CSP にする。
         router.add(middleware: SecurityHeadersMiddleware(
             relaxedPaths: config.apiOnly ? ["/docs", "/"] : ["/docs"]))
-        // 口の門（authority・Origin・Sec-Fetch-Site）。保護のヘッダの次、ほかのどの道よりも前に置く。
-        router.add(middleware: EndpointGateMiddleware(allowedAuthorities: config.allowedAuthorities))
+        // 口の門（相手のアドレス・authority・Origin・Sec-Fetch-Site）。保護のヘッダの次、ほかのどの道よりも前に置く。
+        router.add(middleware: EndpointGateMiddleware(allowedAuthorities: config.allowedAuthorities,
+                                                      tailscaleOnlyPeers: config.tailscaleOnlyPeers))
         // G55: エラー文などの言語をリクエストの Accept-Language で決める（認証より前に置く）。
         router.add(middleware: LanguageMiddleware())
         // /server/info は認証不要（ペアリング前の到達性確認用）。

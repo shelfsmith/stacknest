@@ -72,6 +72,18 @@ struct TailscaleAddressTests {
     func outOfRange(_ ip: String) {
         #expect(!TailscaleAddress.contains(ip))
     }
+
+    /// IPv4-mapped の IPv6 は 4 バイトに直し、ほかはそのまま返す。
+    @Test func canonicalUnwrapsMappedIPv4() throws {
+        let mapped = try #require(TailscaleAddress.parse("::ffff:100.64.0.1"))
+        let plain = try #require(TailscaleAddress.parse("100.64.0.1"))
+        #expect(mapped.count == 16)
+        #expect(TailscaleAddress.canonical(mapped) == plain)
+        #expect(TailscaleAddress.canonical(plain) == plain)
+        let v6 = try #require(TailscaleAddress.parse("fd7a:115c:a1e0::1"))
+        #expect(TailscaleAddress.canonical(v6) == v6)
+        #expect(TailscaleAddress.canonical([1, 2, 3]) == [1, 2, 3])
+    }
 }
 
 @Suite("NetworkInterfaces ordering and warnings")

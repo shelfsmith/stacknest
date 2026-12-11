@@ -184,6 +184,9 @@ App の文字列カタログは **1 つの日本語キーに 1 つの英訳**し
 | コマンド行で渡す | pass on the command line | G81。CLI の警告（Passing --token on the command line …） |
 | この接続は暗号化されません。Tailscale のアドレスを選んでください。 | This connection isn't encrypted. Choose a Tailscale address. | G82。共有トークンの QR の画面で、選んだ接続先が Tailscale でも loopback でもないときの注意。接続の一覧の印の説明（ツールチップ）にも使う |
 | 印の付いた接続は暗号化されません。Tailscale のアドレスを使ってください。 | Connections marked with a warning aren't encrypted. Use a Tailscale address. | G82。共有の設定 ▸ 接続の一覧の下の注記 |
+| Tailscale からの接続だけ受ける | Accept Only Tailscale Connections | G82。共有の設定のスイッチ。文中で説明するときは accept only connections through Tailscale |
+| この Mac の中からの接続 | connections from this Mac | G82。loopback（127.0.0.1・::1）の接続。「Tailscale からの接続だけ受ける」の説明とヘルプ |
+| 代理（`tailscale serve`・funnel など） | proxy | G82。同じ Mac で共有サーバへ取り次ぐもの。ヘルプでは reverse proxy とも書く |
 | 対応アプリ | supported app | G60 v3。Info.plist の `StackNestViewerSupport` で対応を宣言したアプリ。文中は小文字 |
 | 〈アプリ名〉 が本を読み込んでいません | 〈app〉 hasn't loaded the book. | G60 v3。参照ファイルを渡してから一定時間後のお知らせ |
 | 従来の開き方で開く | Open the Usual Way | G60 v3。そのお知らせのボタン（ローカル＝ファイルのまま、リモート＝内蔵ビューア） |

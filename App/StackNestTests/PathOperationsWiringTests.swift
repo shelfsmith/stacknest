@@ -101,6 +101,41 @@ struct AllowedAuthoritiesWiringTests {
     }
 }
 
+/// 「Tailscale からの接続だけ受ける」のつなぎ。共有サーバは設定に従い（要求のたびに読む）、手元の口は確かめない。
+@Suite("口ごとの Tailscale だけの受け付け", .serialized)
+@MainActor
+struct TailscaleOnlyWiringTests {
+    @Test func sharedServerFollowsPreference() throws {
+        let name = "TailscaleOnlyWiringTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let config = ServerController.makeConfig(defaults: defaults)
+        let peers = try #require(config.tailscaleOnlyPeers)
+
+        #expect(peers() == nil)   // 既定は OFF（確かめない）
+        ServerPreferences.setAcceptsOnlyTailscalePeers(true, defaults: defaults)
+        // 同じ config のまま ON になる。この Mac に Tailscale が無ければ空の配列（loopback だけが通る）。
+        let current = try #require(peers())
+        #expect(current.allSatisfy { TailscaleAddress.contains($0) })
+        ServerPreferences.setAcceptsOnlyTailscalePeers(false, defaults: defaults)
+        #expect(peers() == nil)
+    }
+
+    @Test(.enabled(if: localControlTokenExists, fullModeSkipReason))
+    func localControlFullModeDoesNotCheckPeers() {
+        let controller = LocalControlController()
+        let config = LocalControlController.makeConfig(port: 12345, mode: .full, viewerRelay: controller.viewerRelay)
+        #expect(config.tailscaleOnlyPeers == nil)
+    }
+
+    @Test func localControlViewerModeDoesNotCheckPeers() {
+        let controller = LocalControlController()
+        let config = LocalControlController.makeConfig(port: 12345, mode: .viewerTokensOnly,
+                                                       viewerRelay: controller.viewerRelay)
+        #expect(config.tailscaleOnlyPeers == nil)
+    }
+}
+
 /// 試験のホストは作者のアプリと UserDefaults を共有する。`LocalControlController.makeConfig(mode: .full)` は
 /// `ServerPreferences.localControlToken()` を呼び、鍵が無ければ作って保存するので、鍵が既にあるときだけ呼ぶ。
 /// キーの名前は `ServerPreferences` の非公開の定数と同じ（ここでは読むだけ）。
