@@ -83,20 +83,20 @@ struct UnlockTests {
     @Test func libraryTokenExpiresAfterTTL() async throws {
         let now = ManualNow()
         let store = LibraryTokenStore(ttl: .milliseconds(50), now: { now() })
-        let t = await store.issueToken(for: "lib1", credential: "H1")
-        #expect(await store.isValid(t, for: "lib1", currentCredential: "H1"))
+        let t = await store.issueToken(for: "lib1", credential: "H1", principal: "legacy")
+        #expect(await store.isValid(t, for: "lib1", currentCredential: "H1", principal: "legacy"))
         now.advance(by: .milliseconds(49))
-        #expect(await store.isValid(t, for: "lib1", currentCredential: "H1"))
+        #expect(await store.isValid(t, for: "lib1", currentCredential: "H1", principal: "legacy"))
         now.advance(by: .milliseconds(2))
-        #expect(!(await store.isValid(t, for: "lib1", currentCredential: "H1")))
+        #expect(!(await store.isValid(t, for: "lib1", currentCredential: "H1", principal: "legacy")))
     }
 
     /// 時計を差し込めるようにした後も、既定（引数なし）の時計は実時間で進み、トークンは失効する。
     @Test func defaultClockStillExpires() async throws {
         let store = LibraryTokenStore(ttl: .milliseconds(1))
-        let t = await store.issueToken(for: "lib1", credential: "H1")
+        let t = await store.issueToken(for: "lib1", credential: "H1", principal: "legacy")
         try await waitUntil("library token expires on the default clock") {
-            !(await store.isValid(t, for: "lib1", currentCredential: "H1"))
+            !(await store.isValid(t, for: "lib1", currentCredential: "H1", principal: "legacy"))
         }
     }
 
@@ -104,24 +104,24 @@ struct UnlockTests {
     /// これが無いと「認証した世代とは別のパスワードになった庫」に 24 時間アクセスできてしまう。
     @Test func libraryTokenIsInvalidatedWhenPasswordChanges() async throws {
         let store = LibraryTokenStore()
-        let t = await store.issueToken(for: "lib1", credential: "H1")
-        #expect(await store.isValid(t, for: "lib1", currentCredential: "H1"))
+        let t = await store.issueToken(for: "lib1", credential: "H1", principal: "legacy")
+        #expect(await store.isValid(t, for: "lib1", currentCredential: "H1", principal: "legacy"))
         // 管理者が別パスワードへ変更 → 現行世代が H2 になる。
-        #expect(!(await store.isValid(t, for: "lib1", currentCredential: "H2")))
+        #expect(!(await store.isValid(t, for: "lib1", currentCredential: "H2", principal: "legacy")))
     }
 
     /// G25d: 施錠が解除されたら（現行世代が無い）トークンは無効。
     @Test func libraryTokenIsInvalidWhenLockRemoved() async throws {
         let store = LibraryTokenStore()
-        let t = await store.issueToken(for: "lib1", credential: "H1")
-        #expect(!(await store.isValid(t, for: "lib1", currentCredential: nil)))
+        let t = await store.issueToken(for: "lib1", credential: "H1", principal: "legacy")
+        #expect(!(await store.isValid(t, for: "lib1", currentCredential: nil, principal: "legacy")))
     }
 
     /// G25d: 別ライブラリのトークンは、たまたま同じ世代文字列でも通らない。
     @Test func libraryTokenIsScopedToItsLibrary() async throws {
         let store = LibraryTokenStore()
-        let t = await store.issueToken(for: "lib1", credential: "H1")
-        #expect(!(await store.isValid(t, for: "lib2", currentCredential: "H1")))
+        let t = await store.issueToken(for: "lib1", credential: "H1", principal: "legacy")
+        #expect(!(await store.isValid(t, for: "lib2", currentCredential: "H1", principal: "legacy")))
     }
 
     /// #2a: グラントの scope 外のライブラリに対する unlock は 404（既存/未存在の判別を与えない）。

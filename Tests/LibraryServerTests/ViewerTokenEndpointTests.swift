@@ -196,16 +196,16 @@ struct ViewerTokenEndpointTests {
     /// I-1: 書庫トークンが発行時に認証した世代を返す（現在の世代とは比べない）。
     @Test func libraryTokenStoreReturnsTheVerifiedCredential() async throws {
         let tokens = LibraryTokenStore()
-        let t = await tokens.issueToken(for: "lib1", credential: "H1")
-        #expect(await tokens.credential(for: t, libraryUUID: "lib1") == "H1")
-        #expect(await tokens.credential(for: t, libraryUUID: "lib2") == nil)
-        #expect(await tokens.credential(for: "unknown", libraryUUID: "lib1") == nil)
+        let t = await tokens.issueToken(for: "lib1", credential: "H1", principal: "legacy")
+        #expect(await tokens.credential(for: t, libraryUUID: "lib1", principal: "legacy") == "H1")
+        #expect(await tokens.credential(for: t, libraryUUID: "lib2", principal: "legacy") == nil)
+        #expect(await tokens.credential(for: "unknown", libraryUUID: "lib1", principal: "legacy") == nil)
         let now = ManualNow()
         let short = LibraryTokenStore(ttl: .milliseconds(20), now: { now() })
-        let t2 = await short.issueToken(for: "lib1", credential: "H1")
-        #expect(await short.credential(for: t2, libraryUUID: "lib1") == "H1")
+        let t2 = await short.issueToken(for: "lib1", credential: "H1", principal: "legacy")
+        #expect(await short.credential(for: t2, libraryUUID: "lib1", principal: "legacy") == "H1")
         now.advance(by: .milliseconds(80))
-        #expect(await short.credential(for: t2, libraryUUID: "lib1") == nil)
+        #expect(await short.credential(for: t2, libraryUUID: "lib1", principal: "legacy") == nil)
     }
 
     @Test func viewerTokenCannotIssueAnother() async throws {

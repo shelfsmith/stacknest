@@ -13,6 +13,8 @@ actor LibraryTokenStore {
     private struct Entry {
         let libraryUUID: String
         let credential: String
+        /// 解錠した主体（grant の id。固定トークンの接続は `"legacy"`）。別の主体の接続では使えない。
+        let principal: String
         let expiresAt: ContinuousClock.Instant
     }
     private var tokens: [String: Entry] = [:]   // token -> entry
@@ -27,26 +29,30 @@ actor LibraryTokenStore {
     }
 
     /// G25d: `credential` には**認証に使った世代**を渡すこと（現在値ではない）。
-    func issueToken(for libraryUUID: String, credential: String) -> String {
+    /// `principal` は解錠した接続の主体（`context.grantID`）。鍵はこの主体の接続でだけ通る。
+    func issueToken(for libraryUUID: String, credential: String, principal: String) -> String {
         tokens = tokens.filter { $0.value.expiresAt > now() }   // 期限切れ掃除
         let token = UUID().uuidString + "-" + UUID().uuidString
-        tokens[token] = Entry(libraryUUID: libraryUUID, credential: credential, expiresAt: now() + ttl)
+        tokens[token] = Entry(libraryUUID: libraryUUID, credential: credential, principal: principal,
+                              expiresAt: now() + ttl)
         return token
     }
 
     /// G25d: `currentCredential` は**利用時点の**ロックハッシュ。発行時の世代と一致しなければ無効。
     /// パスワードが変更（または解除）された時点で、発行済みトークンは自動的に失効する。
-    func isValid(_ token: String, for libraryUUID: String, currentCredential: String?) -> Bool {
-        guard let e = tokens[token], e.libraryUUID == libraryUUID else { return false }
+    /// `principal` が発行時の主体と違えば無効。
+    func isValid(_ token: String, for libraryUUID: String, currentCredential: String?, principal: String) -> Bool {
+        guard let e = tokens[token], e.libraryUUID == libraryUUID, e.principal == principal else { return false }
         guard let current = currentCredential, current == e.credential else { return false }
         return e.expiresAt > now()
     }
 
-    /// G60: 有効なトークン（期限内・同じ書庫）が**発行時に認証した世代**を返す。未知・期限切れ・別の書庫は nil。
+    /// G60: 有効なトークン（期限内・同じ書庫・同じ主体）が**発行時に認証した世代**を返す。未知・期限切れ・別の書庫・別の主体は nil。
     /// 現在の世代とは比べない。呼び出し側は `LibraryResolver.resolve` で現行と一致することを確かめた後に、
     /// この「検証した値」を使う（現在値を読み直すと、間のパスワード変更をすり抜ける）。
-    func credential(for token: String, libraryUUID: String) -> String? {
-        guard let e = tokens[token], e.libraryUUID == libraryUUID, e.expiresAt > now() else { return nil }
+    func credential(for token: String, libraryUUID: String, principal: String) -> String? {
+        guard let e = tokens[token], e.libraryUUID == libraryUUID, e.principal == principal,
+              e.expiresAt > now() else { return nil }
         return e.credential
     }
 }
@@ -79,7 +85,9 @@ struct LibraryResolver: Sendable {
     /// 施錠の状態を読めない → LibraryAccessError.unavailable（503）。
     /// G62（spec §6.2）: 施錠の有無はスナップショットの `isLocked` ではなく **DB から 1 回読んだ値**で決め、
     /// 照合にもその値を使う（検証した値を使う規則・G25d）。返す書庫の `isLocked` はこの判定の結果にする。
-    func resolve(uuid: String, libraryToken: String?, scope: GrantScope = .all,
+    /// `scope`・`principal` は接続のもの（`context.scope`・`context.grantID`）を必ず渡す（既定値は持たない）。
+    /// 書庫の鍵が別の主体のものなら、鍵が無いのと同じく `LibraryAccessError.locked`。
+    func resolve(uuid: String, libraryToken: String?, scope: GrantScope, principal: String,
                  viewerAccess: ViewerBookAccess? = nil) async throws -> ServedLibrary? {
         guard scope.allows(uuid) else { return nil }
         guard let lib = await dataSource.servedLibraries().first(where: { $0.uuid == uuid }) else {
@@ -99,7 +107,8 @@ struct LibraryResolver: Sendable {
             } else {
                 // G25d: 発行時に認証した世代が今も現行であることを要求する。
                 guard let t = libraryToken,
-                      await tokenStore.isValid(t, for: uuid, currentCredential: credential) else {
+                      await tokenStore.isValid(t, for: uuid, currentCredential: credential,
+                                              principal: principal) else {
                     throw LibraryAccessError.locked
                 }
             }

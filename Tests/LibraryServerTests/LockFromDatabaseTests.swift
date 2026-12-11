@@ -97,10 +97,10 @@ struct LockFromDatabaseTests {
         let resolver = LibraryResolver(dataSource: StaticLibraryDataSource(libraries: [a, b]), tokenStore: store)
 
         let credential = try #require(try a.readLockCredential())
-        let token = await store.issueToken(for: a.uuid, credential: credential)
-        let resolvedA = try #require(try await resolver.resolve(uuid: a.uuid, libraryToken: token))
+        let token = await store.issueToken(for: a.uuid, credential: credential, principal: "legacy")
+        let resolvedA = try #require(try await resolver.resolve(uuid: a.uuid, libraryToken: token, scope: .all, principal: "legacy"))
         #expect(resolvedA.isLocked == true)
-        let resolvedB = try #require(try await resolver.resolve(uuid: b.uuid, libraryToken: nil))
+        let resolvedB = try #require(try await resolver.resolve(uuid: b.uuid, libraryToken: nil, scope: .all, principal: "legacy"))
         #expect(resolvedB.isLocked == false)
     }
 
@@ -113,14 +113,14 @@ struct LockFromDatabaseTests {
 
         let good = ViewerBookAccess(libraryUUID: lib.uuid, bookID: 1,
                                     lockFingerprint: ViewerTokenStore.lockFingerprint(for: credential))
-        let resolved = try #require(try await resolver.resolve(uuid: lib.uuid, libraryToken: nil, viewerAccess: good))
+        let resolved = try #require(try await resolver.resolve(uuid: lib.uuid, libraryToken: nil, scope: .all, principal: "legacy", viewerAccess: good))
         #expect(resolved.isLocked == true)
 
         let stalePrint = ViewerBookAccess(libraryUUID: lib.uuid, bookID: 1,
                                           lockFingerprint: ViewerTokenStore.lockFingerprint(for: "another-hash"))
         // 施錠の門で断る（.locked）。DB は開いているので .unavailable（503）ではない。
         await #expect(throws: LibraryAccessError.locked) {
-            _ = try await resolver.resolve(uuid: lib.uuid, libraryToken: nil, viewerAccess: stalePrint)
+            _ = try await resolver.resolve(uuid: lib.uuid, libraryToken: nil, scope: .all, principal: "legacy", viewerAccess: stalePrint)
         }
     }
 

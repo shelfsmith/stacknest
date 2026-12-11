@@ -691,7 +691,9 @@ public struct LibraryServerCore: Sendable {
             let credential = lib.verifiedCredential(for: body.password)
             await unlockRateLimiter.finishAttempt(uuid, principal: principal, success: credential != nil)
             guard let credential else { throw HTTPError(.forbidden) }
-            return UnlockReply(libraryToken: await tokenStore.issueToken(for: uuid, credential: credential))
+            // 鍵は解錠した主体（grant）に結び付ける。別の grant の接続では施錠の 403 になる。
+            let issued = await tokenStore.issueToken(for: uuid, credential: credential, principal: principal)
+            return UnlockReply(libraryToken: issued)
         }
         // books 一覧（ページング・検索・ソート・進行状況・scope/filter/browse）。ロック庫は X-Library-Token 必須。
         api.get("libraries/:lib/books") { request, context in
@@ -2249,7 +2251,8 @@ public struct LibraryServerCore: Sendable {
             let lockCredential: String?
             if lib.isLocked {
                 guard let presented = libraryToken(from: request),
-                      let verified = await tokenStore.credential(for: presented, libraryUUID: lib.uuid) else {
+                      let verified = await tokenStore.credential(for: presented, libraryUUID: lib.uuid,
+                                                                 principal: context.grantID) else {
                     throw LibraryAccessError.locked
                 }
                 lockCredential = verified
@@ -2551,7 +2554,8 @@ public struct LibraryServerCore: Sendable {
                 // CLI/MCP からは解錠しようがない（トークンを持っていても断られる）。
                 _ = try await resolver.resolve(uuid: uuid,
                                                libraryToken: libraryToken(from: request),
-                                               scope: context.scope)
+                                               scope: context.scope,
+                                               principal: context.grantID)
                 let body = try await request.decode(as: RenameFilesRequest.self, context: context)
                 // presetID と format の同時指定は弾く。片方を黙って無視すると
                 // 「指定したはずの書式と違う名前が付いた」に化ける。

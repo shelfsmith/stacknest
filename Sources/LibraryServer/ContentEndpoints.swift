@@ -171,7 +171,7 @@ extension LibraryResolver {
         }
         guard let lib = try await resolve(
             uuid: uuid, libraryToken: libraryToken(from: request), scope: context.scope,
-            viewerAccess: viewerAccess
+            principal: context.grantID, viewerAccess: viewerAccess
         ) else { throw HTTPError(.notFound) }
         let id = try context.parameters.require("id", as: Int.self)
         guard let row = try lib.db.fetchBook(id: id) else { throw HTTPError(.notFound) }
@@ -190,7 +190,8 @@ extension LibraryResolver {
     ) async throws -> ServedLibrary {
         let uuid = try context.parameters.require("lib")
         guard let lib = try await resolve(
-            uuid: uuid, libraryToken: libraryToken(from: request), scope: context.scope
+            uuid: uuid, libraryToken: libraryToken(from: request), scope: context.scope,
+            principal: context.grantID
         ) else { throw HTTPError(.notFound) }
         return lib
     }

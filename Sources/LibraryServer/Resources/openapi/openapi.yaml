@@ -69,6 +69,7 @@ components:
         ロック庫へのアクセスに必要な短命トークン。
         `POST /libraries/{lib}/unlock` で取得し、ヘッダ `X-Library-Token` で渡す（クエリでは受けない）。
         有効期間は発行から 24 時間（使っても延びない）。サーバの再起動、またはその書庫のパスワードの変更・解除で失効する。
+        鍵は解錠した呼び手（grant）に結び付く。別の grant の鍵と組で渡すと、鍵が無いときと同じく 403 とヘッダ `X-Library-Locked: 1` を返す。
 
   responses:
     Unauthorized:
@@ -76,7 +77,7 @@ components:
     Forbidden:
       description: 鍵の tier が足りない（中継の道では、中継の鍵でない）
     LibraryLocked:
-      description: 施錠した書庫に、書庫の鍵（`X-Library-Token` ヘッダ）なしで来た
+      description: 施錠した書庫に、書庫の鍵（`X-Library-Token` ヘッダ）なしで来た（別の grant が解錠した鍵を含む）
       headers:
         X-Library-Locked:
           description: 施錠による拒否のとき `1`
@@ -1702,6 +1703,7 @@ paths:
         取得したトークンをヘッダ `X-Library-Token` で渡すと、ロック庫の API にアクセスできる（クエリでは受けない）。
         トークンの有効期間は発行から 24 時間で、使っても延びない。
         サーバの再起動、またはその書庫のパスワードの変更・解除でも失効する（securitySchemes の `libraryToken` と同じ）。
+        トークンは解錠した呼び手（grant）でだけ使える。別の grant の鍵と組で渡すと 403 とヘッダ `X-Library-Locked: 1` を返す。
         施錠の状態を書庫の DB から読めない（書庫を閉じた直後）ときは、パスワードを照らさずに 503 を返す（失敗の回数にも数えない）。
         失敗は書庫と呼び手（grant）の組ごとに数える。5 回続けて失敗すると、しばらく 429 を返す（正しいパスワードでも）。
         この締め出しの長さは 30 秒から始まり、締め出しが繰り返されるたびに倍になって 300 秒で止まる。
