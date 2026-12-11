@@ -457,6 +457,54 @@ struct FinderTagSyncStartOutcomeTests {
         #expect(reply.field == "genre")
     }
 
+    /// 施錠したまま開いた庫の状態（保存された項目はあるが、画面の値は読み込まれていない）を作る。
+    @MainActor
+    private func makeLockedOpenState(persistedField: String) throws -> (AppState, String) {
+        let (state, uuid) = try makeLockedState()
+        let db = try #require(state.database)
+        try FinderTagSyncSetting.update(db, to: persistedField)
+        state.finderTagSyncField = nil
+        return (state, uuid)
+    }
+
+    /// 施錠したまま開いた庫でも、ローカルの口の状態は保存された項目を返し、同期は始めない。
+    @Test("施錠したまま開いた庫の状態の応答は保存された項目を返す")
+    @MainActor
+    func localStatusReadsThePersistedFieldWhenOpenedLocked() throws {
+        let (state, uuid) = try makeLockedOpenState(persistedField: "keyword_b")
+        AppState.activeInstances.add(state)
+        defer { AppState.activeInstances.remove(state) }
+        let reply = try #require(LocalControlController.finderTagSyncStatus(uuid: uuid))
+        #expect(reply.field == "keyword_b")
+        #expect(state.isFinderTagSyncRunning == false, "状態を読むだけでは同期を始めない")
+        #expect(state.finderTagSyncTask == nil)
+    }
+
+    /// 施錠したまま開いた庫でも、ローカルの口の再照合は保存された項目で始まる（.noField にならない）。
+    @Test("施錠したまま開いた庫の再照合は保存された項目で始まる")
+    @MainActor
+    func localResyncReadsThePersistedFieldWhenOpenedLocked() async throws {
+        let (state, uuid) = try makeLockedOpenState(persistedField: "genre")
+        AppState.activeInstances.add(state)
+        defer { AppState.activeInstances.remove(state) }
+        let reply = try #require(await LocalControlController.resyncFinderTags(uuid: uuid))
+        #expect(reply.status == FinderTagSyncStart.started.rawValue)
+        #expect(reply.field == "genre")
+    }
+
+    /// 画面の値を読み込む入口は、すでに値があれば上書きせず、同期も始めない。
+    @Test("項目の読み込みは既存の値を上書きせず同期を始めない")
+    @MainActor
+    func loadingTheFieldKeepsAnExistingValue() throws {
+        let (state, _) = try makeLockedOpenState(persistedField: "genre")
+        state.loadFinderTagSyncFieldIfNeeded()
+        #expect(state.finderTagSyncField == "genre")
+        #expect(state.isFinderTagSyncRunning == false)
+        state.finderTagSyncField = "neta"
+        state.loadFinderTagSyncFieldIfNeeded()
+        #expect(state.finderTagSyncField == "neta")
+    }
+
     /// 始まったら、終わったときに結果が渡ること。
     /// **本が 0 冊の庫**を使う ―― ボリュームが 1 つも導出されないので `mdfind` に触れず、
     /// 実マシンの Spotlight 状態に左右されずに完了まで走らせられる。

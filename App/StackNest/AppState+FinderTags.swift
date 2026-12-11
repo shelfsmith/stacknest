@@ -44,6 +44,15 @@ extension AppState {
         startFinderTagSync(trigger: .libraryOpened)
     }
 
+    /// 保存された同期対象の項目を、画面の値がまだ無いときだけ読み込む。**同期は始めない。**
+    /// 施錠したまま開いた庫は `loadFinderTagSyncSettingAndSyncOnce` を解錠まで呼ばないので、
+    /// 画面の値は nil のまま残る。サーバの施錠の門を通った後のローカルの口（状態・再照合）が、
+    /// 項目を読む前にこれを呼ぶ。庫が開いていなければ何もしない。
+    func loadFinderTagSyncFieldIfNeeded() {
+        guard finderTagSyncField == nil, let db = database else { return }
+        finderTagSyncField = FinderTagSyncSetting.current(db)
+    }
+
     /// 同期対象の項目を変更する（`nil` = 同期しない）。
     /// **前回同期値の全消しは `FinderTagSyncSetting.update` の中で行う**（そこが唯一の窓口）。
     /// ★ **`async` なのは、走行中の同期が本当に止まるのを待つため**（Codex 6 巡目）。

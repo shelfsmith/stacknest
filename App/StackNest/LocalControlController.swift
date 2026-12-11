@@ -502,10 +502,13 @@ final class LocalControlController {
     /// はアプリ側にしか無い状態で、別経路で再現しようとすると必ずずれる。
     /// `locked` は互換のために残す項目で、常に false。ここに来るのはルート側
     /// （LibraryServerCore.swift の resolver.resolve）で施錠の門を通った要求だけなので、
-    /// 画面の解錠の状態（`needsUnlock`）は映さない。
+    /// 画面の解錠の状態（`needsUnlock`）は映さない。施錠したまま開いた庫は、保存された項目を
+    /// ここで読み込む（`loadFinderTagSyncFieldIfNeeded`。同期は始めない）。
     @MainActor
     static func finderTagSyncStatus(uuid: String) -> FinderTagSyncStatusReply? {
         guard let state = appState(libraryUUID: uuid) else { return nil }
+        // A library opened locked has not read its saved field yet; read it without starting a sync.
+        state.loadFinderTagSyncFieldIfNeeded()
         return FinderTagSyncStatusReply(field: state.finderTagSyncField,
                                         running: state.isFinderTagSyncRunning,
                                         locked: false)
@@ -537,6 +540,7 @@ final class LocalControlController {
     @MainActor
     static func resyncFinderTags(uuid: String) async -> FinderTagResyncReply? {
         guard let state = appState(libraryUUID: uuid) else { return nil }
+        state.loadFinderTagSyncFieldIfNeeded()
         let field = state.finderTagSyncField
         return await withCheckedContinuation { continuation in
             let start = state.startFinderTagSync(trigger: .manual, lockAlreadyVerified: true) { outcome in
