@@ -192,6 +192,17 @@ final class RemoteMaintenanceStatusStub: URLProtocol, @unchecked Sendable {
         get { lock.withLock { storedStatusHits } }
         set { lock.withLock { storedStatusHits = newValue } }
     }
+    /// `GET /libraries` に返す書庫（nil なら 500）と、その取得の回数。
+    nonisolated(unsafe) private static var storedListed: LibraryDTO?
+    nonisolated(unsafe) private static var storedLibrariesHits = 0
+    static var listed: LibraryDTO? {
+        get { lock.withLock { storedListed } }
+        set { lock.withLock { storedListed = newValue } }
+    }
+    static var librariesHits: Int {
+        get { lock.withLock { storedLibrariesHits } }
+        set { lock.withLock { storedLibrariesHits = newValue } }
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -206,6 +217,14 @@ final class RemoteMaintenanceStatusStub: URLProtocol, @unchecked Sendable {
                 MaintenanceStatusReply(running: true, job: "complete-metadata", done: 3, total: 10, startedAt: 1))
         } else if url.path.hasSuffix("/maintenance/complete-metadata") {
             status = 202
+        } else if url.path.hasSuffix("/api/v1/libraries") {
+            Self.lock.withLock { Self.storedLibrariesHits += 1 }
+            if let listed = Self.listed {
+                status = 200
+                body = try! JSONEncoder().encode([listed])
+            } else {
+                status = 500
+            }
         }
         let resp = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
                                    headerFields: ["Content-Type": "application/json"])!
@@ -228,6 +247,8 @@ final class RemoteLockedMaintenanceTests {
 
     private func makeState(locked: Bool) -> RemoteLibraryState {
         RemoteMaintenanceStatusStub.statusHits = 0
+        RemoteMaintenanceStatusStub.librariesHits = 0
+        RemoteMaintenanceStatusStub.listed = nil
         let cfg = URLSessionConfiguration.ephemeral
         cfg.protocolClasses = [RemoteMaintenanceStatusStub.self]
         let client = RemoteLibraryClient(baseURL: URL(string: "http://127.0.0.1:1/")!, deviceToken: "device",
@@ -283,6 +304,54 @@ final class RemoteLockedMaintenanceTests {
         let s = makeState(locked: false)
         await s.runCompleteMetadata()
         s.presentRemoteError(.libraryLocked)
+        s.handleLiveEvent(.maintenanceFinished(library: s.libraryUUID, job: "complete-metadata", outcome: "done", count: 0))
+        #expect(s.maintenanceResult == String(localized: "メンテナンスが終わりました"))
+    }
+
+    /// 書庫の一覧の取得が 1 回終わるまで待つ。
+    private func waitForLockRefresh(_ s: RemoteLibraryState, hits: Int = 1) async {
+        await waitFor { RemoteMaintenanceStatusStub.librariesHits >= hits && !s.isLockStateRefreshInFlight }
+    }
+
+    /// 別の場所で施錠が解かれたら、設定の変化のイベントで書庫の一覧から読み直し、完了の文に件数を出す。
+    @Test func settingsChangeClearsLockWhenServerReportsUnlocked() async {
+        let s = makeState(locked: true)
+        RemoteMaintenanceStatusStub.listed = LibraryDTO(id: s.libraryUUID, name: "テスト", locked: false, bookCount: 3)
+        s.handleLiveEvent(.settingsChanged(library: s.libraryUUID))
+        await waitForLockRefresh(s)
+        await s.runCompleteMetadata()
+        s.handleLiveEvent(.maintenanceFinished(library: s.libraryUUID, job: "complete-metadata", outcome: "done", count: 4))
+        #expect(s.maintenanceResult == String(localized: "\(4) 件を更新しました"))
+    }
+
+    /// 別の場所で施錠されたら、設定の変化のイベントで読み直し、完了の文から件数を外す。
+    @Test func settingsChangeSetsLockWhenServerReportsLocked() async {
+        let s = makeState(locked: false)
+        RemoteMaintenanceStatusStub.listed = LibraryDTO(id: s.libraryUUID, name: "テスト", locked: true, bookCount: 0)
+        s.handleLiveEvent(.settingsChanged(library: s.libraryUUID))
+        await waitForLockRefresh(s)
+        await s.runCompleteMetadata()
+        s.handleLiveEvent(.maintenanceFinished(library: s.libraryUUID, job: "complete-metadata", outcome: "done", count: 0))
+        #expect(s.maintenanceResult == String(localized: "メンテナンスが終わりました"))
+    }
+
+    /// つなぎ直したときも書庫の一覧から読み直す。
+    @Test func reconnectRefreshesLockState() async {
+        let s = makeState(locked: true)
+        RemoteMaintenanceStatusStub.listed = LibraryDTO(id: s.libraryUUID, name: "テスト", locked: false, bookCount: 3)
+        s.handleLiveEvent(.connected)
+        await waitForLockRefresh(s)
+        await s.runCompleteMetadata()
+        s.handleLiveEvent(.maintenanceFinished(library: s.libraryUUID, job: "complete-metadata", outcome: "done", count: 2))
+        #expect(s.maintenanceResult == String(localized: "\(2) 件を更新しました"))
+    }
+
+    /// 一覧が取れなければ、施錠の状態は変えない。
+    @Test func failedRefreshKeepsLockState() async {
+        let s = makeState(locked: true)
+        s.handleLiveEvent(.settingsChanged(library: s.libraryUUID))
+        await waitForLockRefresh(s)
+        await s.runCompleteMetadata()
         s.handleLiveEvent(.maintenanceFinished(library: s.libraryUUID, job: "complete-metadata", outcome: "done", count: 0))
         #expect(s.maintenanceResult == String(localized: "メンテナンスが終わりました"))
     }

@@ -1518,10 +1518,29 @@ final class RemoteLibraryState {
     /// 書庫に施錠が掛かっているか（解錠したかは問わない）。サーバは施錠した書庫の保守のイベントの数を 0 にして
     /// 送るので、これが true の間は進み具合を maintenance/status から取り、完了の文に件数を出さない。
     /// 窓を開いたときの `locked` から始め、この窓で施錠を設定・解除したら付け替える。
+    /// 別のクライアントの変更は、設定の変化のイベントとつなぎ直しのときに書庫の一覧から読み直す。
     @ObservationIgnored private var lockIsSet: Bool
+    /// 書庫の一覧から施錠の状態を読み直している途中か・その間に次の読み直しが求められたか（取得を 1 本に絞る）。
+    @ObservationIgnored private(set) var isLockStateRefreshInFlight = false
+    @ObservationIgnored private var lockStateNeedsRefetch = false
     /// maintenance/status の取得が進行中か・その間に次の進み具合のイベントが届いたか（取得を 1 本に絞る）。
     @ObservationIgnored private var maintenanceStatusFetchInFlight = false
     @ObservationIgnored private var maintenanceStatusNeedsRefetch = false
+
+    /// 書庫の一覧（`GET /libraries`）から、この書庫に施錠が掛かっているかを読み直して `lockIsSet` に入れる。
+    /// 別のクライアントが施錠を設定・解除したとき（設定の変化のイベント）と、つなぎ直したときに呼ぶ。
+    /// 取得は 1 本だけにし、その間に求められた分は終わってから 1 回取り直す。取れなければ変えない。
+    private func refreshLockStateFromServer() async {
+        if isLockStateRefreshInFlight { lockStateNeedsRefetch = true; return }
+        isLockStateRefreshInFlight = true
+        defer { isLockStateRefreshInFlight = false }
+        repeat {
+            lockStateNeedsRefetch = false
+            guard let libraries = try? await client.listLibraries(),
+                  let entry = libraries.first(where: { $0.id == libraryUUID }) else { return }
+            lockIsSet = entry.locked
+        } while lockStateNeedsRefetch
+    }
 
     /// 施錠した書庫の保守の進み具合を maintenance/status から取って `maintenanceJob` に入れる。
     /// 進み具合のイベントは本ごとに届きうるので、取得は 1 本だけにし、その間に届いた分は終わってから 1 回取り直す。
@@ -3147,6 +3166,8 @@ final class RemoteLibraryState {
             Task { await liveReload() }                  // 位置保持（reconnect で先頭に戻さない）
             Task { await refreshCounts() }
             Task { await refreshFavoriteIDs() }
+            // 切断中に別のクライアントが施錠を変えたかもしれないので読み直す。
+            Task { await refreshLockStateFromServer() }
         case .bookChanged(_, let bookID):
             // setRating/setUnseen と同一の反映イディオム（単一本 GET は無い・progress 非 publish で低頻度）。
             pendingLiveReload = true
@@ -3159,6 +3180,8 @@ final class RemoteLibraryState {
             Task { await refreshFavoriteIDs() }
         case .settingsChanged:
             pendingLiveStampReload = true
+            // 施錠の設定・解除も設定の変化として届く。保守の表示が使う `lockIsSet` を読み直す。
+            Task { await refreshLockStateFromServer() }
         case .maintenanceProgress(_, let job, let done, let total):
             // maintenanceActive ゲート: サーバは progress を fire-and-forget Task で emit するため、
             // まれに finished の後に届く（順序保証なし）。ゲートが false（未実行 or 完了済み）の間は無視し、
