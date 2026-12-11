@@ -40,6 +40,30 @@ struct TokenIssueLimitTests {
         #expect(await store.resolve(other) == "GB")
     }
 
+    /// 固定トークンの接続（どれも `legacy`）は、どの固定トークンかで分けて数える。
+    @Test func fixedTokenSessionsAreCountedPerToken() async {
+        let store = SessionTokenStore(ttl: .seconds(600))
+        let fromEdit = await store.issue(grantToken: "EDIT", grantID: "legacy")
+        var fromRead: [String] = []
+        for _ in 0...SessionTokenStore.maxTokensPerGrant {
+            fromRead.append(await store.issue(grantToken: "READ", grantID: "legacy"))
+        }
+        #expect(await store.resolve(fromEdit) == "EDIT")
+        #expect(await store.resolve(fromRead[0]) == nil)
+        #expect(await store.resolve(fromRead[1]) == "READ")
+    }
+
+    /// 組の名前に鍵の平文を使わない。grant の id と固定トークンの組は混ざらない。
+    @Test func sessionBucketDoesNotContainTheToken() {
+        let fixed = SessionTokenStore.bucket(grantToken: "SECRET-READ", grantID: "legacy")
+        #expect(!fixed.contains("SECRET-READ"))
+        #expect(fixed != SessionTokenStore.bucket(grantToken: "SECRET-EDIT", grantID: "legacy"))
+        #expect(SessionTokenStore.bucket(grantToken: "X", grantID: "ga")
+                == SessionTokenStore.bucket(grantToken: "Y", grantID: "ga"))
+        #expect(SessionTokenStore.bucket(grantToken: "X", grantID: "legacy")
+                != SessionTokenStore.bucket(grantToken: "X", grantID: "ga"))
+    }
+
     /// `POST /api/v1/session` は、接続の grant ごとに数える。
     @Test func sessionEndpointCountsPerConnectionGrant() async throws {
         let epoch = Date(timeIntervalSince1970: 0)

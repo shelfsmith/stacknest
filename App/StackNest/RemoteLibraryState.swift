@@ -2407,8 +2407,8 @@ final class RemoteLibraryState {
     /// 失敗したら内蔵ビューア。
     ///
     /// 参照ファイルの経路は `ViewerWindowRegistry` を通さない（外部ビューアの窓は StackNest が持たない）。
-    /// 素早く 2 回開くとトークンを 2 枚出してビューアを 2 回起動するが、古い方は期限まで有効なだけで
-    /// 害は無いので許容する（計画レビュー M-4）。
+    /// 素早く 2 回開くとトークンを 2 枚出してビューアを 2 回起動するが、古い方は期限まで（または発行数の上限で
+    /// 古いものから消えるまで）有効なだけで害は無いので許容する（計画レビュー M-4）。
     func openByReference(book: BookListItemDTO, resumeDirect: Bool, handedManifest: ManifestDTO?) async {
         // 続きのページは内蔵と同じ解決（ダウンロード済みの本をオフラインで先へ読んでいても、サーバを巻き戻さない）。
         // ダウンロード済みのコピーがあるかもここで見る（下の manifest の待ちに使う）。

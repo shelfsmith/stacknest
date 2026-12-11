@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Foundation
+import AppCore
 
 /// G23 (#9/#10): イベントの購読（`GET /api/v1/events`）のクエリに載せる短命トークン。
 ///
@@ -11,8 +12,8 @@ import Foundation
 actor SessionTokenStore {
     private struct Entry {
         let grantToken: String
-        /// 発行した接続の grant の id（固定トークンの接続は `"legacy"`）。上限はこの id ごとに数える。
-        let grantID: String
+        /// 上限を数える組（`bucket(grantToken:grantID:)`）。
+        let bucket: String
         /// 発行の順番（大きいほど新しい）。上限を超えたときに古いものから消すのに使う。
         let sequence: UInt64
         let expiresAt: ContinuousClock.Instant
@@ -32,24 +33,33 @@ actor SessionTokenStore {
         self.now = now
     }
 
-    /// 1 つの grant が同時に持てるセッションの鍵の数。超えて発行したら、その grant のいちばん古い鍵を消す。
+    /// 1 つの grant（固定トークンの接続は 1 つの固定トークン）が同時に持てるセッションの鍵の数。
+    /// 超えて発行したら、その組のいちばん古い鍵を消す。
     static let maxTokensPerGrant = 128
 
     /// grant token に対する短命トークンを発行する。`grantID` は発行した接続の grant の id（`context.grantID`）。
     func issue(grantToken: String, grantID: String) -> String {
         entries = entries.filter { $0.value.expiresAt > now() }   // 期限切れ掃除
         let token = UUID().uuidString + "-" + UUID().uuidString
-        entries[token] = Entry(grantToken: grantToken, grantID: grantID, sequence: nextSequence,
+        let bucket = Self.bucket(grantToken: grantToken, grantID: grantID)
+        entries[token] = Entry(grantToken: grantToken, bucket: bucket, sequence: nextSequence,
                                expiresAt: now() + ttl)
         nextSequence += 1
-        // Keep only the newest tokens of this grant.
-        let ofGrant = entries.filter { $0.value.grantID == grantID }
+        // Keep only the newest tokens of this bucket.
+        let ofGrant = entries.filter { $0.value.bucket == bucket }
         if ofGrant.count > Self.maxTokensPerGrant {
             let oldest = ofGrant.sorted { $0.value.sequence < $1.value.sequence }
                 .prefix(ofGrant.count - Self.maxTokensPerGrant)
             for (key, _) in oldest { entries.removeValue(forKey: key) }
         }
         return token
+    }
+
+    /// 上限を数える組。grant の接続は grant の id。固定トークンの接続（`"legacy"`）は、どの固定トークンかで
+    /// 分ける（読み取りの鍵の発行が編集の鍵のセッションを押し出さないように）。鍵の平文ではなく、ハッシュの先頭を使う。
+    static func bucket(grantToken: String, grantID: String) -> String {
+        guard grantID == "legacy" else { return "grant:" + grantID }
+        return "legacy:" + ViewerTokenStore.hash(grantToken).prefix(16)
     }
 
     /// 有効なら元の grant token を返す。期限切れ／未知は nil。

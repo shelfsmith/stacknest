@@ -89,7 +89,8 @@ public enum ViewerTokenLookup: Sendable, Equatable {
 ///
 /// - 保存はハッシュだけ。UserDefaults のキー `viewer_tokens` に JSON で置き、再起動後も有効。
 /// - 有効期限は 30 日。同じ本を開き直すたびに新しいトークンを出す。古いものは期限まで有効だが、
-///   単位ごと（`maxTokensPerUnit`）と全体（`maxTokens`）の数を超えたら古いものから消す。
+///   単位ごと（`maxTokensPerUnit`）・発行者ごと（`maxTokensPerPrincipal`）・全体（`maxTokens`）の数を
+///   超えたら古いものから消す。
 /// - 期限切れは、発行のたびと起動時（`pruneExpired`）に掃除する。
 ///
 /// 共有サーバ・127.0.0.1 の口・アプリの直接発行が**同じインスタンス（`shared`）**を使う。
@@ -106,15 +107,30 @@ public final class ViewerTokenStore: @unchecked Sendable {
     /// 超えて発行したら、その単位のいちばん古い鍵を消す。中継の鍵は書庫・本が見張りの値で共通なので、
     /// 中継ごとに別の単位になり、実質は全体の上限だけが掛かる。
     public static let maxTokensPerUnit = 8
-    /// 保存先全体で持てる鍵の数。超えて発行したら、全体でいちばん古い鍵を消す。
-    public static let maxTokens = 512
+    /// 1 つの発行者（発行した口と発行した grant の組。中継の鍵はそれだけで別の組）が、すべての本を通して
+    /// 同時に持てる鍵の数。超えて発行したら、その発行者のいちばん古い鍵を消す（ほかの発行者の鍵は消さない）。
+    public static let maxTokensPerPrincipal = 128
+    /// 保存先全体で持てる鍵の数（多くの発行者が埋めたときの歯止め）。超えて発行したら、全体でいちばん古い鍵を消す。
+    public static let maxTokens = 1024
 
     private let lock = NSLock()
     private let defaults: UserDefaults
     private var records: [ViewerTokenRecord]
+    private let unitLimit: Int
+    private let principalLimit: Int
+    private let totalLimit: Int
 
-    public init(defaults: UserDefaults = .standard) {
+    public convenience init(defaults: UserDefaults = .standard) {
+        self.init(defaults: defaults, maxTokensPerUnit: Self.maxTokensPerUnit,
+                  maxTokensPerPrincipal: Self.maxTokensPerPrincipal, maxTokens: Self.maxTokens)
+    }
+
+    /// 上限を差し替える（試験用。本番は既定の値を使う）。
+    init(defaults: UserDefaults, maxTokensPerUnit: Int, maxTokensPerPrincipal: Int, maxTokens: Int) {
         self.defaults = defaults
+        self.unitLimit = maxTokensPerUnit
+        self.principalLimit = maxTokensPerPrincipal
+        self.totalLimit = maxTokens
         if let data = defaults.data(forKey: Self.defaultsKey),
            let decoded = try? JSONDecoder().decode([ViewerTokenRecord].self, from: data) {
             records = decoded
@@ -160,15 +176,12 @@ public final class ViewerTokenStore: @unchecked Sendable {
             records.removeAll { $0.expiresAt <= now }
             // `records` is kept in issue order, so the front is the oldest.
             let unit = Self.unit(of: record)
-            let inUnit = records.indices.filter { Self.unit(of: records[$0]) == unit }
-            let excess = inUnit.count + 1 - Self.maxTokensPerUnit
-            if excess > 0 {
-                let drop = Set(inUnit.prefix(excess))
-                records = records.indices.filter { !drop.contains($0) }.map { records[$0] }
-            }
+            dropOldestLocked(keeping: unitLimit - 1) { Self.unit(of: $0) == unit }
+            let principal = Self.principal(of: record)
+            dropOldestLocked(keeping: principalLimit - 1) { Self.principal(of: $0) == principal }
             records.append(record)
-            if records.count > Self.maxTokens {
-                records.removeFirst(records.count - Self.maxTokens)
+            if records.count > totalLimit {
+                records.removeFirst(records.count - totalLimit)
             }
             persistLocked()
         }
@@ -257,6 +270,27 @@ public final class ViewerTokenStore: @unchecked Sendable {
     private static func unit(of record: ViewerTokenRecord) -> Unit {
         Unit(issuer: record.issuer, grantID: record.issuedByGrantID, libraryUUID: record.libraryUUID,
              bookID: record.bookID, relayID: record.relayID)
+    }
+
+    /// 発行者ごとの上限を数える単位。中継の鍵は、同じ口の本の鍵とは別の組にする。
+    private struct Principal: Equatable {
+        let issuer: ViewerTokenIssuer
+        let grantID: String?
+        let isRelay: Bool
+    }
+
+    private static func principal(of record: ViewerTokenRecord) -> Principal {
+        Principal(issuer: record.issuer, grantID: record.issuedByGrantID, isRelay: record.relayID != nil)
+    }
+
+    /// `matches` に当たる記録が `keeping` 件を超えていたら、古いものから消して `keeping` 件にする。
+    /// `lock` を握った状態で呼ぶこと。
+    private func dropOldestLocked(keeping: Int, where matches: (ViewerTokenRecord) -> Bool) {
+        let hits = records.indices.filter { matches(records[$0]) }
+        let excess = hits.count - max(keeping, 0)
+        guard excess > 0 else { return }
+        let drop = Set(hits.prefix(excess))
+        records = records.indices.filter { !drop.contains($0) }.map { records[$0] }
     }
 
     /// `lock` を握った状態で呼ぶこと。

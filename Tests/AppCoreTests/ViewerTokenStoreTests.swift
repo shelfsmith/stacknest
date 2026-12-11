@@ -224,8 +224,8 @@ struct ViewerTokenStoreTests {
     }
 }
 
-/// 本の鍵は（発行した口・発行した grant・書庫・本・中継）ごとに 8 本、全体で 512 本まで持つ。
-/// 超えて出すと、その単位（全体の上限なら全体）でいちばん古い鍵から無効になる。
+/// 本の鍵は（発行した口・発行した grant・書庫・本・中継）ごとに 8 本、発行者（発行した口・発行した grant・
+/// 中継か）ごとに 128 本、全体で 1024 本まで持つ。超えて出すと、その単位でいちばん古い鍵から無効になる。
 @Suite("Viewer tokens are capped per unit and overall")
 struct ViewerTokenLimitTests {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
@@ -235,9 +235,10 @@ struct ViewerTokenLimitTests {
         return false
     }
 
-    @Test func capsAre8PerUnitAnd512Overall() {
+    @Test func capsAre8PerUnit128PerPrincipalAnd1024Overall() {
         #expect(ViewerTokenStore.maxTokensPerUnit == 8)
-        #expect(ViewerTokenStore.maxTokens == 512)
+        #expect(ViewerTokenStore.maxTokensPerPrincipal == 128)
+        #expect(ViewerTokenStore.maxTokens == 1024)
     }
 
     @Test func issueBeyondUnitCapDropsTheOldestOfThatBook() {
@@ -292,14 +293,66 @@ struct ViewerTokenLimitTests {
         for i in issued { #expect(isValid(store, i)) }
     }
 
-    @Test func issueBeyondOverallCapDropsTheOldest() {
-        let temp = TemporaryDefaults("viewer-token-cap-overall"); defer { temp.remove() }
+    /// 1 つの grant がたくさんの本に出しても、消えるのはその grant の古い鍵だけ。
+    /// ほかの grant の鍵・この Mac の口の本の鍵・中継の鍵は残る。
+    @Test func issueBeyondPrincipalCapDropsOnlyThatPrincipalsOldest() {
+        let temp = TemporaryDefaults("viewer-token-cap-principal"); defer { temp.remove() }
         let store = ViewerTokenStore(defaults: temp.defaults)
-        let cap = ViewerTokenStore.maxTokens
+        let others = [
+            store.issue(libraryUUID: "LIB-1", bookID: 1, issuer: .sharedServer, lockCredential: nil,
+                        issuedByGrantID: "gb", now: t0),
+            store.issue(libraryUUID: "LIB-1", bookID: 1, issuer: .localEndpoint, lockCredential: nil, now: t0),
+            store.issue(libraryUUID: ViewerTokenRecord.relaySentinelLibraryUUID,
+                        bookID: ViewerTokenRecord.relaySentinelBookID, issuer: .localEndpoint,
+                        lockCredential: nil, relayID: UUID().uuidString, now: t0),
+        ]
+        let cap = ViewerTokenStore.maxTokensPerPrincipal
         var issued: [IssuedViewerToken] = []
         for i in 0...cap {
             issued.append(store.issue(libraryUUID: "LIB-1", bookID: i + 1, issuer: .sharedServer,
-                                      lockCredential: nil, now: t0))
+                                      lockCredential: nil, issuedByGrantID: "ga", now: t0))
+        }
+        #expect(store.lookup(token: issued[0].token, issuer: .sharedServer, now: t0) == .unknown)
+        #expect(isValid(store, issued[1]))
+        #expect(isValid(store, issued[cap]))
+        for o in others { #expect(isValid(store, o)) }
+        #expect(store.allRecords().filter { $0.issuedByGrantID == "ga" }.count == cap)
+    }
+
+    /// この Mac の口の本の鍵が発行者の上限に達しても、中継の鍵は別の組なので消えない（逆も同じ）。
+    @Test func relayAndLocalBookTokensDoNotDropEachOther() {
+        let temp = TemporaryDefaults("viewer-token-cap-relay-local"); defer { temp.remove() }
+        let store = ViewerTokenStore(defaults: temp.defaults, maxTokensPerUnit: 8, maxTokensPerPrincipal: 3,
+                                     maxTokens: 100)
+        let relay = store.issue(libraryUUID: ViewerTokenRecord.relaySentinelLibraryUUID,
+                                bookID: ViewerTokenRecord.relaySentinelBookID, issuer: .localEndpoint,
+                                lockCredential: nil, relayID: UUID().uuidString, now: t0)
+        let local = store.issue(libraryUUID: "LIB-1", bookID: 1, issuer: .localEndpoint, lockCredential: nil, now: t0)
+        for i in 0..<4 {
+            _ = store.issue(libraryUUID: "LIB-1", bookID: i + 2, issuer: .localEndpoint, lockCredential: nil, now: t0)
+        }
+        #expect(isValid(store, relay))
+        #expect(store.lookup(token: local.token, issuer: .localEndpoint, now: t0) == .unknown)
+        let local2 = store.issue(libraryUUID: "LIB-1", bookID: 9, issuer: .localEndpoint, lockCredential: nil, now: t0)
+        for _ in 0..<4 {
+            _ = store.issue(libraryUUID: ViewerTokenRecord.relaySentinelLibraryUUID,
+                            bookID: ViewerTokenRecord.relaySentinelBookID, issuer: .localEndpoint,
+                            lockCredential: nil, relayID: UUID().uuidString, now: t0)
+        }
+        #expect(!isValid(store, relay))
+        #expect(isValid(store, local2))
+    }
+
+    /// 全体の上限は歯止め。多くの発行者で埋まったら、全体でいちばん古い鍵から消す（上限は試験用に小さくする）。
+    @Test func issueBeyondOverallCapDropsTheOldest() {
+        let temp = TemporaryDefaults("viewer-token-cap-overall"); defer { temp.remove() }
+        let cap = 10
+        let store = ViewerTokenStore(defaults: temp.defaults, maxTokensPerUnit: 8, maxTokensPerPrincipal: 4,
+                                     maxTokens: cap)
+        var issued: [IssuedViewerToken] = []
+        for i in 0...cap {
+            issued.append(store.issue(libraryUUID: "LIB-1", bookID: i + 1, issuer: .sharedServer,
+                                      lockCredential: nil, issuedByGrantID: "g\(i)", now: t0))
         }
         #expect(store.lookup(token: issued[0].token, issuer: .sharedServer, now: t0) == .unknown)
         #expect(isValid(store, issued[1]))
