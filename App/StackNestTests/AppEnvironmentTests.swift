@@ -76,6 +76,7 @@ struct LocalControlGuardTests {
     }
 
     @MainActor final class StartCounter { var count = 0 }
+    @MainActor final class SeenValue { var recorded = false; var value: Bool? }
 
     /// 使い捨ての suite を作り、終わったらその suite だけを消す。
     private func withSuite(_ body: (UserDefaults) async throws -> Void) async rethrows {
@@ -109,8 +110,19 @@ struct LocalControlGuardTests {
         try await withSuite { defaults in
             let started = StartCounter()
             let c = makeController(started: started)
+            // Record what the start step sees in the suite: the migrated value must already be there.
+            let seenAtStart = SeenValue()
+            c.endpointModeProvider = {
+                if !seenAtStart.recorded {
+                    seenAtStart.recorded = true
+                    seenAtStart.value = defaults.object(forKey: "local_automation_enabled") as? Bool
+                }
+                return .full
+            }
             StackNestAppDelegate.prepareLocalControlAtLaunch(controller: c, defaults: defaults,
                                                             isRunningUnitTests: false)
+            #expect(seenAtStart.recorded)
+            #expect(seenAtStart.value == false, "起動の段で移行後の値が見えている（移行が先）")
             #expect(c.isRunning)
             #expect(defaults.object(forKey: "local_automation_enabled") as? Bool == false)
             for _ in 0..<200 where started.count == 0 { try await Task.sleep(for: .milliseconds(5)) }

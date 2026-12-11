@@ -304,6 +304,11 @@ final class RemoteLockedMaintenanceTests {
         let s = makeState(locked: false)
         await s.runCompleteMetadata()
         s.presentRemoteError(.libraryLocked)
+        // 進み具合はイベントの数ではなく maintenance/status から取る。
+        s.handleLiveEvent(.maintenanceProgress(library: s.libraryUUID, job: "complete-metadata", done: 0, total: 0))
+        await waitFor { s.maintenanceJob?.total == 10 }
+        #expect(RemoteMaintenanceStatusStub.statusHits >= 1)
+        #expect(s.maintenanceJob == MaintenanceUIState(job: "complete-metadata", done: 3, total: 10))
         s.handleLiveEvent(.maintenanceFinished(library: s.libraryUUID, job: "complete-metadata", outcome: "done", count: 0))
         #expect(s.maintenanceResult == String(localized: "メンテナンスが終わりました"))
     }
