@@ -13,7 +13,7 @@ actor LibraryTokenStore {
     private struct Entry {
         let libraryUUID: String
         let credential: String
-        /// 解錠した主体（grant の id。固定トークンの接続は `"legacy"`）。別の主体の接続では使えない。
+        /// 解錠した主体（`libraryPrincipal`。grant の id、固定トークンは鍵ごとの名前）。別の主体の接続では使えない。
         let principal: String
         /// 発行の順番（大きいほど新しい）。上限を超えたときに古いものから消すのに使う。
         let sequence: UInt64
@@ -35,7 +35,7 @@ actor LibraryTokenStore {
     static let maxTokensPerPrincipalAndLibrary = 128
 
     /// G25d: `credential` には**認証に使った世代**を渡すこと（現在値ではない）。
-    /// `principal` は解錠した接続の主体（`context.grantID`）。鍵はこの主体の接続でだけ通る。
+    /// `principal` は解錠した接続の主体（`context.libraryPrincipal`）。鍵はこの主体の接続でだけ通る。
     func issueToken(for libraryUUID: String, credential: String, principal: String) -> String {
         tokens = tokens.filter { $0.value.expiresAt > now() }   // 期限切れ掃除
         let token = UUID().uuidString + "-" + UUID().uuidString
@@ -99,7 +99,7 @@ struct LibraryResolver: Sendable {
     /// 施錠の状態を読めない → LibraryAccessError.unavailable（503）。
     /// G62（spec §6.2）: 施錠の有無はスナップショットの `isLocked` ではなく **DB から 1 回読んだ値**で決め、
     /// 照合にもその値を使う（検証した値を使う規則・G25d）。返す書庫の `isLocked` はこの判定の結果にする。
-    /// `scope`・`principal` は接続のもの（`context.scope`・`context.grantID`）を必ず渡す（既定値は持たない）。
+    /// `scope`・`principal` は接続のもの（`context.scope`・`context.libraryPrincipal`）を必ず渡す（既定値は持たない）。
     /// 書庫の鍵が別の主体のものなら、鍵が無いのと同じく `LibraryAccessError.locked`。
     func resolve(uuid: String, libraryToken: String?, scope: GrantScope, principal: String,
                  viewerAccess: ViewerBookAccess? = nil) async throws -> ServedLibrary? {

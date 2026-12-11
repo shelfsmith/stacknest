@@ -69,7 +69,12 @@ struct BearerAuthMiddleware<Context: RequestContext & RoleHoldingContext>: Route
             ctx.scope = p.scope
             // G23 (M3): unlock のレート制限を principal 単位にするための識別子。
             // トークンの生値ではなく grant の id を使う（ログや状態に秘密を残さない）。
-            if let grantID = p.grantID { ctx.grantID = grantID }
+            if let grantID = p.grantID {
+                ctx.grantID = grantID
+            } else {
+                // Fixed credentials keep grantID "legacy" but get a per-credential principal (hash prefix only).
+                ctx.fixedCredentialPrincipal = SessionTokenStore.bucket(grantToken: presented, grantID: "legacy")
+            }
             return try await next(request, ctx)
         }
         if presentedInHeader, let viewerTokens {

@@ -173,7 +173,7 @@ extension LibraryResolver {
         if context.viewerBook != nil && viewerAccess == nil { throw HTTPError(.forbidden) }
         guard let lib = try await resolve(
             uuid: uuid, libraryToken: libraryToken(from: request), scope: context.scope,
-            principal: context.grantID, viewerAccess: viewerAccess
+            principal: context.libraryPrincipal, viewerAccess: viewerAccess
         ) else { throw HTTPError(.notFound) }
         let id = try context.parameters.require("id", as: Int.self)
         guard let row = try lib.db.fetchBook(id: id) else { throw HTTPError(.notFound) }
@@ -193,7 +193,7 @@ extension LibraryResolver {
         let uuid = try context.parameters.require("lib")
         guard let lib = try await resolve(
             uuid: uuid, libraryToken: libraryToken(from: request), scope: context.scope,
-            principal: context.grantID
+            principal: context.libraryPrincipal
         ) else { throw HTTPError(.notFound) }
         return lib
     }

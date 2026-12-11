@@ -21,6 +21,7 @@ struct AdminTierCredentialTests {
         var tier: AccessTier = .read
         var scope: GrantScope = .all
         var grantID: String = "legacy"
+        var fixedCredentialPrincipal: String? = nil
         var viewerBook: ViewerBookAccess? = nil
         init(source: Source) { coreContext = .init(source: source) }
     }

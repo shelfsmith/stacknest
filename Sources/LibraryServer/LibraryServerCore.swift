@@ -234,6 +234,9 @@ public struct LibraryRequestContext: RequestContext {
     /// G23 (M3): 認証された主体の識別子（grant の id）。unlock のレート制限を principal 単位に
     /// するために使う。**トークンの生値は入れない**。固定トークン経路では `"legacy"` のまま。
     public var grantID: String = "legacy"
+    /// 固定トークン（読み取り・編集）で認証されたときの主体の名前（`SessionTokenStore.bucket(grantToken:grantID:)`。
+    /// 鍵の SHA-256 の先頭から作り、平文は入れない）。grant・本専用トークンでは nil。
+    public var fixedCredentialPrincipal: String? = nil
     /// G60: 本専用トークンで認証されたとき、読める 1 冊。BearerAuthMiddleware が刻む（既定 nil）。
     public var viewerBook: ViewerBookAccess? = nil
     /// 相手のアドレス（接続のソケットから控える。取れなければ nil）。口の門の「Tailscale だけ」の判定に使う。
@@ -267,12 +270,18 @@ public protocol RoleHoldingContext {
     var scope: GrantScope { get set }
     /// G23 (M3): 認証された主体の識別子（grant の id・固定トークン経路は "legacy"）。
     var grantID: String { get set }
+    /// 固定トークンで認証されたときの、鍵ごとの主体の名前（それ以外は nil）。
+    var fixedCredentialPrincipal: String? { get set }
     /// G60: 本専用トークンで認証されたときの 1 冊（それ以外は nil）。
     var viewerBook: ViewerBookAccess? { get set }
 }
 extension LibraryRequestContext: RoleHoldingContext {}
 
 extension RoleHoldingContext {
+    /// 書庫の鍵と解錠の試行を数える主体。固定トークンは鍵ごと（読み取りと編集を分ける）、
+    /// grant・本専用トークンは `grantID`。`grantID` そのものの意味（監査・grant の照合）は変えない。
+    public var libraryPrincipal: String { fixedCredentialPrincipal ?? grantID }
+
     /// .edit 以上の tier でなければ 403 を投げる。
     public func requireEdit() throws { guard tier >= .edit else { throw HTTPError(.forbidden) } }
     /// .admin tier（最高位）でなければ 403 を投げる。`>=` は将来 tier 追加時の安全側既定。
@@ -683,7 +692,7 @@ public struct LibraryServerCore: Sendable {
             // G23 Codex High #2: 判定と枠の確保を **actor 内で原子的に**行う。以前は判定と
             // 失敗記録の間に PBKDF2 検証（actor 外・意図的に重い）が挟まっており、同時要求が
             // すべて記録前のゲートを通過できた（レート制限の迂回＋CPU 枯渇）。
-            let principal = context.grantID
+            let principal = context.libraryPrincipal
             switch await unlockRateLimiter.beginAttempt(uuid, principal: principal) {
             case .lockedOut(let retryAfter), .tooManyConcurrent(let retryAfter):
                 throw HTTPError(.tooManyRequests, headers: [.retryAfter: String(retryAfter)])
@@ -703,7 +712,7 @@ public struct LibraryServerCore: Sendable {
             let credential = lib.verifiedCredential(for: body.password)
             await unlockRateLimiter.finishAttempt(uuid, principal: principal, success: credential != nil)
             guard let credential else { throw HTTPError(.forbidden) }
-            // 鍵は解錠した主体（grant）に結び付ける。別の grant の接続では施錠の 403 になる。
+            // 鍵は解錠した主体（grant・固定トークンは鍵ごと）に結び付ける。別の主体の接続では施錠の 403 になる。
             let issued = await tokenStore.issueToken(for: uuid, credential: credential, principal: principal)
             return UnlockReply(libraryToken: issued)
         }
@@ -2267,7 +2276,7 @@ public struct LibraryServerCore: Sendable {
             if lib.isLocked {
                 guard let presented = libraryToken(from: request),
                       let verified = await tokenStore.credential(for: presented, libraryUUID: lib.uuid,
-                                                                 principal: context.grantID) else {
+                                                                 principal: context.libraryPrincipal) else {
                     throw LibraryAccessError.locked
                 }
                 lockCredential = verified
@@ -2502,7 +2511,7 @@ public struct LibraryServerCore: Sendable {
             let requireServedLibrary: @Sendable (String, Request, LibraryRequestContext) async throws -> Void = {
                 uuid, request, context in
                 guard try await resolver.resolve(uuid: uuid, libraryToken: libraryToken(from: request),
-                                                 scope: context.scope, principal: context.grantID) != nil else {
+                                                 scope: context.scope, principal: context.libraryPrincipal) != nil else {
                     throw HTTPError(.notFound)
                 }
             }
