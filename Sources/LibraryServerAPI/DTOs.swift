@@ -1245,9 +1245,8 @@ public struct CloseLibraryRequest: Codable, Sendable {
 
 /// GET /local/libraries/:uuid/finder-tags の応答。
 ///
-/// **稼働中のアプリが持っている状態をそのまま映す。**DB を直接読んで組み立てるのではない ——
-/// 「施錠されているか」「今走っているか」はアプリ側にしか無く、そこを別経路で作り直すと
-/// 必ず食い違う（G39 の Critical は 2 件ともゲートが実作業と別の場所にあったことが原因）。
+/// 同期する項目と「今走っているか」は、稼働中のアプリが持っている状態をそのまま映す（DB を直接読んで
+/// 組み立てない）。施錠はこの応答では伝えない: 施錠した書庫はサーバの施錠の門（書庫の鍵）が先に断る。
 public struct FinderTagSyncStatusReply: Codable, Sendable, Equatable {
     /// 同期対象の列名（`keyword_a` など）。nil＝同期しない。
     public var field: String?

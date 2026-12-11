@@ -1350,7 +1350,7 @@ struct FinderTagsCmd: ParsableCommand {
 
 struct FinderTagsStatus: ParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "status", abstract: L10n.text("同期対象の項目・走行中か・施錠中かを表示する"))
+        commandName: "status", abstract: L10n.text("同期対象の項目と走行中かを表示する"))
     @OptionGroup var common: CommonOptions
     func run() throws {
         try mappingAPIErrors {
@@ -1365,7 +1365,6 @@ struct FinderTagsStatus: ParsableCommand {
             let reply = try JSONDecoder().decode(FinderTagSyncStatusReply.self, from: data)
             print(L10n.format("項目: %@", terminalSafe(reply.field ?? L10n.text("（同期しない）"))))
             print(L10n.format("走行中: %@", reply.running ? L10n.text("はい") : L10n.text("いいえ")))
-            print(L10n.format("施錠中: %@", reply.locked ? L10n.text("はい") : L10n.text("いいえ")))
         }
     }
 }

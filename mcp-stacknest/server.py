@@ -356,7 +356,7 @@ def stacknest_finder_tags_resync(library: str, library_token: str | None = None)
     """Re-sync Finder tags now and wait for it to finish before returning the result.
     Follows the exact same path as the app's "Re-sync Finder Tags" menu item. A locked library needs its
     library token (stacknest_unlock covers this session); with it, the re-sync runs even if the app window is still locked.
-    The result's status is started / noField / locked / alreadyRunning / noLibrary.
+    The result's status is started / noField / alreadyRunning / noLibrary.
     When status is anything other than started, every count is 0 (don't use the counts to distinguish
     "nothing changed" from "refused").
     updatedInLibrary = Finder -> library, updatedInFinder = library -> Finder,
