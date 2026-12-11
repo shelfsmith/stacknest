@@ -124,6 +124,11 @@ public struct LibraryServerConfig: Sendable {
     /// ON のときは、相手が Tailscale の範囲で受けた側がその配列のどれか、または両側が loopback の要求だけを通し、
     /// ほかは 403（`EndpointGateMiddleware`）。欄が nil なら確かめない（127.0.0.1 の口）。
     public var tailscaleOnlyPeers: (@Sendable () -> [String]?)?
+    /// 施錠が掛かっている書庫の数を出さないか（この要求が解錠したかは問わない）。true なら
+    /// `GET /libraries` の `bookCount` を 0 にし、`/events` の保守のイベントの `done`・`total`・`count` を 0 にする
+    /// （種類は流す。数は `maintenance/status` で取る）。既定は true。127.0.0.1 の口
+    /// （`LocalControlController.makeConfig`）だけが false にする。
+    public var hidesLockedLibraryCounts: Bool
 
     /// G60 v3: 中継を付けてよい形か（中継は 127.0.0.1 の口だけ＝発行先 `.localEndpoint` の口だけ）。
     /// 共有サーバ（`.sharedServer`）に誤って中継を渡すと、ネットワークの向こうからリモートのサーバへ
@@ -162,7 +167,8 @@ public struct LibraryServerConfig: Sendable {
                 userExtensions: @escaping @Sendable () -> UserExtensionMap = { UserExtensionStore.shared.snapshot },
                 allowsPathOperations: @escaping @Sendable () -> Bool = { false },
                 allowedAuthorities: Set<String>? = nil,
-                tailscaleOnlyPeers: (@Sendable () -> [String]?)? = nil) {
+                tailscaleOnlyPeers: (@Sendable () -> [String]?)? = nil,
+                hidesLockedLibraryCounts: Bool = true) {
         self.host = host
         self.port = port
         self.token = token
@@ -195,6 +201,7 @@ public struct LibraryServerConfig: Sendable {
         self.allowsPathOperations = allowsPathOperations
         self.allowedAuthorities = allowedAuthorities
         self.tailscaleOnlyPeers = tailscaleOnlyPeers
+        self.hidesLockedLibraryCounts = hidesLockedLibraryCounts
     }
 }
 
@@ -385,7 +392,7 @@ public struct LibraryServerCore: Sendable {
         self.eventHub = EventHub(libraryState: { [dataSource] uuid in
             guard let lib = await dataSource.servedLibraries().first(where: { $0.uuid == uuid }) else { return .unserved }
             do { return try lib.readLockCredential() != nil ? .locked : .unlocked } catch { return .locked }
-        })
+        }, hidesLockedCounts: config.hidesLockedLibraryCounts)
         if let maintenanceRegistry {
             self.maintenanceRegistry = maintenanceRegistry
             if let maintenanceEventFanout {
@@ -640,14 +647,17 @@ public struct LibraryServerCore: Sendable {
             grantRepo.delete(id: id)
             return HTTPResponse.Status.noContent
         }
+        let hidesLockedLibraryCounts = config.hidesLockedLibraryCounts
         api.get("libraries") { _, context in
             let libs = await dataSource.servedLibraries().filter { context.scope.allows($0.uuid) }
             return libs.map { lib in
                 // G62（spec §6.2）: 施錠は DB から読む。読めなければ施錠として扱う。
                 let locked: Bool
                 do { locked = try lib.readLockCredential() != nil } catch { locked = true }
-                return LibraryDTO(id: lib.uuid, name: lib.name, locked: locked,
-                                  bookCount: (try? lib.db.fetchBookCount()) ?? 0)
+                // 施錠が掛かっている書庫の数は、数を出さない口では 0（解錠の鍵があっても）。
+                // `bookCount` は省略しない（古いクライアントは省略できない Int として読む）。
+                let count = (locked && hidesLockedLibraryCounts) ? 0 : ((try? lib.db.fetchBookCount()) ?? 0)
+                return LibraryDTO(id: lib.uuid, name: lib.name, locked: locked, bookCount: count)
             }
         }
         // ロック庫の解錠: パスワード照合に成功したら短命ライブラリトークンを発行。

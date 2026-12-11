@@ -25,15 +25,21 @@ public actor EventHub {
     /// 配信していなければ送らず、施錠庫のイベントは粒度を落として配信する（下記 `coarsenIfLocked`）。
     /// 判定は `LibraryResolver.resolve` と同じデータソース（`servedLibraries()`）に拠る。
     private let libraryState: @Sendable (String) async -> LiveEventLibraryState
+    /// 施錠庫の保守のイベントの数（`done`・`total`・`count`）を 0 にするか（`LibraryServerConfig.hidesLockedLibraryCounts`）。
+    private let hidesLockedCounts: Bool
 
     /// 既定は「すべて配信中・無施錠」（データソースを持たない単体テスト用）。
-    public init(libraryState: @escaping @Sendable (String) async -> LiveEventLibraryState = { _ in .unlocked }) {
+    /// `hidesLockedCounts` が true なら、施錠庫の保守のイベントの数を 0 にして種類だけ流す。
+    public init(libraryState: @escaping @Sendable (String) async -> LiveEventLibraryState = { _ in .unlocked },
+                hidesLockedCounts: Bool = true) {
         self.libraryState = libraryState
+        self.hidesLockedCounts = hidesLockedCounts
     }
 
     /// G23 の形（施錠だけを問う）。すべての書庫を配信中として扱う（単体テスト用）。
     public init(isLibraryLocked: @escaping @Sendable (String) async -> Bool) {
         self.libraryState = { await isLibraryLocked($0) ? .locked : .unlocked }
+        self.hidesLockedCounts = true
     }
 
     public func subscribe(scope: GrantScope) -> (id: UUID, stream: AsyncStream<LiveEvent>) {
@@ -73,9 +79,21 @@ public actor EventHub {
     /// 配信自体は止めない — 止めると解錠して見ている最中もライブ同期が効かず手動リロードが要る。
     /// 丸めても実害はない: クライアントは「変わった」と知って再取得し、その取得は
     /// `LibraryResolver.resolve` のロック判定を通るため、未解錠なら 403 で弾かれる。
+    ///
+    /// 保守のイベントは、`hidesLockedCounts` のとき数（`done`・`total`・`count`）を 0 にして種類だけ流す
+    /// （数から蔵書数の概算が分かるため）。数は `maintenance/status` で取る（resolver の施錠の門を通る）。
     private func coarsenIfLocked(_ event: LiveEvent, state: LiveEventLibraryState) -> LiveEvent {
-        guard case .bookChanged(let library, _) = event else { return event }
-        return state == .locked ? .structureChanged(library: library) : event
+        guard state == .locked else { return event }
+        switch event {
+        case .bookChanged(let library, _):
+            return .structureChanged(library: library)
+        case .maintenanceProgress(let library, let job, _, _) where hidesLockedCounts:
+            return .maintenanceProgress(library: library, job: job, done: 0, total: 0)
+        case .maintenanceFinished(let library, let job, let outcome, _) where hidesLockedCounts:
+            return .maintenanceFinished(library: library, job: job, outcome: outcome, count: 0)
+        default:
+            return event
+        }
     }
 
     public func unsubscribe(_ id: UUID) {

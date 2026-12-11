@@ -3,6 +3,7 @@ import Testing
 import Foundation
 import AppCore
 import LibraryServer
+import LibraryServerAPI
 import RemoteClient
 @testable import StackNest
 
@@ -153,5 +154,120 @@ struct ForbiddenWithReasonMessageTests {
     @Test func coded403ShowsServerMessage() {
         let e = RemoteClientError.forbiddenWithReason(code: "path_operations_disabled", message: "Not allowed here")
         #expect(RemoteLibraryState.message(for: e) == "Not allowed here")
+    }
+}
+
+/// 施錠した書庫の数を出さないかのつなぎ。共有サーバは出さず、手元の口は出す。
+@Suite("口ごとの施錠した書庫の数")
+@MainActor
+struct LockedLibraryCountsWiringTests {
+    @Test func sharedServerHidesLockedLibraryCounts() throws {
+        let name = "LockedLibraryCountsWiringTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        #expect(ServerController.makeConfig(defaults: defaults).hidesLockedLibraryCounts == true)
+    }
+
+    @Test(.enabled(if: localControlTokenExists, fullModeSkipReason))
+    func localControlFullModeShowsLockedLibraryCounts() {
+        let controller = LocalControlController()
+        let config = LocalControlController.makeConfig(port: 12345, mode: .full, viewerRelay: controller.viewerRelay)
+        #expect(config.hidesLockedLibraryCounts == false)
+    }
+
+    @Test func localControlViewerModeShowsLockedLibraryCounts() {
+        let controller = LocalControlController()
+        let config = LocalControlController.makeConfig(port: 12345, mode: .viewerTokensOnly,
+                                                       viewerRelay: controller.viewerRelay)
+        #expect(config.hidesLockedLibraryCounts == false)
+    }
+}
+
+/// リモートの保守の `maintenance/status` と起動の POST だけに答える URLProtocol。
+/// 記録は URLSession のスレッドと main の両方から触るので `NSLock` で包む。
+final class RemoteMaintenanceStatusStub: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var storedStatusHits = 0
+    static var statusHits: Int {
+        get { lock.withLock { storedStatusHits } }
+        set { lock.withLock { storedStatusHits = newValue } }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let url = request.url!
+        var status = 404
+        var body = Data("{}".utf8)
+        if url.path.hasSuffix("/maintenance/status") {
+            Self.lock.withLock { Self.storedStatusHits += 1 }
+            status = 200
+            body = try! JSONEncoder().encode(
+                MaintenanceStatusReply(running: true, job: "complete-metadata", done: 3, total: 10, startedAt: 1))
+        } else if url.path.hasSuffix("/maintenance/complete-metadata") {
+            status = 202
+        }
+        let resp = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
+                                   headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+/// リモートの保守の表示。施錠した書庫ではイベントの数が 0 なので、進み具合は `maintenance/status` から取り、
+/// 完了は件数なしの文にする。施錠していない書庫はイベントの数をそのまま使う。
+@Suite("リモートの施錠した書庫の保守の表示", .serialized)
+@MainActor
+struct RemoteLockedMaintenanceTests {
+    private func makeState(locked: Bool) -> RemoteLibraryState {
+        RemoteMaintenanceStatusStub.statusHits = 0
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [RemoteMaintenanceStatusStub.self]
+        let client = RemoteLibraryClient(baseURL: URL(string: "http://127.0.0.1:1/")!, deviceToken: "device",
+                                         session: URLSession(configuration: cfg))
+        let s = RemoteLibraryState(
+            client: client, serverID: UUID(), libraryUUID: "LIB-\(UUID().uuidString)",
+            libraryName: "テスト", locked: locked, libraryToken: locked ? "lt" : nil,
+            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil))
+        s.tier = .admin
+        return s
+    }
+
+    private func waitFor(_ condition: () -> Bool) async {
+        for _ in 0..<2000 where !condition() {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    @Test func lockedLibraryTakesProgressFromStatus() async {
+        let s = makeState(locked: true)
+        await s.runCompleteMetadata()
+        s.handleLiveEvent(.maintenanceProgress(library: s.libraryUUID, job: "complete-metadata", done: 0, total: 0))
+        await waitFor { s.maintenanceJob?.total == 10 }
+        #expect(s.maintenanceJob == MaintenanceUIState(job: "complete-metadata", done: 3, total: 10))
+        #expect(RemoteMaintenanceStatusStub.statusHits >= 1)
+
+        s.handleLiveEvent(.maintenanceFinished(library: s.libraryUUID, job: "complete-metadata", outcome: "done", count: 0))
+        #expect(s.maintenanceJob == nil)
+        #expect(s.maintenanceResult == String(localized: "メンテナンスが終わりました"))
+    }
+
+    @Test func lockedLibraryCancelledLineHasNoCount() async {
+        let s = makeState(locked: true)
+        await s.runCompleteMetadata()
+        s.handleLiveEvent(.maintenanceFinished(library: s.libraryUUID, job: "complete-metadata", outcome: "cancelled", count: 0))
+        #expect(s.maintenanceResult == String(localized: "中断しました"))
+    }
+
+    @Test func unlockedLibraryUsesEventNumbers() async {
+        let s = makeState(locked: false)
+        await s.runCompleteMetadata()
+        s.handleLiveEvent(.maintenanceProgress(library: s.libraryUUID, job: "complete-metadata", done: 2, total: 5))
+        #expect(s.maintenanceJob == MaintenanceUIState(job: "complete-metadata", done: 2, total: 5))
+        s.handleLiveEvent(.maintenanceFinished(library: s.libraryUUID, job: "complete-metadata", outcome: "done", count: 5))
+        #expect(s.maintenanceResult == String(localized: "\(5) 件を更新しました"))
+        #expect(RemoteMaintenanceStatusStub.statusHits == 0)
     }
 }

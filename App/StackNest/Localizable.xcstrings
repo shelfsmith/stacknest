@@ -4545,6 +4545,16 @@
         }
       }
     },
+    "メンテナンスが終わりました" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Maintenance finished"
+          }
+        }
+      }
+    },
     "メンテナンスに失敗しました" : {
       "localizations" : {
         "en" : {
@@ -5494,6 +5504,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Stop"
+          }
+        }
+      }
+    },
+    "中断しました" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stopped"
           }
         }
       }

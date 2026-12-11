@@ -223,7 +223,9 @@ final class LocalControlController {
             allowsPathOperations: { allowsPathOperations },
             // 手元の口は、この口を指す 3 つの authority（`Host`）だけを受ける。ブラウザからの要求
             // （`Origin` あり・`Sec-Fetch-Site` が `same-origin`・`none` 以外）も断る（`EndpointGateMiddleware`）。
-            allowedAuthorities: ["127.0.0.1:\(usedPort)", "localhost:\(usedPort)", "[::1]:\(usedPort)"]
+            allowedAuthorities: ["127.0.0.1:\(usedPort)", "localhost:\(usedPort)", "[::1]:\(usedPort)"],
+            // 手元の口は、施錠した書庫の冊数・保守の数をそのまま出す（CLI の一覧と保守の表示が使う）。
+            hidesLockedLibraryCounts: false
         )
     }
 

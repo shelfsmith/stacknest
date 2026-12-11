@@ -363,11 +363,18 @@ async function renderLibraries() {
                 lib.locked ? el("span", { class: "lock", title: t("ロック中"), text: "🔒" }) : null,
                 el("span", { text: lib.name || t("(無題)") }),
             ]),
-            el("div", { class: "card-sub", text: t("{n} 冊", { n: lib.bookCount ?? 0, count: lib.bookCount ?? 0 }) }),
+            el("div", { class: "card-sub", text: librarySubtitle(lib) }),
         ]);
         list.append(card);
     }
     render(t("ライブラリ"), el("div", {}, [list, unpairFooter()]));
+}
+
+/// 書庫のカードの下の行。施錠が掛かっている書庫は数を出さず「—」（共有の口は 0 を返す）。
+export function librarySubtitle(lib) {
+    if (lib.locked) return "—";
+    const n = lib.bookCount ?? 0;
+    return t("{n} 冊", { n, count: n });
 }
 
 /// ライブラリ一覧の下の「この端末のペアリングを解除」（0 件の画面にも出す）。

@@ -67,7 +67,11 @@ struct RemoteConnectFlowView: View {
                     Image(systemName: lib.locked ? "lock.fill" : "books.vertical")
                     VStack(alignment: .leading) {
                         Text(lib.name)
-                        Text("\(lib.bookCount) 件").font(.caption).foregroundStyle(.secondary)
+                        // 施錠が掛かっている書庫は数を出さない（共有の口は 0 を返す）。
+                        Group {
+                            if lib.locked { Text(verbatim: "—") } else { Text("\(lib.bookCount) 件") }
+                        }
+                        .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button("開く") {

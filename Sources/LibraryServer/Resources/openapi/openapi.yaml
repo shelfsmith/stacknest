@@ -198,7 +198,7 @@ components:
           description: パスワードロックされているか（書庫の DB から読む。読めなければ true）
         bookCount:
           type: integer
-          description: 書籍数
+          description: 書籍数。共有サーバでは、施錠が掛かっている書庫は 0（書庫の鍵を付けても 0。キーは省かない）。127.0.0.1 の口は実際の数
 
     BookRestoreDTO:
       type: object
@@ -1681,7 +1681,7 @@ paths:
   /libraries:
     get:
       summary: 配信中ライブラリ一覧
-      description: サーバが配信しているライブラリの一覧を返す。ロック庫も含む（locked=true）。施錠は書庫の DB から読み、読めなければ locked=true にする。
+      description: サーバが配信しているライブラリの一覧を返す。ロック庫も含む（locked=true）。施錠は書庫の DB から読み、読めなければ locked=true にする。共有サーバでは、施錠が掛かっている書庫の `bookCount` は 0（解錠の鍵を付けても 0。名前は出す）。127.0.0.1 の口は実際の数を返す。
       tags: [Libraries]
       operationId: listLibraries
       x-stacknest-tier: read
@@ -4918,6 +4918,7 @@ paths:
         EventSource はヘッダを付けられないので、`POST /session` で得たセッションの鍵を `?token=` で渡す。クエリで受けるのは短命のセッションの鍵だけ（グラント・固定の鍵は 401）。メソッドは `GET` だけで、パスは完全一致（末尾のスラッシュ・大文字違いは通さない）。127.0.0.1 の口はクエリの鍵を受けない（ヘッダで渡す）。
         約 5 秒ごとに心拍（`: ping` のコメント行）を送る。グラントのモードでは心拍ごとにグラントを確かめ直し、グラントが消えた・scope が変わったら流れを閉じる（tier だけの変更では閉じない。消えたグラントで繋ぎ直すと 401）。
         施錠を見ない（書庫の鍵は要らない）。施錠中の書庫の `bookChanged` は、本の ID から蔵書数の目安が漏れないよう `bookId` を落とした `structureChanged` に丸める。施錠は書庫の DB から読み、読めなければ施錠中として丸める。
+        共有サーバでは、施錠中の書庫の `maintenanceProgress`・`maintenanceFinished` の数（`done`・`total`・`count`）を 0 にして種類だけ流す。数は `GET …/maintenance/status`（施錠の門を通る）で取る。127.0.0.1 の口は数をそのまま流す。
         イベントの名前（`event:`）と `data:` の JSON:
         - `bookChanged` `{"library": "<UUID>", "bookId": 1}`: 本のメタデータ・表紙・評価・未読・方向・見開きの上書きなどが変わった
         - `structureChanged` `{"library": "<UUID>"}`: 本の追加・削除・復元・再リンク、棚の所属、整合性の検査、保守のジョブの終わりなどで一覧が変わった

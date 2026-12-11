@@ -100,4 +100,40 @@ struct EventHubTests {
         #expect(await it.next() == .settingsChanged(library: "locked"))
         await hub.unsubscribe(s.id)
     }
+
+    // MARK: - Maintenance numbers of locked libraries
+
+    /// By default the numbers of maintenance events for a locked library are 0; the kind still flows.
+    @Test func lockedMaintenanceNumbersAreZeroedByDefault() async throws {
+        let hub = EventHub(libraryState: { _ in .locked })
+        let s = await hub.subscribe(scope: .all)
+        await hub.publish(.maintenanceProgress(library: "locked", job: "full-scan", done: 3, total: 8))
+        await hub.publish(.maintenanceFinished(library: "locked", job: "full-scan", outcome: "done", count: 8))
+        var it = s.stream.makeAsyncIterator()
+        #expect(await it.next() == .maintenanceProgress(library: "locked", job: "full-scan", done: 0, total: 0))
+        #expect(await it.next() == .maintenanceFinished(library: "locked", job: "full-scan", outcome: "done", count: 0))
+        await hub.unsubscribe(s.id)
+    }
+
+    /// A hub that does not hide counts keeps the numbers (bookChanged is still coarsened).
+    @Test func hubWithoutHidingKeepsLockedMaintenanceNumbers() async throws {
+        let hub = EventHub(libraryState: { _ in .locked }, hidesLockedCounts: false)
+        let s = await hub.subscribe(scope: .all)
+        await hub.publish(.maintenanceProgress(library: "locked", job: "full-scan", done: 3, total: 8))
+        await hub.publish(.bookChanged(library: "locked", bookID: 5))
+        var it = s.stream.makeAsyncIterator()
+        #expect(await it.next() == .maintenanceProgress(library: "locked", job: "full-scan", done: 3, total: 8))
+        #expect(await it.next() == .structureChanged(library: "locked"))
+        await hub.unsubscribe(s.id)
+    }
+
+    /// Unlocked libraries keep the numbers.
+    @Test func unlockedMaintenanceNumbersStay() async throws {
+        let hub = EventHub(libraryState: { _ in .unlocked })
+        let s = await hub.subscribe(scope: .all)
+        await hub.publish(.maintenanceFinished(library: "open", job: "full-scan", outcome: "done", count: 8))
+        var it = s.stream.makeAsyncIterator()
+        #expect(await it.next() == .maintenanceFinished(library: "open", job: "full-scan", outcome: "done", count: 8))
+        await hub.unsubscribe(s.id)
+    }
 }

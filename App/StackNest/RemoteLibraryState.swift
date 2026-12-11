@@ -250,6 +250,7 @@ final class RemoteLibraryState {
         self.libraryUUID = libraryUUID
         self.libraryName = libraryName
         self.locked = locked
+        self.lockIsSet = locked
         self.libraryToken = libraryToken
         self.coverCache = coverCache ?? RemoteCoverCache(serverID: serverID, libraryUUID: libraryUUID)
         self.per = prefs.perPageSize
@@ -660,6 +661,7 @@ final class RemoteLibraryState {
         guard libraryToken != nil else { return }
         libraryToken = nil
         locked = true
+        lockIsSet = true
         errorText = String(localized: "ライブラリのパスワードが変更されました。解錠し直してください。")
     }
 
@@ -1508,6 +1510,30 @@ final class RemoteLibraryState {
     /// 止まって見える事故を防ぐ。@ObservationIgnored で View 再描画のトリガーにはしない（内部制御用）。
     @ObservationIgnored private var maintenanceActive = false
 
+    /// 書庫に施錠が掛かっているか（解錠したかは問わない）。サーバは施錠した書庫の保守のイベントの数を 0 にして
+    /// 送るので、これが true の間は進み具合を maintenance/status から取り、完了の文に件数を出さない。
+    /// 窓を開いたときの `locked` から始め、この窓で施錠を設定・解除したら付け替える。
+    @ObservationIgnored private var lockIsSet: Bool
+    /// maintenance/status の取得が進行中か・その間に次の進み具合のイベントが届いたか（取得を 1 本に絞る）。
+    @ObservationIgnored private var maintenanceStatusFetchInFlight = false
+    @ObservationIgnored private var maintenanceStatusNeedsRefetch = false
+
+    /// 施錠した書庫の保守の進み具合を maintenance/status から取って `maintenanceJob` に入れる。
+    /// 進み具合のイベントは本ごとに届きうるので、取得は 1 本だけにし、その間に届いた分は終わってから 1 回取り直す。
+    private func refreshMaintenanceProgressFromStatus() async {
+        if maintenanceStatusFetchInFlight { maintenanceStatusNeedsRefetch = true; return }
+        maintenanceStatusFetchInFlight = true
+        defer { maintenanceStatusFetchInFlight = false }
+        repeat {
+            maintenanceStatusNeedsRefetch = false
+            guard let reply = try? await client.fetchMaintenanceStatus(libraryUUID: libraryUUID,
+                                                                       libraryToken: libraryToken) else { return }
+            // 待つ間に完了・中断していたら埋め戻さない（上の maintenanceActive ゲートと同じ理由）。
+            guard maintenanceActive, reply.running, let job = reply.job else { return }
+            maintenanceJob = MaintenanceUIState(job: job, done: reply.done ?? 0, total: reply.total ?? 0)
+        } while maintenanceStatusNeedsRefetch && maintenanceActive
+    }
+
     /// runCompleteMetadata / runCompressCovers 共通本体。job 名・開始 API 呼び出し・失敗文言のみが異なる。
     private func runMaintenance(job: String, failureMessage: String, start: () async throws -> Void) async {
         guard canDelete else { errorText = String(localized: "管理者権限が必要です"); return }
@@ -1561,6 +1587,7 @@ final class RemoteLibraryState {
         do {
             try await client.setLock(password: password, currentPassword: currentPassword,
                                      libraryUUID: libraryUUID, libraryToken: libraryToken)
+            lockIsSet = true
             showEditSummary(String(localized: "ロックを設定しました"), kind: .success)
             return true
         } catch RemoteClientError.forbidden {
@@ -1580,6 +1607,7 @@ final class RemoteLibraryState {
         do {
             try await client.clearLock(currentPassword: currentPassword,
                                        libraryUUID: libraryUUID, libraryToken: libraryToken)
+            lockIsSet = false
             showEditSummary(String(localized: "ロックを解除しました"), kind: .success)
             return true
         } catch RemoteClientError.forbidden {
@@ -3097,7 +3125,8 @@ final class RemoteLibraryState {
     /// G8a whole-branch-review Important #2: SSE イベントは実反映せず pending フラグに畳み込む。ホストの
     /// 一括編集（applyPatch(bookIDs:)）は N 件の .bookChanged を連続送出するため、~200ms のデバウンス窓で
     /// 1 回の reload/選択再取得/スタンプ再読込に集約し、大量一括編集時の reload storm（体感カクつき）を防ぐ。
-    private func handleLiveEvent(_ event: LiveEvent) {
+    /// 試験から呼ぶため internal（本体では `runLiveSync` だけが呼ぶ）。
+    func handleLiveEvent(_ event: LiveEvent) {
         // G13: .connected はクライアント合成イベントで対象ライブラリを持たない（library == ""）ため、
         // 他イベントと違い library スコープ guard の対象外にする（誤って早期 return されると reload が発火しない）。
         if case .connected = event {
@@ -3130,15 +3159,23 @@ final class RemoteLibraryState {
             // まれに finished の後に届く（順序保証なし）。ゲートが false（未実行 or 完了済み）の間は無視し、
             // 完了で clear 済みの maintenanceJob が遅延イベントで再び埋まる事故（進捗バーが止まって見える）を防ぐ。
             if maintenanceActive {
-                maintenanceJob = MaintenanceUIState(job: job, done: done, total: total)
+                if lockIsSet {
+                    // 施錠した書庫のイベントは数が 0。進み具合は maintenance/status から取る。
+                    Task { await refreshMaintenanceProgressFromStatus() }
+                } else {
+                    maintenanceJob = MaintenanceUIState(job: job, done: done, total: total)
+                }
             }
         case .maintenanceFinished(_, _, let outcome, let count):
             maintenanceActive = false
             maintenanceJob = nil
-            switch outcome {
-            case "cancelled": maintenanceResult = String(localized: "中断しました（\(count) 件処理済み）")
-            case "failed":    maintenanceResult = String(localized: "メンテナンスに失敗しました")
-            default:          maintenanceResult = String(localized: "\(count) 件を更新しました")
+            switch (outcome, lockIsSet) {
+            // 施錠した書庫のイベントは数が 0 なので、件数を出さない文にする。
+            case ("cancelled", true):  maintenanceResult = String(localized: "中断しました")
+            case ("cancelled", false): maintenanceResult = String(localized: "中断しました（\(count) 件処理済み）")
+            case ("failed", _):        maintenanceResult = String(localized: "メンテナンスに失敗しました")
+            case (_, true):            maintenanceResult = String(localized: "メンテナンスが終わりました")
+            default:                   maintenanceResult = String(localized: "\(count) 件を更新しました")
             }
             // 完了時の structureChanged は別途届き reload を誘発する（表紙更新）。progress/finished 自体は
             // reload を誘発しない（進捗 UI のみ）。

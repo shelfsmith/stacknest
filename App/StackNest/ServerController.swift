@@ -174,7 +174,9 @@ final class ServerController {
             tailscaleOnlyPeers: {
                 ServerPreferences.acceptsOnlyTailscalePeers(defaults: switchDefaults)
                     ? NetworkInterfaces.tailscaleAddressStrings() : nil
-            }
+            },
+            // 施錠が掛かっている書庫の冊数・保守の数は出さない（解錠の鍵を持つ要求でも）。
+            hidesLockedLibraryCounts: true
         )
     }
 
