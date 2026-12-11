@@ -112,6 +112,16 @@ extension ParsableCommand {
     }
 }
 
+/// `--library` の値が複数のライブラリに一致したときの標準エラーの 1 行目。
+func ambiguousLibraryLine(_ arg: String) -> String {
+    L10n.format("エラー: 名前「%@」が複数のライブラリに一致します。UUID で指定してください:\n", terminalSafe(arg))
+}
+
+/// `--library` の値に一致するライブラリが無いときの標準エラーの 1 行。
+func libraryNotFoundLine(_ arg: String) -> String {
+    L10n.format("エラー: ライブラリ「%@」が見つかりません。\n", terminalSafe(arg))
+}
+
 /// G76: 正規表現の検索のエラーの標準エラーの 1 行。サーバの文の後に ` [<code>]` を付ける
 /// （MCP がこの末尾の code を読んで英文に写す。spec §4.7）。
 func searchQueryErrorLine(code: String, message: String) -> String {
@@ -170,11 +180,11 @@ extension ParsableCommand {
         let matches = libs.filter { $0.id == arg || $0.name == arg }
         if matches.count == 1 { return matches[0] }
         if matches.count > 1 {
-            fputs(L10n.format("エラー: 名前「%@」が複数のライブラリに一致します。UUID で指定してください:\n", arg), stderr)
+            fputs(ambiguousLibraryLine(arg), stderr)
             for lib in matches { fputs("  \(terminalSafe(lib.id))  \(terminalSafe(lib.name))\n", stderr) }
             throw ExitCode(2)
         }
-        fputs(L10n.format("エラー: ライブラリ「%@」が見つかりません。\n", arg), stderr)
+        fputs(libraryNotFoundLine(arg), stderr)
         throw ExitCode(2)
     }
 }
@@ -926,6 +936,11 @@ struct Relink: ParsableCommand {
         let lib = try resolveLibrary(client: client, libArg: common.library)
         try client.relink(uuid: lib.id, id: id, newPath: requestNewPath); print(L10n.format("再リンクしました (id=%lld)", id))
     } }
+
+    /// 空の `--new-path` は今の作業フォルダに広がるので、要求を出す前に断る。
+    func validate() throws {
+        if newPath.isEmpty { throw ValidationError(L10n.text("--new-path が空です")) }
+    }
 
     /// サーバへ送る新しいパス（`add` と同じく絶対パスにして正規化する）。
     var requestNewPath: String { URL(fileURLWithPath: newPath).standardizedFileURL.path }

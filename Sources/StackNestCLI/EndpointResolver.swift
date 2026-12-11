@@ -25,14 +25,21 @@ public enum EndpointResolutionError: Error, Equatable {
 /// 接続先解決: --url/--token > 環境変数 > アプリ既定(127.0.0.1:port + token)。空の文字列は未指定として扱う。
 /// 接続先を --url・STACKNEST_URL で明示したときは、トークンも --token・STACKNEST_TOKEN で明示しなければならない
 /// （アプリの既定のトークンは、接続先もアプリの既定のときだけ使う。明示の URL が既定と同じ文字列でも同じ）。
+/// --url を指定したとき、STACKNEST_TOKEN を使うのは STACKNEST_URL が未指定か --url と同じとき（末尾の / は除いて比べる）だけ。
 /// ライブラリトークン（ロック庫用）は env STACKNEST_LIBRARY_TOKEN から読む（argv/履歴に残さない）。
 public enum EndpointResolver {
     public static func resolve(urlArg: String?, tokenArg: String?,
                                env: [String: String],
                                defaultsPort: Int, defaultsToken: String) throws -> ResolvedEndpoint {
         func given(_ value: String?) -> String? { (value?.isEmpty ?? true) ? nil : value }
+        func trimmed(_ url: String) -> String { url.hasSuffix("/") ? String(url.dropLast()) : url }
         let explicitURL = given(urlArg) ?? given(env["STACKNEST_URL"])
-        let explicitToken = given(tokenArg) ?? given(env["STACKNEST_TOKEN"])
+        // STACKNEST_TOKEN goes with STACKNEST_URL: with --url, it is used only when STACKNEST_URL is unset or the same.
+        let envTokenApplies: Bool = {
+            guard let urlArg = given(urlArg), let envURL = given(env["STACKNEST_URL"]) else { return true }
+            return trimmed(urlArg) == trimmed(envURL)
+        }()
+        let explicitToken = given(tokenArg) ?? (envTokenApplies ? given(env["STACKNEST_TOKEN"]) : nil)
         let url: String
         let token: String
         if let explicitURL {
@@ -47,7 +54,7 @@ public enum EndpointResolver {
         }
         let libraryToken = env["STACKNEST_LIBRARY_TOKEN"] ?? ""
         return ResolvedEndpoint(
-            baseURL: url.hasSuffix("/") ? String(url.dropLast()) : url,
+            baseURL: trimmed(url),
             token: token, libraryToken: libraryToken)
     }
 }

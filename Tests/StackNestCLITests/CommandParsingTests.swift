@@ -79,6 +79,28 @@ struct RelinkNewPathTests {
         let cmd = try #require(try Stacknest.parseAsRoot(["relink", "7", "--new-path", "/a/b/../c.cbz"]) as? Relink)
         #expect(cmd.requestNewPath == "/a/c.cbz")
     }
+
+    @Test func emptyNewPathIsAValidationError() {
+        do {
+            _ = try Stacknest.parseAsRoot(["relink", "7", "--new-path", ""])
+            Issue.record("expected a validation error for an empty --new-path")
+        } catch {
+            #expect(Stacknest.exitCode(for: error) == .validationFailure)
+            #expect(Stacknest.message(for: error).contains("--new-path"))
+        }
+    }
+
+    @Test func emptyNewPathSendsNoRequest() throws {
+        let server = try RedirectingServer(redirectPath: "/unused")
+        defer { server.stop() }
+        try #require(server.port != 0)
+        #expect(throws: (any Error).self) {
+            var cmd = try Stacknest.parseAsRoot(["relink", "7", "--new-path", "",
+                                                 "--url", "http://127.0.0.1:\(server.port)", "--token", "t"])
+            try cmd.run()
+        }
+        #expect(server.paths.isEmpty)
+    }
 }
 
 @Suite("コマンド行の秘密の警告")

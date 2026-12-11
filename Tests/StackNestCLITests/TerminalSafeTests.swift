@@ -16,6 +16,16 @@ struct TerminalSafeTests {
         #expect(terminalSafe("a\tb") == "a\tb")
     }
 
+    @Test func libraryArgumentErrorsDropControlCharacters() {
+        L10nLang.$requestOverride.withValue(.ja) {
+            let notFound = libraryNotFoundLine("x\u{1B}]2;t\u{07}\u{9B}y")
+            #expect(notFound == "エラー: ライブラリ「x]2;ty」が見つかりません。\n")
+            let ambiguous = ambiguousLibraryLine("a\u{1B}[31mb\nc")
+            #expect(!ambiguous.contains("\u{1B}"))
+            #expect(ambiguous.contains("「a[31mb c」"))
+        }
+    }
+
     @Test func singleLineTurnsLineBreaksIntoSpaces() {
         #expect(terminalSafe("a\nb") == "a b")
         #expect(terminalSafe("a\rb") == "a b")

@@ -74,6 +74,28 @@ struct EndpointResolverTests {
         #expect(r.token == "T")
     }
 
+    // MARK: - The environment token goes with the environment URL
+
+    @Test func urlArgumentDoesNotTakeTheTokenOfAnotherEnvironmentURL() {
+        let env = ["STACKNEST_URL": "http://home:8443", "STACKNEST_TOKEN": "ET"]
+        #expect(failure(url: "http://other:8080", env: env) == .explicitURLWithoutToken)
+    }
+    @Test func urlArgumentEqualToTheEnvironmentURLUsesTheEnvironmentToken() throws {
+        let env = ["STACKNEST_URL": "http://home:8443", "STACKNEST_TOKEN": "ET"]
+        #expect(try resolve(url: "http://home:8443", env: env).token == "ET")
+        #expect(try resolve(url: "http://home:8443/", env: env).token == "ET")
+    }
+    @Test func urlArgumentWithTokenArgumentIgnoresTheEnvironmentURL() throws {
+        let env = ["STACKNEST_URL": "http://home:8443", "STACKNEST_TOKEN": "ET"]
+        let r = try resolve(url: "http://other:8080", token: "T", env: env)
+        #expect(r.baseURL == "http://other:8080")
+        #expect(r.token == "T")
+    }
+    @Test func urlArgumentUsesTheEnvironmentTokenWhenTheEnvironmentURLIsEmpty() throws {
+        let env = ["STACKNEST_URL": "", "STACKNEST_TOKEN": "ET"]
+        #expect(try resolve(url: "http://other:8080", env: env).token == "ET")
+    }
+
     // MARK: - Empty strings count as unset
 
     @Test func emptyValuesAreTreatedAsUnset() throws {
