@@ -28,7 +28,7 @@ info:
       - `Origin` のヘッダがある。
       - `Sec-Fetch-Site` のヘッダが `same-origin`・`none` 以外。
       - CLI・外部ビューア・`URLSession` は `Origin` も `Sec-Fetch-Site` も付けないので通る。ブラウザでこの口の `/` を直に開くのは `Sec-Fetch-Site: none` で通る。
-    - **共有の口の書き込み。** GET・HEAD 以外の要求で、`Origin` があり、そのホストとポートが `Host` と違えば 403（スキームは比べない。ポートの省略は 80 とみなす。`Origin: null` も 403）。`Origin` の無い要求と、GET・HEAD は確かめない。共有の口は `Host` を確かめない。
+    - **共有の口の書き込み。** GET・HEAD 以外の要求で、`Origin` があり、そのホストとポートが `Host` と違えば 403（`Origin` のスキームは `http` と `https` だけを受け、ほかは 403。`Origin` のポートの省略は `http` なら 80・`https` なら 443、`Host` のポートの省略は 80 とみなす。`Origin: null` も 403）。`Origin` の無い要求と、GET・HEAD は確かめない。共有の口は `Host` を確かめない。
     - **共有の口の「Tailscale からの接続だけ受ける」。** アプリの設定で ON にすると、すべての道で、認証より先に接続の相手と受けた側のアドレスを確かめ、次のどちらでもなければ 403（本文の文言なし）: 相手が Tailscale の範囲（`100.64.0.0/10`・`fd7a:115c:a1e0::/48`）にあり、受けた側がこの Mac の Tailscale のアドレス／相手も受けた側も loopback（`127.0.0.0/8`・`::1`）。`::ffff:` で表した IPv4 は IPv4 として比べる。設定とこの Mac の Tailscale のアドレスは要求のたびに読む（再起動は要らない）。既定は OFF。
 
     **リクエストの本文:**

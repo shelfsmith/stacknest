@@ -14,16 +14,23 @@ func isAllowedAuthority(_ authority: String?, allowed: Set<String>) -> Bool {
     return allowed.contains { $0.lowercased() == lowered }
 }
 
-/// `Origin` のホストとポートが、要求の authority と同じか。スキームは比べない（サーバからは常に http）。
-/// 大文字小文字は問わず、ポートの省略は 80 とみなしてそろえる。`null`・読めない値・authority が無いときは false。
+/// `Origin` のホストとポートが、要求の authority と同じか。`Origin` のスキームは `http` と `https` だけを受ける。
+/// 大文字小文字は問わない。`Origin` のポートの省略は `http` なら 80・`https` なら 443、
+/// authority（`Host`）のポートの省略は 80 とみなしてそろえる（サーバ自身は http で話す）。
+/// `null`・読めない値・ほかのスキーム・authority が無いときは false。
 func isSameOriginWrite(origin: String, authority: String?) -> Bool {
     guard let authority, let target = normalizedHostPort(authority) else { return false }
     let value = origin.lowercased()
     guard let schemeEnd = value.range(of: "://") else { return false }
-    let scheme = value[..<schemeEnd.lowerBound]
-    guard !scheme.isEmpty, scheme.allSatisfy({ $0.isLetter || $0.isNumber || "+-.".contains($0) }) else { return false }
+    let defaultPort: String
+    switch value[..<schemeEnd.lowerBound] {
+    case "http": defaultPort = "80"
+    case "https": defaultPort = "443"
+    default: return false
+    }
     let rest = String(value[schemeEnd.upperBound...])
-    guard !rest.contains(where: { "/?#@ ,".contains($0) }), let source = normalizedHostPort(rest) else { return false }
+    guard !rest.contains(where: { "/?#@ ,".contains($0) }),
+          let source = normalizedHostPort(rest, defaultPort: defaultPort) else { return false }
     return source == target
 }
 
@@ -54,10 +61,10 @@ private func validPort(_ value: Substring) -> String? {
     return String(number)
 }
 
-/// 比べるための `ホスト:ポート`（小文字・ポートの省略は 80）。
-private func normalizedHostPort(_ value: String) -> String? {
+/// 比べるための `ホスト:ポート`（小文字・ポートの省略は `defaultPort`）。
+private func normalizedHostPort(_ value: String, defaultPort: String = "80") -> String? {
     guard let parts = splitAuthority(value.lowercased()) else { return nil }
-    return "\(parts.host):\(parts.port ?? "80")"
+    return "\(parts.host):\(parts.port ?? defaultPort)"
 }
 
 /// 「Tailscale からの接続だけ受ける」ときに通す相手か。次のどちらかのときだけ true:

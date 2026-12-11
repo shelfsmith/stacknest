@@ -46,6 +46,8 @@ struct EndpointGateTests {
         ("http://host:8080", "HOST:8080"),
         ("http://[::1]:8080", "[::1]:8080"),
         ("http://[fd7a::1]", "[fd7a::1]:80"),
+        ("https://host", "host:443"),
+        ("https://host:443", "host:443"),
     ] as [(String, String?)])
     func sameOriginMatches(_ origin: String, _ authority: String?) {
         #expect(isSameOriginWrite(origin: origin, authority: authority))
@@ -64,6 +66,11 @@ struct EndpointGateTests {
         ("http://[::1]:8080", "[::2]:8080"),
         ("http://host:8080", nil),
         ("http://host:8080", ""),
+        ("https://host", "host"),
+        ("https://host", "host:80"),
+        ("http://host", "host:443"),
+        ("ftp://host:8080", "host:8080"),
+        ("ws://host:8080", "host:8080"),
     ] as [(String, String?)])
     func otherOriginIsRejected(_ origin: String, _ authority: String?) {
         #expect(!isSameOriginWrite(origin: origin, authority: authority))
