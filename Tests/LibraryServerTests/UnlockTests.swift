@@ -375,20 +375,52 @@ struct UnlockTests {
         #expect(await lockOut(rl, "L2", "p", at: t) == 30)
     }
 
-    /// 検証中の試行で締め出しが始まり、その後に失敗が届いても 1 回の締め出しとして数える。
-    @Test func lockoutStartedWhileAttemptsInFlightCountsOnce() async {
+    /// 検証中の試行で閾値に届いても締め出しはまだ始まらず、記録された失敗で 1 回だけ始まる。
+    @Test func lockoutStartsFromRecordedFailuresWhileAttemptsInFlight() async {
         let rl = UnlockRateLimiter()
         let t0 = Date(timeIntervalSince1970: 1000)
         for _ in 0..<3 { _ = await attempt(rl, "L", "p", success: false, now: t0) }
         #expect(await rl.beginAttempt("L", principal: "p", now: t0) == .granted)
         #expect(await rl.beginAttempt("L", principal: "p", now: t0) == .granted)
-        // 数 3 ＋検証中 2 で閾値に達し、ここで締め出しが始まる。
-        #expect(await rl.beginAttempt("L", principal: "p", now: t0) == .lockedOut(retryAfter: 30))
+        // 数 3 ＋検証中 2 で閾値に届く。次は待たせるだけで、締め出しは始めない。
+        #expect(await rl.beginAttempt("L", principal: "p", now: t0) == .tooManyConcurrent(retryAfter: 1))
         await rl.finishAttempt("L", principal: "p", success: false, now: t0)
         await rl.finishAttempt("L", principal: "p", success: false, now: t0)
         #expect(await rl.beginAttempt("L", principal: "p", now: t0.addingTimeInterval(1))
                 == .lockedOut(retryAfter: 29))
         #expect(await lockOut(rl, "L", "p", at: t0.addingTimeInterval(30)) == 60)
+    }
+
+    /// 閾値の手前で検証中の試行があるときは、次の試行を待たせるだけで締め出しを始めない。
+    /// 検証中の試行が枠を返せば締め出しは無く、次の締め出しの長さも最初の長さのまま。
+    @Test func inFlightAttemptAtThresholdDoesNotStartLockout() async {
+        let rl = UnlockRateLimiter()
+        let t0 = Date(timeIntervalSince1970: 1000)
+        for _ in 0..<4 { _ = await attempt(rl, "L", "p", success: false, now: t0) }
+        #expect(await rl.beginAttempt("L", principal: "p", now: t0) == .granted)
+        #expect(await rl.beginAttempt("L", principal: "p", now: t0) == .tooManyConcurrent(retryAfter: 1))
+        #expect(await rl.beginAttempt("L", principal: "p", now: t0) == .tooManyConcurrent(retryAfter: 1))
+        await rl.releaseAttempt("L", principal: "p", now: t0)
+        // 締め出しは始まっていない。数は 4 のままなので、あと 1 回の失敗で最初の長さの締め出しになる。
+        #expect(await attempt(rl, "L", "p", success: false, now: t0) == .granted)
+        #expect(await rl.beginAttempt("L", principal: "p", now: t0) == .lockedOut(retryAfter: 30))
+    }
+
+    /// 締め出しが 1 回あった後でも、検証中の試行で閾値に届くだけでは次の段へ進まない。
+    @Test func inFlightAttemptAtThresholdDoesNotExtendLockout() async {
+        let rl = UnlockRateLimiter()
+        var t = Date(timeIntervalSince1970: 1000)
+        #expect(await lockOut(rl, "L", "p", at: t) == 30)
+        t = t.addingTimeInterval(30)
+        for _ in 0..<4 { _ = await attempt(rl, "L", "p", success: false, now: t) }
+        #expect(await rl.beginAttempt("L", principal: "p", now: t) == .granted)
+        for _ in 0..<3 {
+            #expect(await rl.beginAttempt("L", principal: "p", now: t) == .tooManyConcurrent(retryAfter: 1))
+        }
+        await rl.releaseAttempt("L", principal: "p", now: t)
+        // 2 回目の締め出しは 60 秒（段が 1 つだけ進んだ）。
+        #expect(await attempt(rl, "L", "p", success: false, now: t) == .granted)
+        #expect(await rl.beginAttempt("L", principal: "p", now: t) == .lockedOut(retryAfter: 60))
     }
 
     /// 枠だけ返す入口は、失敗の数も締め出しも変えずに同時実行の枠を空ける。

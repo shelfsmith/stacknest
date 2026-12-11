@@ -79,11 +79,18 @@ public actor UnlockRateLimiter {
             states[key] = st
             return .lockedOut(retryAfter: max(1, Int(until.timeIntervalSince(now).rounded(.up))))
         }
-        // 検証中のものを含めて閾値に達しているなら、これ以上は通さない。
-        if st.count + st.inFlight >= maxFailures {
+        // 記録された失敗だけで閾値に達しているときは締め出す。
+        if st.count >= maxFailures {
             let length = startLockout(&st, now: now)
             states[key] = st
             return .lockedOut(retryAfter: max(1, Int(length.rounded(.up))))
+        }
+        // 検証中のものを含めると閾値に達するなら、これ以上は検証へ入れない。
+        // 締め出しは始めない（検証中の試行は成功するか、枠を返すだけかもしれない）。
+        // 締め出しは `finishAttempt` で記録された失敗からだけ始まる。
+        if st.count + st.inFlight >= maxFailures {
+            states[key] = st
+            return .tooManyConcurrent(retryAfter: 1)
         }
         if st.inFlight >= maxConcurrentAttempts {
             states[key] = st
