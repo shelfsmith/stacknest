@@ -834,6 +834,16 @@
         }
       }
     },
+    "この接続は暗号化されません。Tailscale のアドレスを選んでください。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This connection isn't encrypted. Choose a Tailscale address."
+          }
+        }
+      }
+    },
     "トークンを発行できませんでした" : {
       "localizations" : {
         "en" : {
@@ -870,6 +880,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Allow operations that specify file locations from the shared server"
+          }
+        }
+      }
+    },
+    "印の付いた接続は暗号化されません。Tailscale のアドレスを使ってください。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connections marked with a warning aren't encrypted. Use a Tailscale address."
           }
         }
       }

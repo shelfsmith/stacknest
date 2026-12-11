@@ -286,7 +286,7 @@ struct GrantQRSheet: View {
             } else {
                 if addresses.count >= 2 {
                     Picker("接続先", selection: Binding(
-                        get: { selectedHostIP ?? addresses.first?.ip },
+                        get: { NetworkInterfaces.chosenAddress(in: addresses, preferredIP: selectedHostIP)?.ip },
                         set: { selectedHostIP = $0 }
                     )) {
                         ForEach(addresses, id: \.ip) { addr in
@@ -294,7 +294,7 @@ struct GrantQRSheet: View {
                         }
                     }
                 }
-                let chosen = addresses.first(where: { $0.ip == selectedHostIP }) ?? addresses.first
+                let chosen = NetworkInterfaces.chosenAddress(in: addresses, preferredIP: selectedHostIP)
                 if let chosen {
                     VStack(spacing: 8) {
                         QRCodeView(
@@ -303,6 +303,13 @@ struct GrantQRSheet: View {
                         )
                         Text("接続先: \(chosen.interface) — \(chosen.displayHost)")
                             .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        if NetworkInterfaces.needsUnencryptedWarning(chosen) {
+                            Label("この接続は暗号化されません。Tailscale のアドレスを選んでください。",
+                                  systemImage: "exclamationmark.triangle")
+                                .font(.caption).foregroundStyle(.orange)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         Text(grant.token)
                             .font(.system(.caption2, design: .monospaced))
                             .textSelection(.enabled).lineLimit(1).truncationMode(.middle)

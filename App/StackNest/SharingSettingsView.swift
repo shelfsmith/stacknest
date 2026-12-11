@@ -176,7 +176,7 @@ struct SharingSettingsView: View {
 
     @ViewBuilder
     private var connectionSection: some View {
-        // IPv4 + IPv6 を en0 優先・IPv4→IPv6 順で取得する。
+        // IPv4 + IPv6 を Tailscale → en0 → その他の順で取得する。
         let addresses = NetworkInterfaces.addresses()
         Section(String(localized: "sharing.section.connection", defaultValue: "接続")) {
             if addresses.isEmpty {
@@ -195,6 +195,12 @@ struct SharingSettingsView: View {
                                     .monospaced()
                                     .textSelection(.enabled)
                                 Spacer()
+                                if NetworkInterfaces.needsUnencryptedWarning(addr) {
+                                    Image(systemName: "exclamationmark.triangle")
+                                        .foregroundStyle(.orange)
+                                        .help("この接続は暗号化されません。Tailscale のアドレスを選んでください。")
+                                        .accessibilityLabel("この接続は暗号化されません。Tailscale のアドレスを選んでください。")
+                                }
                                 Text(addr.interface)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -203,6 +209,12 @@ struct SharingSettingsView: View {
                     }
                 }
                 .frame(maxHeight: 120)
+                if addresses.contains(where: NetworkInterfaces.needsUnencryptedWarning) {
+                    Label("印の付いた接続は暗号化されません。Tailscale のアドレスを使ってください。",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }
