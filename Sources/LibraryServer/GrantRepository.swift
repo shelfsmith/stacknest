@@ -12,6 +12,9 @@ public protocol GrantRepository: Sendable {
     func all() -> [Grant]
     /// 同じ id が既にあれば置換、無ければ追加する。
     func upsert(_ grant: Grant)
+    /// id の grant を 1 つの錠の中で読み、`mutate` で変えて書き、変えた後の値を返す。
+    /// 無ければ何もせず nil。`mutate` が投げたときは書かない。
+    func update(id: String, _ mutate: (inout Grant) throws -> Void) rethrows -> Grant?
     func delete(id: String)
 }
 
@@ -27,12 +30,10 @@ public struct UserDefaultsGrantRepository: GrantRepository, @unchecked Sendable 
 
     public func all() -> [Grant] { GrantStore.list(defaults: defaults) }
 
-    public func upsert(_ grant: Grant) {
-        if GrantStore.list(defaults: defaults).contains(where: { $0.id == grant.id }) {
-            GrantStore.update(grant, defaults: defaults)
-        } else {
-            GrantStore.add(grant, defaults: defaults)
-        }
+    public func upsert(_ grant: Grant) { GrantStore.upsert(grant, defaults: defaults) }
+
+    public func update(id: String, _ mutate: (inout Grant) throws -> Void) rethrows -> Grant? {
+        try GrantStore.update(id: id, defaults: defaults, mutate)
     }
 
     public func delete(id: String) { GrantStore.delete(id: id, defaults: defaults) }
@@ -52,6 +53,16 @@ public final class InMemoryGrantRepository: GrantRepository, @unchecked Sendable
 
     public func upsert(_ grant: Grant) {
         lock.withLock { grants = grants.filter { $0.id != grant.id } + [grant] }
+    }
+
+    public func update(id: String, _ mutate: (inout Grant) throws -> Void) rethrows -> Grant? {
+        try lock.withLock {
+            guard let i = grants.firstIndex(where: { $0.id == id }) else { return nil }
+            var g = grants[i]
+            try mutate(&g)
+            grants[i] = g
+            return g
+        }
     }
 
     public func delete(id: String) {

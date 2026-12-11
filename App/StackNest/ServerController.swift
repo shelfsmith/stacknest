@@ -59,7 +59,7 @@ final class ServerController {
             let existing = GrantStore.list().first { $0.id == "env-admin" }
             let g = Grant(id: "env-admin", label: existing?.label ?? "(env) admin", token: adminToken,
                           tier: .admin, scope: .all, createdAt: existing?.createdAt ?? Date())
-            if existing != nil { GrantStore.update(g) } else { GrantStore.add(g) }
+            GrantStore.upsert(g)
         }
         let config = Self.makeConfig()
         // Codex 事前レビュー Blocker2: `maintenanceRegistry` を明示的に注入しないと

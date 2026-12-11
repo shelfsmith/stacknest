@@ -602,26 +602,27 @@ public struct LibraryServerCore: Sendable {
         api.patch("grants/:id") { request, context in
             try context.requireAdmin()
             let id = try context.parameters.require("id")
-            guard var g = (effectiveGrantsProvider?() ?? grantRepo.all()).first(where: { $0.id == id }) else {
-                throw HTTPError(.notFound)
-            }
-            // #3: scope 外の grant は 404（存在の有無を漏らさない・GET 一覧と同じ containment）。
-            guard grantScopeIsContained(g.scope, within: context.scope) else {
-                throw HTTPError(.notFound)
-            }
+            // 本文を先に読み切り、grant の確かめと変更は repository の錠の中でまとめて行う。
+            // 読んでいる間に消された grant は錠の中で見つからず 404 になり、作り直されない。
             let req = try await request.decode(as: GrantUpdateRequest.self, context: context)
             // Codex Critical: 更新「後」の scope/tier も呼出者の権限内でなければならない
             // （対象 grant が scope 内でも、`.all` や別ライブラリへ広げれば昇格になるため）。
-            if let s = req.scope {
-                guard grantScopeIsContained(s, within: context.scope) else { throw HTTPError(.forbidden) }
+            let updated = try grantRepo.update(id: id) { g in
+                // #3: scope 外の grant は 404（存在の有無を漏らさない・GET 一覧と同じ containment）。
+                guard grantScopeIsContained(g.scope, within: context.scope) else {
+                    throw HTTPError(.notFound)
+                }
+                if let s = req.scope {
+                    guard grantScopeIsContained(s, within: context.scope) else { throw HTTPError(.forbidden) }
+                }
+                if let t = req.tier {
+                    guard t <= context.tier else { throw HTTPError(.forbidden) }
+                }
+                if let l = req.label { g.label = l }
+                if let t = req.tier  { g.tier  = t }
+                if let s = req.scope { g.scope = s }
             }
-            if let t = req.tier {
-                guard t <= context.tier else { throw HTTPError(.forbidden) }
-            }
-            if let l = req.label { g.label = l }
-            if let t = req.tier  { g.tier  = t }
-            if let s = req.scope { g.scope = s }
-            grantRepo.upsert(g)
+            guard let g = updated else { throw HTTPError(.notFound) }
             return GrantSummaryDTO(id: g.id, label: g.label, tier: g.tier, scope: g.scope)
         }
         api.delete("grants/:id") { _, context in

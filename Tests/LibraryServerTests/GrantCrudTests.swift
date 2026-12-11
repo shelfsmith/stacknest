@@ -10,12 +10,13 @@ import AppCore
 
 @Suite("Grant CRUD")
 struct GrantCrudTests {
+    // 読み書きとも試験の中の repository へ向ける（`UserDefaults.standard` に書かない）。
     private func makeApp(_ grants: [Grant], _ lib: ServedLibrary) -> some ApplicationProtocol {
-        LibraryServerCore(config: .init(port: 0, token: "u", editToken: nil, grantsProvider: { grants }),
-                          dataSource: StaticLibraryDataSource(libraries: [lib])).buildApplication()
+        makeApp(grants, [lib])
     }
     private func makeApp(_ grants: [Grant], _ libs: [ServedLibrary]) -> some ApplicationProtocol {
-        LibraryServerCore(config: .init(port: 0, token: "u", editToken: nil, grantsProvider: { grants }),
+        LibraryServerCore(config: .init(port: 0, token: "u", editToken: nil,
+                                        grantRepository: InMemoryGrantRepository(initial: grants)),
                           dataSource: StaticLibraryDataSource(libraries: libs)).buildApplication()
     }
     private func admin() -> Grant { Grant(id: "adm", label: "admin", token: "ADM", tier: .admin, scope: .all, createdAt: Date(timeIntervalSince1970: 0)) }
