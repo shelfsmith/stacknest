@@ -30,7 +30,8 @@ struct PathOperationsWiringTests {
         #expect(config.allowsPathOperations() == false)
     }
 
-    @Test func localControlFullModeAllowsPathOperations() {
+    @Test(.enabled(if: localControlTokenExists, fullModeSkipReason))
+    func localControlFullModeAllowsPathOperations() {
         let controller = LocalControlController()
         let config = LocalControlController.makeConfig(port: 0, mode: .full, viewerRelay: controller.viewerRelay)
         #expect(config.allowsPathOperations() == true)
@@ -45,7 +46,8 @@ struct PathOperationsWiringTests {
 }
 
 /// クエリの鍵（`?token=`）を受けるかの口ごとのつなぎ。共有サーバは受け（イベントの購読のため）、手元の口は受けない。
-/// 本物の UserDefaults には書かない（共有サーバは試験だけの領域から組み、手元の口は作った config を読むだけ）。
+/// 共有サーバは試験だけの領域から組む。手元の口の全権の形は、本物の UserDefaults に `local_control_token` が
+/// 既にあるときだけ試す（無いと `makeConfig(.full)` が鍵を作って保存するため。無ければ飛ばす）。
 @Suite("口ごとのクエリの鍵")
 @MainActor
 struct QueryCredentialWiringTests {
@@ -56,7 +58,8 @@ struct QueryCredentialWiringTests {
         #expect(ServerController.makeConfig(defaults: defaults).acceptsQueryCredential == true)
     }
 
-    @Test func localControlFullModeRejectsQueryCredential() {
+    @Test(.enabled(if: localControlTokenExists, fullModeSkipReason))
+    func localControlFullModeRejectsQueryCredential() {
         let controller = LocalControlController()
         let config = LocalControlController.makeConfig(port: 12345, mode: .full, viewerRelay: controller.viewerRelay)
         #expect(config.acceptsQueryCredential == false)
@@ -69,6 +72,16 @@ struct QueryCredentialWiringTests {
         #expect(config.acceptsQueryCredential == false)
     }
 }
+
+/// 試験のホストは作者のアプリと UserDefaults を共有する。`LocalControlController.makeConfig(mode: .full)` は
+/// `ServerPreferences.localControlToken()` を呼び、鍵が無ければ作って保存するので、鍵が既にあるときだけ呼ぶ。
+/// キーの名前は `ServerPreferences` の非公開の定数と同じ（ここでは読むだけ）。
+let localControlTokenExists: Bool = {
+    guard let t = UserDefaults.standard.string(forKey: "local_control_token") else { return false }
+    return !t.isEmpty
+}()
+let fullModeSkipReason: Comment =
+    "local_control_token が UserDefaults.standard に無い（makeConfig(.full) が鍵を作って保存するので呼ばない）"
 
 /// リモートの 403 に理由（code と文）が付いていれば、その文を出す。
 @Suite("理由の付いた 403 の表示")

@@ -162,6 +162,24 @@ struct QueryCredentialTests {
         }
     }
 
+    /// 口の設定がサーバの中間処理に届く: `acceptsQueryCredential: false` で組んだサーバでは、
+    /// `/events` でもセッションの鍵のクエリを受けない（401。ルーターの段で終わるので流れは開かない）。
+    /// 設定が届かずに流れが開くと応答が終わらないので、時間の上限で失敗にする。
+    @Test(.timeLimit(.minutes(1)))
+    func serverWithoutQueryCredentialsRejectsEventStreamQuery() async throws {
+        let app = LibraryServerCore(
+            config: .init(port: 0, token: "u", grantRepository: InMemoryGrantRepository(initial: [Self.admin]),
+                          acceptsQueryCredential: false),
+            dataSource: StaticLibraryDataSource(libraries: [])).buildApplication()
+        try await app.test(.router) { client in
+            let session = try await issueSession(client, bearer: "ADM")
+            try await client.execute(uri: "/api/v1/events?token=\(session)", method: .get) { r in
+                #expect(r.status == .unauthorized)
+            }
+        }
+    }
+
+    /// `/local` の道はクエリの鍵を受けない（パスが `/api/v1/events` になりえないので、口の設定によらない）。
     @Test func localEndpointRejectsQueryCredentials() async throws {
         let closes = CloseCounter()
         let app = LibraryServerCore(
