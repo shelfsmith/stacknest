@@ -88,7 +88,8 @@ struct WashiAppearanceTests {
         dark = true
         host.refreshAppearanceForSystemChange()
         #expect(host.reader.settings.userCSS?.contains("#EEEEEE") == true)
-        host.readerView(host.reader, didMoveTo: EPUBLocator(spineIndex: 1, progression: 0.45, idref: "c1"), pageInItem: 1, pageCountInItem: 4); host.readerViewDidFinishRepagination(host.reader)
+        host.readerView(host.reader, didMoveTo: EPUBLocator(spineIndex: 1, progression: 0.45, idref: "c1"), pageInItem: 1, pageCountInItem: 4)
+        host.readerViewDidFinishRepagination(host.reader)
         #expect(navs.count == 1)
     }
     /// 復元のアンカーが載った状態を作る（G56 の非空振り版と同じ手順）。
@@ -109,13 +110,15 @@ struct WashiAppearanceTests {
     @Test func colorOnlyPresetChangeDoesNotCapture() {
         let (host, navCount) = anchoredHost()
         host.applyAppearance(EPUBAppearanceValue(lightPalette: .cream))   // userCSS は nil のまま
-        host.readerView(host.reader, didMoveTo: EPUBLocator(spineIndex: 1, progression: 0.6, idref: "c1"), pageInItem: 2, pageCountInItem: 3); host.readerViewDidFinishRepagination(host.reader)
+        host.readerView(host.reader, didMoveTo: EPUBLocator(spineIndex: 1, progression: 0.6, idref: "c1"), pageInItem: 2, pageCountInItem: 3)
+        host.readerViewDidFinishRepagination(host.reader)
         #expect(navCount() == 0)
     }
     @Test func typefaceChangeCaptures() {
         let (host, navCount) = anchoredHost()
         host.applyAppearance(EPUBAppearanceValue(latinFontFamily: "Georgia"))   // userCSS が変わる
-        host.readerView(host.reader, didMoveTo: EPUBLocator(spineIndex: 1, progression: 0.4, idref: "c1"), pageInItem: 1, pageCountInItem: 4); host.readerViewDidFinishRepagination(host.reader)
+        host.readerView(host.reader, didMoveTo: EPUBLocator(spineIndex: 1, progression: 0.4, idref: "c1"), pageInItem: 1, pageCountInItem: 4)
+        host.readerViewDidFinishRepagination(host.reader)
         #expect(navCount() == 1)
     }
     /// G57（Codex P2）: 「コントラストを上げる」の間は Washi が背景と文字を純白／純黒に固定するので、

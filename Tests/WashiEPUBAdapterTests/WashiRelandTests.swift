@@ -59,7 +59,7 @@ struct WashiRelandTests {
 
     // MARK: G84 — 完了の通知で戻る
 
-    /// 文字サイズを変える → 同じ項目の報告ではまだ戻らない → 通知で控えた文へ 1 回戻る。
+    /// 文字サイズを変える → 同じ項目の報告ではまだ戻らない → 通知で控えた文へ戻る。
     @Test func fontScaleChangeRelandsOnRepaginationNotice() {
         let h = makeLoaded()
         h.host.fontScale = 1.4
@@ -69,7 +69,7 @@ struct WashiRelandTests {
         #expect(h.navs.count == 1)
         #expect(h.navs.first?.textOffset == 400)
         #expect(h.navs.first?.idref == "c2")
-        // 着地の報告の後はもう戻さない
+        // 着地の報告では戻らない（戻るのは通知だけ）
         h.report(2, 0.5, page: 5, count: 11)
         #expect(h.navs.count == 1)
     }
@@ -131,44 +131,41 @@ struct WashiRelandTests {
         #expect(h.navs.isEmpty)
     }
 
-    /// 通知のときの今の位置は、最後の報告ではなく currentLocator を読む（同じ項目なら戻る）。
+    /// 通知のときの今の位置は、最後の報告ではなく currentLocator を読む: 最後の報告が控えと同じ項目でも、
+    /// currentLocator の idref が食い違えば戻らない（最後の報告を読む実装なら戻ってしまう）。
     @Test func noticeReadsCurrentLocator() {
         let h = makeLoaded()
         h.host.fontScale = 1.4
-        h.report(2, 0.47, idref: nil, page: 5, count: 11)
-        h.current = EPUBLocator(spineIndex: 2, progression: 0.47, idref: "c2")
+        h.report(2, 0.47, page: 5, count: 11)   // 最後の報告は c2（控えと同じ項目）
+        h.current = EPUBLocator(spineIndex: 2, progression: 0.47, idref: "c9")
         h.finish()
-        #expect(h.navs.count == 1)
+        #expect(h.navs.isEmpty)
     }
 
-    /// 1 回だけ変えたら、通知が 2 回来ても戻るのは 1 回。
-    @Test func singleChangeRelandsOnce() {
+    /// 通知で戻った後も控えは残り、次の通知（繰り越しの再ページ割り・隠して戻す・窓の大きさ）でも同じ文へ戻る。
+    @Test func targetSurvivesNoticeAndNextNoticeRelandsAgain() {
         let h = makeLoaded()
         h.host.fontScale = 1.4
         h.report(2, 0.47, page: 5, count: 11)
         h.finish()
+        h.report(2, 0.5, page: 5, count: 11)     // 戻った先の着地
+        h.report(2, 0.44, page: 6, count: 13)    // 後の再ページ割りの報告（利用者は動いていない）
         h.finish()
-        #expect(h.navs.count == 1)
-    }
-
-    /// 再ページ割りの途中で 2 回目を変えたら（控えがある間の控え）、通知 1（1 回目の組版）でも
-    /// 通知 2（繰り越しの 2 回目の組版）でも同じ文へ戻る。3 回目の通知では戻らない。
-    @Test func secondChangeDuringRepaginationRelandsOnBothNotices() {
-        let h = makeLoaded()
-        h.host.fontScale = 1.2
-        h.report(2, 0.47, page: 5, count: 11)
-        #expect(h.navs.isEmpty)                  // 報告では戻らない
-        h.host.fontScale = 1.4                   // 1 回目の再ページ割りの途中（Washi は繰り越す）
-        h.finish()                               // 通知 1
-        #expect(h.navs.count == 1)
-        h.report(2, 0.5, page: 5, count: 11)     // 通知 1 の go(to:) の着地
-        h.report(2, 0.44, page: 6, count: 13)    // 繰り越しの再ページ割りの報告
-        h.finish()                               // 通知 2
         #expect(h.navs.count == 2)
         #expect(h.navs.map(\.textOffset) == [400, 400])
-        #expect(h.navs.last?.idref == "c2")
+        #expect(h.navs.map(\.idref) == ["c2", "c2"])
+    }
+
+    /// 1 回の adjustFontScale(by:) は host と Washi（didChangeFontScale）の両方から控えを求めるが、控えは 1 つ。
+    /// 通知が 2 回来ても 2 回とも同じ文へ戻る（害が無い）。
+    @Test func singleAdjustThenTwoNoticesBothRelandToSameSentence() {
+        let h = makeLoaded()
+        h.host.adjustFontScale(by: 0.1)
+        h.report(2, 0.47, page: 5, count: 11)
+        h.finish()
         h.finish()
         #expect(h.navs.count == 2)
+        #expect(h.navs.map(\.textOffset) == [400, 400])
     }
 
     /// 控えがある間の報告は補完しない。利用者の操作で控えを捨てた後の報告は補完する。
@@ -186,7 +183,7 @@ struct WashiRelandTests {
         #expect(h.fetches == 1)
     }
 
-    /// 戻る通知の後の着地の報告は補完しない（保護で文を保つ）。利用者が動いた後の報告は補完する（対照）。
+    /// 戻った後の着地・後の報告も、控えがある間は補完しない。利用者が動いた後の報告は補完する（対照）。
     @Test func relandingLandingDoesNotFetch() async {
         let h = makeLoaded()
         await h.drain()
@@ -196,11 +193,38 @@ struct WashiRelandTests {
         h.finish()
         #expect(h.navs.count == 1)
         h.report(2, 0.5, page: 5, count: 11)
+        h.report(2, 0.55, page: 5, count: 11)
         await h.drain()
         #expect(h.fetches == 0)
+        h.host.goForward()
         h.report(2, 0.6, page: 6, count: 11)
         await h.drain()
         #expect(h.fetches == 1)
+    }
+
+    /// 戻った後に、利用者の操作・外からの go(to:)・別の項目の報告・失敗があれば、次の通知では戻らない。
+    @Test func dropAfterRelandStopsLaterNotices() {
+        for drop in 0..<8 {
+            let h = makeLoaded()
+            h.host.fontScale = 1.4
+            h.report(2, 0.47, page: 5, count: 11)
+            h.finish()
+            #expect(h.navs.count == 1, "drop \(drop)")
+            h.report(2, 0.5, page: 5, count: 11)   // 着地
+            switch drop {
+            case 0: h.host.goForward()
+            case 1: _ = h.host.readerView(h.host.reader, didClick: Self.click)
+            case 2: _ = h.host.readerView(h.host.reader, shouldFollowInternalLink: Self.link)
+            case 3: h.host.userDidScrollWheel()
+            case 4: h.host.goToBookEnd()
+            case 5: h.host.go(to: EPUBLocatorValue(spine: 2, progress: 0.9, cfi: "washi:t=900;idref=c2", engine: "washi"))
+            case 6: h.report(4, 0.1, idref: "c4", page: 0, count: 6)
+            default: h.host.readerView(h.host.reader, didFailWith: LoadFailure())
+            }
+            h.report(2, 0.6, page: 6, count: 11)
+            h.finish()
+            #expect(h.navs.count == 1, "drop \(drop)")
+        }
     }
 
     // MARK: 控える場面・控えない場面
@@ -424,8 +448,8 @@ struct WashiRelandTests {
         #expect(h.navs.isEmpty)
     }
 
-    /// 2 回目の変更の後に利用者が動いたら、「もう一度」の印も捨てる（どちらの通知でも戻らない）。
-    @Test func userActionAfterSecondChangeDropsBoth() {
+    /// 2 回続けて変えた後に利用者が動いたら、どの通知でも戻らない。
+    @Test func userActionAfterSecondChangeDropsTarget() {
         let h = makeLoaded()
         h.host.fontScale = 1.2
         h.host.fontScale = 1.4
@@ -434,30 +458,6 @@ struct WashiRelandTests {
         h.finish()
         h.finish()
         #expect(h.navs.isEmpty)
-    }
-
-    /// 「もう一度」の印は、ページ送り・別の項目の報告で控えを捨てたときにも消える
-    /// （後の 1 回だけの変更で、通知 2 回のどちらでも戻ることにならない）。
-    @Test func againFlagIsDroppedWithTheTarget() async {
-        for drop in [0, 1] {
-            let h = makeLoaded()
-            h.host.fontScale = 1.2
-            h.host.fontScale = 1.4               // 印が立つ
-            switch drop {
-            case 0: h.host.goForward()
-            default: h.report(4, 0.1, idref: "c4", page: 0, count: 6)
-            }
-            // 文を補完で載せ直す（go(to:) はそれ自体が控えを捨てるので使わない）
-            h.host.fetchAnchoredLocator = { EPUBLocator(spineIndex: 2, progression: 0.6, idref: "c2", textOffset: 500) }
-            h.report(2, 0.6, page: 3, count: 7)
-            await h.drain()
-            #expect(h.host.lastPublished?.textOffset == 500, "drop \(drop)")
-            h.host.fontScale = 1.6               // 1 回だけ変える
-            h.report(2, 0.57, page: 5, count: 11)
-            h.finish()
-            h.finish()
-            #expect(h.navs.map(\.textOffset) == [500], "drop \(drop)")
-        }
     }
 
     /// ページを送らないホイールでは復元の保護を外さない（同じ鍵の報告は復元のアンカーを保つ）。
