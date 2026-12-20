@@ -120,10 +120,11 @@ public struct LibraryServerConfig: Sendable {
     /// 127.0.0.1 の口（`LocalControlController.makeConfig`）だけが入れる。`apiOnly`・`adminTier` からは導かない。
     public var allowedAuthorities: Set<String>?
     /// 「Tailscale からの接続だけ受ける」。要求のたびに呼ぶ。nil を返せば確かめない（OFF）。
-    /// 配列を返せば ON で、配列はこの Mac の今の Tailscale のアドレス（数値表記。`getifaddrs` から得たもの）。
-    /// ON のときは、相手が Tailscale の範囲で受けた側がその配列のどれか、または両側が loopback の要求だけを通し、
+    /// 配列を返せば ON で、配列はこの Mac の今の Tailscale のアドレスとそれを持つインターフェースの組（`getifaddrs` から得たもの）。
+    /// ON のときは、相手が Tailscale の範囲で受けた側がその配列のどれかで、相手へ返す経路がその項目のインターフェースを通る
+    /// （相手がその配列のどれかなら経路は見ない）要求と、両側が loopback の要求だけを通し、
     /// ほかは 403（`EndpointGateMiddleware`）。欄が nil なら確かめない（127.0.0.1 の口）。
-    public var tailscaleOnlyPeers: (@Sendable () -> [String]?)?
+    public var tailscaleOnlyPeers: (@Sendable () -> [TailscaleLocalAddress]?)?
     /// 共有の口が受ける Host の名前（小文字の集合。この Mac の名前）。要求のたびに呼ぶ。
     /// あれば、IP アドレス・`localhost`・この集合の名前以外の Host と、Host の無い要求を 403 にする
     /// （`isAllowedSharedHost`・`EndpointGateMiddleware`）。nil なら Host を確かめない（試験の既定と 127.0.0.1 の口）。
@@ -172,7 +173,7 @@ public struct LibraryServerConfig: Sendable {
                 userExtensions: @escaping @Sendable () -> UserExtensionMap = { UserExtensionStore.shared.snapshot },
                 allowsPathOperations: @escaping @Sendable () -> Bool = { false },
                 allowedAuthorities: Set<String>? = nil,
-                tailscaleOnlyPeers: (@Sendable () -> [String]?)? = nil,
+                tailscaleOnlyPeers: (@Sendable () -> [TailscaleLocalAddress]?)? = nil,
                 sharedHostNames: (@Sendable () -> Set<String>)? = nil,
                 hidesLockedLibraryCounts: Bool = true) {
         self.host = host

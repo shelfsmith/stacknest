@@ -98,18 +98,41 @@ private func normalizedHostPort(_ value: String, defaultPort: String = "80") -> 
     return "\(parts.host):\(parts.port ?? defaultPort)"
 }
 
+/// この Mac の Tailscale のアドレスと、それを持つインターフェースの名前（`getifaddrs` から得たもの）。
+public struct TailscaleLocalAddress: Sendable, Equatable {
+    /// 数値表記のアドレス（`100.x.y.z`・`fd7a:115c:a1e0:…`）。
+    public let ip: String
+    /// インターフェースの名前（`utun4` など）。
+    public let interface: String
+
+    public init(ip: String, interface: String) {
+        self.ip = ip
+        self.interface = interface
+    }
+}
+
 /// 「Tailscale からの接続だけ受ける」ときに通す相手か。次のどちらかのときだけ true:
-/// - 相手が Tailscale の範囲にあり、受けた側のアドレスが `localTailscale`（この Mac の Tailscale のアドレス）のどれか
+/// - 相手が Tailscale の範囲にあり、受けた側のアドレスが `localTailscale`（この Mac の Tailscale のアドレス）のどれかで、
+///   かつ、相手が `localTailscale` のどれか（この Mac の中から Tailscale のアドレスへつないだ）であるか、
+///   `routeInterface(相手)`（相手へ返す経路のインターフェース）が受けた側の項目の `interface` と同じ
 /// - 相手も受けた側も loopback（`127.0.0.0/8`・`::1`）
-/// `::ffff:` で表した IPv4 は IPv4 にそろえてから比べる。ポートは見ない。どちらかのアドレスが無い・IP でないときは false。
+/// `::ffff:` で表した IPv4 は IPv4 にそろえてから比べる（`routeInterface` にもそろえたバイト列を渡す）。ポートは見ない。
+/// どちらかのアドレスが無い・IP でないとき、`routeInterface` が nil を返すときは false。
+/// `routeInterface` を呼ぶのは、ほかの条件をすべて満たし、相手がこの Mac のアドレスでないときだけ（多くても 1 回）。
 /// `localTailscale` は `getifaddrs` から得た数値表記だけを渡す（読めない項目は無視する）。
-func isAllowedPeer(remote: SocketAddress?, local: SocketAddress?, localTailscale: [String]) -> Bool {
+func isAllowedPeer(remote: SocketAddress?, local: SocketAddress?, localTailscale: [TailscaleLocalAddress],
+                   routeInterface: ([UInt8]) -> String?) -> Bool {
     guard let remote = remote.flatMap(canonicalBytes), let local = local.flatMap(canonicalBytes) else { return false }
     if isLoopback(remote) { return isLoopback(local) }
     guard TailscaleAddress.contains(bytes: remote) else { return false }
-    return localTailscale.contains { entry in
-        TailscaleAddress.parse(entry).map(TailscaleAddress.canonical) == local
+    let known = localTailscale.compactMap { entry in
+        TailscaleAddress.parse(entry.ip).map { (bytes: TailscaleAddress.canonical($0), interface: entry.interface) }
     }
+    let receiving = known.filter { $0.bytes == local }
+    guard !receiving.isEmpty else { return false }
+    if known.contains(where: { $0.bytes == remote }) { return true }
+    guard let route = routeInterface(remote), !route.isEmpty else { return false }
+    return receiving.contains { $0.interface == route }
 }
 
 /// ソケットのアドレスのバイト列（IPv4 は 4・IPv6 は 16。`::ffff:` の IPv4 は 4 にそろえる）。IP でなければ nil。
@@ -143,22 +166,28 @@ private func isLoopback(_ bytes: [UInt8]) -> Bool {
 ///   `Origin` のホストとポートが authority と違うときに断る。
 /// - `tailscaleOnlyPeers` が配列を返すとき（「Tailscale からの接続だけ受ける」が ON）: 道・メソッドを問わず、
 ///   `isAllowedPeer` が false の要求を断る。閉包は要求のたびに 1 回呼ぶ（設定の切り替えと Tailscale の接続の変化が
-///   次の要求から効く）。
+///   次の要求から効く）。返りの経路は `routeInterface`（既定は経路表を引く `RouteLookup`）で引き、通した結果だけを
+///   `RouteInterfaceCache` に 5 秒覚える。断った相手の覚えた結果は捨てる。
 struct EndpointGateMiddleware: RouterMiddleware {
     typealias Context = LibraryRequestContext
 
     let allowedAuthorities: Set<String>?
-    let tailscaleOnlyPeers: (@Sendable () -> [String]?)?
+    let tailscaleOnlyPeers: (@Sendable () -> [TailscaleLocalAddress]?)?
     let sharedHostNames: (@Sendable () -> Set<String>)?
+    let routeCache: RouteInterfaceCache
 
     static let secFetchSite = HTTPField.Name("Sec-Fetch-Site")!
     private static let allowedFetchSites: Set<String> = ["same-origin", "none"]
 
-    init(allowedAuthorities: Set<String>?, tailscaleOnlyPeers: (@Sendable () -> [String]?)? = nil,
-         sharedHostNames: (@Sendable () -> Set<String>)? = nil) {
+    init(allowedAuthorities: Set<String>?, tailscaleOnlyPeers: (@Sendable () -> [TailscaleLocalAddress]?)? = nil,
+         sharedHostNames: (@Sendable () -> Set<String>)? = nil,
+         routeInterface: @escaping @Sendable ([UInt8]) -> String? = {
+             RouteLookup.outgoingInterface(forAddressBytes: $0)
+         }) {
         self.allowedAuthorities = allowedAuthorities
         self.tailscaleOnlyPeers = tailscaleOnlyPeers
         self.sharedHostNames = sharedHostNames
+        self.routeCache = RouteInterfaceCache(lookup: routeInterface)
     }
 
     func handle(
@@ -172,8 +201,21 @@ struct EndpointGateMiddleware: RouterMiddleware {
 
     func checkPeer(_ context: Context) throws {
         guard let localTailscale = tailscaleOnlyPeers?() else { return }
-        guard isAllowedPeer(remote: context.remoteAddress, local: context.localAddress,
-                            localTailscale: localTailscale) else { throw HTTPError(.forbidden) }
+        var looked: (bytes: [UInt8], interface: String)?
+        let allowed = isAllowedPeer(remote: context.remoteAddress, local: context.localAddress,
+                                    localTailscale: localTailscale) { bytes in
+            let interface = routeCache.interface(for: bytes)
+            looked = interface.map { (bytes, $0) }
+            return interface
+        }
+        if let looked {
+            if allowed {
+                routeCache.remember(looked.interface, for: looked.bytes)
+            } else {
+                routeCache.forget(looked.bytes)
+            }
+        }
+        guard allowed else { throw HTTPError(.forbidden) }
     }
 
     func check(_ request: Request) throws {

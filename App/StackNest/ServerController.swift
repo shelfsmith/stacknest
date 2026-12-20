@@ -179,9 +179,12 @@ final class ServerController {
             allowsPathOperations: { ServerPreferences.allowsRemotePathOperations(defaults: switchDefaults) },
             // 「Tailscale からの接続だけ受ける」。要求のたびに設定とこの Mac の Tailscale のアドレスを読むので、
             // スイッチの切り替えも、アプリより後に Tailscale がつながったときも、再起動なしに効く。
+            // アドレスとそれを持つインターフェースの組を渡す（門は相手へ返す経路のインターフェースと比べる）。
             tailscaleOnlyPeers: {
-                ServerPreferences.acceptsOnlyTailscalePeers(defaults: switchDefaults)
-                    ? NetworkInterfaces.tailscaleAddressStrings() : nil
+                guard ServerPreferences.acceptsOnlyTailscalePeers(defaults: switchDefaults) else { return nil }
+                return NetworkInterfaces.tailscaleAddresses().map {
+                    TailscaleLocalAddress(ip: $0.ip, interface: $0.interface)
+                }
             },
             // 共有の口は、IP アドレス・localhost・この Mac の名前の Host だけに答える。名前は
             // `LocalHostNames` が裏で引き直して覚えたものを要求のたびに読む（要求の道では名前を引かない）。

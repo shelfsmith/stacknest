@@ -116,8 +116,12 @@ struct TailscaleOnlyWiringTests {
         #expect(peers() == nil)   // 既定は OFF（確かめない）
         ServerPreferences.setAcceptsOnlyTailscalePeers(true, defaults: defaults)
         // 同じ config のまま ON になる。この Mac に Tailscale が無ければ空の配列（loopback だけが通る）。
+        // 項目はアドレスとそれを持つインターフェースの組（この Mac の Tailscale のアドレスと同じ並び）。
         let current = try #require(peers())
-        #expect(current.allSatisfy { TailscaleAddress.contains($0) })
+        let expected = NetworkInterfaces.tailscaleAddresses()
+        #expect(current.map(\.ip) == expected.map(\.ip))
+        #expect(current.map(\.interface) == expected.map(\.interface))
+        #expect(current.allSatisfy { TailscaleAddress.contains($0.ip) && $0.interface.hasPrefix("utun") })
         ServerPreferences.setAcceptsOnlyTailscalePeers(false, defaults: defaults)
         #expect(peers() == nil)
     }

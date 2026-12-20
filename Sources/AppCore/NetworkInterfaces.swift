@@ -120,7 +120,12 @@ public enum NetworkInterfaces {
 
     /// この Mac の今の Tailscale のアドレス（IPv4・IPv6 の数値表記）。呼ぶたびに列挙し直す。
     public static func tailscaleAddressStrings() -> [String] {
-        enumerate().filter(\.isTailscale).map(\.ip)
+        tailscaleAddresses().map(\.ip)
+    }
+
+    /// この Mac の今の Tailscale のアドレスと、それを持つインターフェース。呼ぶたびに列挙し直す。
+    public static func tailscaleAddresses() -> [Address] {
+        enumerate().filter(\.isTailscale)
     }
 
     public static func ipv4Addresses() -> [Address] {
