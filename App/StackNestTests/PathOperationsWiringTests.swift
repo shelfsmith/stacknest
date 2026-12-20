@@ -137,6 +137,34 @@ struct TailscaleOnlyWiringTests {
     }
 }
 
+/// 共有の口の Host の名前のつなぎ。共有サーバはこの Mac の名前を渡し、手元の口は渡さない（今の authority の判定だけ）。
+@Suite("口ごとの Host の名前")
+@MainActor
+struct SharedHostNamesWiringTests {
+    @Test func sharedServerPassesThisMacsNames() throws {
+        let name = "SharedHostNamesWiringTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let names = try #require(ServerController.makeConfig(defaults: defaults).sharedHostNames)
+        // 名前は小文字だけ（この Mac の名前は環境で違うので、形だけを見る）。
+        #expect(names().allSatisfy { $0 == $0.lowercased() && !$0.isEmpty })
+    }
+
+    @Test(.enabled(if: localControlTokenExists, fullModeSkipReason))
+    func localControlFullModeDoesNotPassNames() {
+        let controller = LocalControlController()
+        let config = LocalControlController.makeConfig(port: 12345, mode: .full, viewerRelay: controller.viewerRelay)
+        #expect(config.sharedHostNames == nil)
+    }
+
+    @Test func localControlViewerModeDoesNotPassNames() {
+        let controller = LocalControlController()
+        let config = LocalControlController.makeConfig(port: 12345, mode: .viewerTokensOnly,
+                                                       viewerRelay: controller.viewerRelay)
+        #expect(config.sharedHostNames == nil)
+    }
+}
+
 /// 試験のホストは作者のアプリと UserDefaults を共有する。`LocalControlController.makeConfig(mode: .full)` は
 /// `ServerPreferences.localControlToken()` を呼び、鍵が無ければ作って保存するので、鍵が既にあるときだけ呼ぶ。
 /// キーの名前は `ServerPreferences` の非公開の定数と同じ（ここでは読むだけ）。

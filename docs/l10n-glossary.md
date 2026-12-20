@@ -189,6 +189,9 @@ App の文字列カタログは **1 つの日本語キーに 1 つの英訳**し
 | この Mac の中からの接続 | connections from this Mac | G82。loopback（127.0.0.1・::1）の接続。「Tailscale からの接続だけ受ける」の説明とヘルプ |
 | ライブ同期のイベントの流れ | live sync event stream | G82。`/events` の応答。「Tailscale からの接続だけ受ける」のヘルプで、オンにした時点で続いている応答の例 |
 | 代理（`tailscale serve`・funnel など） | proxy | G82。共有サーバへ取り次ぐもの（同じ Mac で動かすものを含む）。ヘルプでは「代理（リバースプロキシ）」・reverse proxy とも書く |
+| この Mac の名前 | this Mac's names | G82。共有サーバが受ける名前（ホスト名・○○.local・Tailscale の MagicDNS の名前）。ヘルプの共有の段落 |
+| ホスト名・○○.local・Tailscale の MagicDNS の名前 | its host name, its .local name, or its Tailscale MagicDNS name | G82。「この Mac の名前」の中身。MagicDNS は訳さない |
+| 別の名前を付けて開く | open it under another name | G82。代理などで、この Mac の名前でも IP アドレスでもない名前で共有サーバを開くこと（断る） |
 | 対応アプリ | supported app | G60 v3。Info.plist の `StackNestViewerSupport` で対応を宣言したアプリ。文中は小文字 |
 | 〈アプリ名〉 が本を読み込んでいません | 〈app〉 hasn't loaded the book. | G60 v3。参照ファイルを渡してから一定時間後のお知らせ |
 | 従来の開き方で開く | Open the Usual Way | G60 v3。そのお知らせのボタン（ローカル＝ファイルのまま、リモート＝内蔵ビューア） |

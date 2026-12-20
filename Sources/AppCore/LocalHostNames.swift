@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: MIT
+import Foundation
+import Darwin
+#if canImport(SystemConfiguration)
+import SystemConfiguration
+#endif
+
+/// 逆引きの結果。`failed` は名前が無いと決まらなかったとき（DNS に届かないなど）。
+public enum ReverseLookupResult: Sendable, Equatable {
+    case name(String)
+    case noName
+    case failed
+}
+
+/// この Mac の名前（小文字の集合）。共有の口が受ける Host の名前として使う。
+///
+/// 集める名前:
+/// - `gethostname()` の名前のうち、`.local` で終わるものか 1 ラベルのもの
+/// - `SCDynamicStoreCopyLocalHostName` の名前に `.local` を付けたもの
+/// - この Mac の Tailscale のアドレスの逆引きのうち、`.ts.net` で終わるもの（末尾の点は除く）
+/// - それぞれの最初のラベル
+/// 空・IP アドレスの形・ASCII でない文字などを含む名前は入れない。小文字化は ASCII だけ。
+///
+/// 更新: ホスト名と `.local` の名前は `init` と `refresh()` で同期に取る。逆引きは専用の直列キューで 1 本ずつ行い
+/// （走っている間に頼まれた分は 1 回にまとめる）、`startUpdating()` のとき・10 秒ごとの見比べで Tailscale の
+/// アドレスが変わったとき・前に引いてから 60 秒たったときに引き直す。逆引きが `failed` のときは、そのアドレスの
+/// 前の名前を残す。`current` は覚えた集合を返すだけで、名前を引かない。
+public final class LocalHostNames: @unchecked Sendable {
+    public static let shared = LocalHostNames()
+
+    static let checkInterval: TimeInterval = 10
+    static let lookupInterval: TimeInterval = 60
+
+    private let hostName: @Sendable () -> String?
+    private let localHostName: @Sendable () -> String?
+    private let tailscaleAddresses: @Sendable () -> [String]
+    private let reverseLookup: @Sendable (String) -> ReverseLookupResult
+    private let now: @Sendable () -> Date
+
+    private let lookupQueue = DispatchQueue(label: "app.shelfsmith.stacknest.local-host-names.lookup")
+    private let timerQueue = DispatchQueue(label: "app.shelfsmith.stacknest.local-host-names.timer")
+
+    // `lock` で守る
+    private let lock = NSLock()
+    private var localNames: Set<String> = []
+    private var magicDNSNames: [String: Set<String>] = [:]   // Tailscale のアドレス → 名前
+    private var lastAddresses: [String]?
+    private var lastLookup: Date?
+    private var lookupScheduled = false
+    private var lookupRequestedAgain = false
+    private var timer: DispatchSourceTimer?
+
+    public convenience init() {
+        self.init(hostName: Self.systemHostName, localHostName: Self.systemLocalHostName,
+                  tailscaleAddresses: { NetworkInterfaces.tailscaleAddressStrings() },
+                  reverseLookup: Self.systemReverseLookup)
+    }
+
+    /// 取得の関数を差し替えられる（試験用）。`init` はホスト名と `.local` の名前だけを取り、逆引きはしない。
+    public init(hostName: @escaping @Sendable () -> String?,
+                localHostName: @escaping @Sendable () -> String?,
+                tailscaleAddresses: @escaping @Sendable () -> [String],
+                reverseLookup: @escaping @Sendable (String) -> ReverseLookupResult,
+                now: @escaping @Sendable () -> Date = { Date() }) {
+        self.hostName = hostName
+        self.localHostName = localHostName
+        self.tailscaleAddresses = tailscaleAddresses
+        self.reverseLookup = reverseLookup
+        self.now = now
+        self.localNames = Self.collectLocalNames(hostName: hostName(), localHostName: localHostName())
+    }
+
+    deinit {
+        timer?.cancel()
+    }
+
+    /// 覚えている名前（小文字）。
+    public var current: Set<String> {
+        lock.withLock { magicDNSNames.values.reduce(localNames) { $0.union($1) } }
+    }
+
+    /// ホスト名と `.local` の名前を今取り直し、逆引きを裏で頼む。
+    public func refresh() {
+        let names = Self.collectLocalNames(hostName: hostName(), localHostName: localHostName())
+        lock.withLock { localNames = names }
+        scheduleLookup()
+    }
+
+    /// 引き直しを始める（すぐに 1 回引き、10 秒ごとに見比べる）。何度呼んでもタイマーは 1 つ。
+    public func startUpdating() {
+        let source = DispatchSource.makeTimerSource(queue: timerQueue)
+        source.schedule(deadline: .now() + Self.checkInterval, repeating: Self.checkInterval)
+        source.setEventHandler { [weak self] in self?.checkForChanges() }
+        lock.withLock {
+            timer?.cancel()
+            timer = source
+        }
+        source.resume()
+        refresh()
+    }
+
+    /// 引き直しを止める。覚えた名前は残す。
+    public func stopUpdating() {
+        lock.withLock {
+            timer?.cancel()
+            timer = nil
+        }
+    }
+
+    /// 10 秒ごとの見比べ。Tailscale のアドレスが変わったか、前に引いてから 60 秒たったら引き直す。
+    func checkForChanges() {
+        let addresses = tailscaleAddresses().sorted()
+        let due: Bool = lock.withLock {
+            let changed = lastAddresses != addresses
+            let stale = lastLookup.map { now().timeIntervalSince($0) >= Self.lookupInterval } ?? true
+            if changed { lastAddresses = addresses }
+            return changed || stale
+        }
+        if due { refresh() }
+    }
+
+    /// 頼んだ逆引きが終わるまで待つ（試験用）。
+    func waitForLookups() {
+        lookupQueue.sync {}
+    }
+
+    private func scheduleLookup() {
+        let start: Bool = lock.withLock {
+            lastLookup = now()
+            if lookupScheduled {
+                lookupRequestedAgain = true
+                return false
+            }
+            lookupScheduled = true
+            return true
+        }
+        guard start else { return }
+        lookupQueue.async { [weak self] in self?.runLookups() }
+    }
+
+    private func runLookups() {
+        while true {
+            let addresses = tailscaleAddresses().sorted()
+            lock.withLock { lastAddresses = addresses }
+            var results: [String: ReverseLookupResult] = [:]
+            for address in addresses {
+                results[address] = reverseLookup(address)
+            }
+            let again: Bool = lock.withLock {
+                var next: [String: Set<String>] = [:]
+                for address in addresses {
+                    switch results[address] ?? .failed {
+                    case .name(let name):
+                        let names = Self.magicDNSNames(from: name)
+                        if !names.isEmpty { next[address] = names }
+                    case .noName:
+                        break
+                    case .failed:
+                        if let previous = magicDNSNames[address] { next[address] = previous }
+                    }
+                }
+                magicDNSNames = next
+                if lookupRequestedAgain {
+                    lookupRequestedAgain = false
+                    return true
+                }
+                lookupScheduled = false
+                return false
+            }
+            if !again { return }
+        }
+    }
+
+    // MARK: - 名前の形
+
+    static func collectLocalNames(hostName: String?, localHostName: String?) -> Set<String> {
+        var names = Set<String>()
+        if let host = hostName.map(normalized), host.hasSuffix(".local") || !host.contains(".") {
+            insert(host, into: &names)
+        }
+        if let local = localHostName.map(normalized), !local.isEmpty, !local.contains(".") {
+            insert(local + ".local", into: &names)
+        }
+        return names
+    }
+
+    static func magicDNSNames(from name: String) -> Set<String> {
+        let host = normalized(name)
+        guard host.hasSuffix(".ts.net") else { return [] }
+        var names = Set<String>()
+        insert(host, into: &names)
+        return names
+    }
+
+    /// 名前とその最初のラベルを入れる（使えない形の名前は入れない）。
+    private static func insert(_ name: String, into names: inout Set<String>) {
+        guard isUsableName(name) else { return }
+        names.insert(name)
+        if let first = name.split(separator: ".", omittingEmptySubsequences: false).first.map(String.init),
+           isUsableName(first) {
+            names.insert(first)
+        }
+    }
+
+    /// ASCII だけを小文字にし、末尾の点を除く。
+    static func normalized(_ name: String) -> String {
+        var lowered = String(decoding: name.utf8.map { (0x41...0x5A).contains($0) ? $0 + 0x20 : $0 },
+                             as: UTF8.self)
+        while lowered.hasSuffix(".") { lowered.removeLast() }
+        return lowered
+    }
+
+    private static let allowedCharacters = Set("abcdefghijklmnopqrstuvwxyz0123456789-_.")
+
+    private static func isUsableName(_ name: String) -> Bool {
+        guard !name.isEmpty, !name.hasPrefix("."), !name.contains(".."),
+              name.allSatisfy({ allowedCharacters.contains($0) }) else { return false }
+        var v4 = in_addr()
+        var v6 = in6_addr()
+        return inet_pton(AF_INET, name, &v4) != 1 && inet_pton(AF_INET6, name, &v6) != 1
+    }
+
+    // MARK: - この Mac から取る
+
+    @Sendable static func systemHostName() -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXHOSTNAMELEN) + 1)
+        guard gethostname(&buffer, buffer.count - 1) == 0 else { return nil }
+        return string(fromCString: buffer)
+    }
+
+    @Sendable static func systemLocalHostName() -> String? {
+        #if canImport(SystemConfiguration)
+        return SCDynamicStoreCopyLocalHostName(nil) as String?
+        #else
+        return nil
+        #endif
+    }
+
+    private static func string(fromCString buffer: [CChar]) -> String {
+        String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+
+    /// 数値表記のアドレスを `getnameinfo`（`NI_NAMEREQD`）で逆引きする。
+    @Sendable static func systemReverseLookup(_ address: String) -> ReverseLookupResult {
+        var hints = addrinfo()
+        hints.ai_flags = AI_NUMERICHOST
+        hints.ai_family = AF_UNSPEC
+        var info: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(address, nil, &hints, &info) == 0, let first = info else { return .failed }
+        defer { freeaddrinfo(info) }
+        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        let status = getnameinfo(first.pointee.ai_addr, first.pointee.ai_addrlen, &host, socklen_t(host.count),
+                                 nil, 0, NI_NAMEREQD)
+        switch status {
+        case 0: return .name(string(fromCString: host))
+        case EAI_NONAME: return .noName
+        default: return .failed
+        }
+    }
+}

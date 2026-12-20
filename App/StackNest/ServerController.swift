@@ -61,6 +61,8 @@ final class ServerController {
                           tier: .admin, scope: .all, createdAt: existing?.createdAt ?? Date())
             GrantStore.upsert(g)
         }
+        // この Mac の名前（共有の口が受ける Host）の引き直しを始める。止めるのは `stop()`。
+        LocalHostNames.shared.startUpdating()
         let config = Self.makeConfig()
         // Codex 事前レビュー Blocker2: `maintenanceRegistry` を明示的に注入しないと
         // `LibraryServerCore` が自前で別インスタンスを作ってしまい、`LocalControlController`
@@ -175,6 +177,9 @@ final class ServerController {
                 ServerPreferences.acceptsOnlyTailscalePeers(defaults: switchDefaults)
                     ? NetworkInterfaces.tailscaleAddressStrings() : nil
             },
+            // 共有の口は、IP アドレス・localhost・この Mac の名前の Host だけに答える。名前は
+            // `LocalHostNames` が裏で引き直して覚えたものを要求のたびに読む（要求の道では名前を引かない）。
+            sharedHostNames: { LocalHostNames.shared.current },
             // 施錠が掛かっている書庫の冊数・保守の数は出さない（解錠の鍵を持つ要求でも）。
             hidesLockedLibraryCounts: true
         )
@@ -186,6 +191,7 @@ final class ServerController {
         serverTask = nil
         isRunning = false
         runningCore = nil
+        LocalHostNames.shared.stopUpdating()
     }
 
     /// G8a: ホストローカル発の変更を共有サーバの EventHub へ流す（未起動なら no-op）。
