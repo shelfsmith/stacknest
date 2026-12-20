@@ -81,6 +81,7 @@ final class ServerController {
         let app = core.buildApplication()
         isRunning = true
         let portUsed = ServerPreferences.port()
+        let generation = lifecycleGeneration
         serverTask = Task {
             do {
                 // runService() は ServiceLifecycle 配下で動き、Task.cancel() に応答して
@@ -97,6 +98,11 @@ final class ServerController {
                         let classified = ServerStartError.classify(error, port: portUsed)
                         self.startError = classified
                         self.lastError = classified.message
+                        // 起動に失敗したら、この Mac の名前の引き直しも止める。その後に stop・restart で
+                        // 世代が進んでいれば、新しい起動の引き直しなので止めない。
+                        if generation == self.lifecycleGeneration {
+                            LocalHostNames.shared.stopUpdating()
+                        }
                     }
                 }
             }

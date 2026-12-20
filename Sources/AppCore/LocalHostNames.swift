@@ -23,13 +23,25 @@ public enum ReverseLookupResult: Sendable, Equatable {
 ///
 /// 更新: ホスト名と `.local` の名前は `init` と `refresh()` で同期に取る。逆引きは専用の直列キューで 1 本ずつ行い
 /// （走っている間に頼まれた分は 1 回にまとめる）、`startUpdating()` のとき・10 秒ごとの見比べで Tailscale の
-/// アドレスが変わったとき・前に引いてから 60 秒たったときに引き直す。逆引きが `failed` のときは、そのアドレスの
-/// 前の名前を残す。`current` は覚えた集合を返すだけで、名前を引かない。
+/// アドレスが変わったとき・前に引いてから 60 秒たったときに全部のアドレスを引き直す。名前を覚えていないアドレスは、
+/// 10 秒ごとの見比べのたびにそのアドレスだけ引き直す。`current` は覚えた集合を返すだけで、名前を引かない。
+///
+/// 名前を覚えているアドレスの逆引きが名前を返さなかった（`noName`・`.ts.net` で終わらない名前）ときは、
+/// 1 回の取りこぼしとして数え、続けて `missLimit` 回取りこぼしたら消す（この Mac の `getnameinfo` は、DNS に
+/// 届かなかったときも `EAI_NONAME` を返すため）。`failed` は数えずに前の名前を残す。名前が取れたら数えなおし、
+/// 名前が変わっていれば入れ替える。Tailscale のアドレスの一覧から消えたアドレスの名前はすぐに消す。
 public final class LocalHostNames: @unchecked Sendable {
     public static let shared = LocalHostNames()
 
     static let checkInterval: TimeInterval = 10
     static let lookupInterval: TimeInterval = 60
+    static let missLimit = 3
+
+    /// アドレスごとに覚えている名前と、続けて取りこぼした回数。
+    struct MagicDNSEntry: Equatable, Sendable {
+        var names: Set<String>
+        var misses: Int
+    }
 
     private let hostName: @Sendable () -> String?
     private let localHostName: @Sendable () -> String?
@@ -43,11 +55,12 @@ public final class LocalHostNames: @unchecked Sendable {
     // `lock` で守る
     private let lock = NSLock()
     private var localNames: Set<String> = []
-    private var magicDNSNames: [String: Set<String>] = [:]   // Tailscale のアドレス → 名前
+    private var magicDNS: [String: MagicDNSEntry] = [:]   // Tailscale のアドレス → 名前
     private var lastAddresses: [String]?
     private var lastLookup: Date?
     private var lookupScheduled = false
     private var lookupRequestedAgain = false
+    private var fullLookupPending = false
     private var timer: DispatchSourceTimer?
 
     public convenience init() {
@@ -76,14 +89,14 @@ public final class LocalHostNames: @unchecked Sendable {
 
     /// 覚えている名前（小文字）。
     public var current: Set<String> {
-        lock.withLock { magicDNSNames.values.reduce(localNames) { $0.union($1) } }
+        lock.withLock { magicDNS.values.reduce(localNames) { $0.union($1.names) } }
     }
 
-    /// ホスト名と `.local` の名前を今取り直し、逆引きを裏で頼む。
+    /// ホスト名と `.local` の名前を今取り直し、全部のアドレスの逆引きを裏で頼む。
     public func refresh() {
         let names = Self.collectLocalNames(hostName: hostName(), localHostName: localHostName())
         lock.withLock { localNames = names }
-        scheduleLookup()
+        scheduleLookup(full: true)
     }
 
     /// 引き直しを始める（すぐに 1 回引き、10 秒ごとに見比べる）。何度呼んでもタイマーは 1 つ。
@@ -107,16 +120,21 @@ public final class LocalHostNames: @unchecked Sendable {
         }
     }
 
-    /// 10 秒ごとの見比べ。Tailscale のアドレスが変わったか、前に引いてから 60 秒たったら引き直す。
+    /// 10 秒ごとの見比べ。Tailscale のアドレスが変わったか、前に引いてから 60 秒たったら全部を引き直す。
+    /// そうでなくても、名前を覚えていないアドレスがあれば、そのアドレスだけを引き直す。
     func checkForChanges() {
         let addresses = tailscaleAddresses().sorted()
-        let due: Bool = lock.withLock {
+        let (due, missing): (Bool, Bool) = lock.withLock {
             let changed = lastAddresses != addresses
             let stale = lastLookup.map { now().timeIntervalSince($0) >= Self.lookupInterval } ?? true
             if changed { lastAddresses = addresses }
-            return changed || stale
+            return (changed || stale, addresses.contains { magicDNS[$0] == nil })
         }
-        if due { refresh() }
+        if due {
+            refresh()
+        } else if missing {
+            scheduleLookup(full: false)
+        }
     }
 
     /// 頼んだ逆引きが終わるまで待つ（試験用）。
@@ -124,9 +142,12 @@ public final class LocalHostNames: @unchecked Sendable {
         lookupQueue.sync {}
     }
 
-    private func scheduleLookup() {
+    private func scheduleLookup(full: Bool) {
         let start: Bool = lock.withLock {
-            lastLookup = now()
+            if full {
+                lastLookup = now()
+                fullLookupPending = true
+            }
             if lookupScheduled {
                 lookupRequestedAgain = true
                 return false
@@ -141,25 +162,18 @@ public final class LocalHostNames: @unchecked Sendable {
     private func runLookups() {
         while true {
             let addresses = tailscaleAddresses().sorted()
-            lock.withLock { lastAddresses = addresses }
+            let targets: [String] = lock.withLock {
+                lastAddresses = addresses
+                let full = fullLookupPending
+                fullLookupPending = false
+                return full ? addresses : addresses.filter { magicDNS[$0] == nil }
+            }
             var results: [String: ReverseLookupResult] = [:]
-            for address in addresses {
+            for address in targets {
                 results[address] = reverseLookup(address)
             }
             let again: Bool = lock.withLock {
-                var next: [String: Set<String>] = [:]
-                for address in addresses {
-                    switch results[address] ?? .failed {
-                    case .name(let name):
-                        let names = Self.magicDNSNames(from: name)
-                        if !names.isEmpty { next[address] = names }
-                    case .noName:
-                        break
-                    case .failed:
-                        if let previous = magicDNSNames[address] { next[address] = previous }
-                    }
-                }
-                magicDNSNames = next
+                magicDNS = Self.nextEntries(previous: magicDNS, addresses: addresses, results: results)
                 if lookupRequestedAgain {
                     lookupRequestedAgain = false
                     return true
@@ -169,6 +183,34 @@ public final class LocalHostNames: @unchecked Sendable {
             }
             if !again { return }
         }
+    }
+
+    /// 逆引きの結果から、次に覚える名前を決める。`addresses` に無いアドレスは消し、`results` に無いアドレス
+    /// （今回は引かなかったもの）は前のまま残す。
+    static func nextEntries(previous: [String: MagicDNSEntry], addresses: [String],
+                            results: [String: ReverseLookupResult]) -> [String: MagicDNSEntry] {
+        var next: [String: MagicDNSEntry] = [:]
+        for address in addresses {
+            let old = previous[address]
+            guard let result = results[address] else {
+                if let old { next[address] = old }
+                continue
+            }
+            let names: Set<String>
+            switch result {
+            case .name(let name): names = magicDNSNames(from: name)
+            case .noName: names = []
+            case .failed:
+                if let old { next[address] = old }
+                continue
+            }
+            if !names.isEmpty {
+                next[address] = MagicDNSEntry(names: names, misses: 0)
+            } else if let old, old.misses + 1 < missLimit {
+                next[address] = MagicDNSEntry(names: old.names, misses: old.misses + 1)
+            }
+        }
+        return next
     }
 
     // MARK: - 名前の形

@@ -105,7 +105,7 @@ struct LocalHostNamesTests {
         #expect(refreshed(s.make()).isEmpty)
     }
 
-    @Test func failedLookupKeepsLastNameAndNoNameRemovesIt() {
+    @Test func failedLookupKeepsLastNameAndThirdMissRemovesIt() {
         let s = Sources()
         s.addresses.withLock { $0 = ["100.64.0.10"] }
         s.lookups.withLock { $0 = ["100.64.0.10": .name("mac.tailnet.ts.net")] }
@@ -114,7 +114,67 @@ struct LocalHostNamesTests {
         s.lookups.withLock { $0 = ["100.64.0.10": .failed] }
         #expect(refreshed(names) == ["mac.tailnet.ts.net", "mac"])
         s.lookups.withLock { $0 = ["100.64.0.10": .noName] }
-        #expect(refreshed(names).isEmpty)
+        #expect(refreshed(names) == ["mac.tailnet.ts.net", "mac"])   // 1 回目の取りこぼし
+        #expect(refreshed(names) == ["mac.tailnet.ts.net", "mac"])   // 2 回目
+        #expect(refreshed(names).isEmpty)                             // 3 回目で消す
+    }
+
+    // MARK: - 取りこぼしの数え方（逆引きの結果を直接渡す）
+
+    private typealias Entry = LocalHostNames.MagicDNSEntry
+    private static let a = "100.64.0.10"
+    private static let macNames: Set<String> = ["mac.tailnet.ts.net", "mac"]
+
+    @Test func oneOrTwoMissesKeepTheNameAndTheThirdRemovesIt() {
+        var entries: [String: Entry] = [Self.a: Entry(names: Self.macNames, misses: 0)]
+        entries = LocalHostNames.nextEntries(previous: entries, addresses: [Self.a], results: [Self.a: .noName])
+        #expect(entries[Self.a] == Entry(names: Self.macNames, misses: 1))
+        entries = LocalHostNames.nextEntries(previous: entries, addresses: [Self.a], results: [Self.a: .noName])
+        #expect(entries[Self.a] == Entry(names: Self.macNames, misses: 2))
+        entries = LocalHostNames.nextEntries(previous: entries, addresses: [Self.a], results: [Self.a: .noName])
+        #expect(entries[Self.a] == nil)
+    }
+
+    @Test func nameOutsideTsNetCountsAsMiss() {
+        let entries = LocalHostNames.nextEntries(previous: [Self.a: Entry(names: Self.macNames, misses: 0)],
+                                                 addresses: [Self.a], results: [Self.a: .name("host.example.com")])
+        #expect(entries[Self.a] == Entry(names: Self.macNames, misses: 1))
+    }
+
+    @Test func successResetsMissCountAndReplacesName() {
+        var entries: [String: Entry] = [Self.a: Entry(names: Self.macNames, misses: 2)]
+        entries = LocalHostNames.nextEntries(previous: entries, addresses: [Self.a],
+                                             results: [Self.a: .name("mac.tailnet.ts.net")])
+        #expect(entries[Self.a] == Entry(names: Self.macNames, misses: 0))
+        entries = LocalHostNames.nextEntries(previous: entries, addresses: [Self.a], results: [Self.a: .noName])
+        #expect(entries[Self.a] == Entry(names: Self.macNames, misses: 1))   // 数えなおした
+        entries = LocalHostNames.nextEntries(previous: entries, addresses: [Self.a],
+                                             results: [Self.a: .name("new.tailnet.ts.net")])
+        #expect(entries[Self.a] == Entry(names: ["new.tailnet.ts.net", "new"], misses: 0))
+    }
+
+    @Test func failedDoesNotCountAsMiss() {
+        let entries = LocalHostNames.nextEntries(previous: [Self.a: Entry(names: Self.macNames, misses: 2)],
+                                                 addresses: [Self.a], results: [Self.a: .failed])
+        #expect(entries[Self.a] == Entry(names: Self.macNames, misses: 2))
+    }
+
+    @Test func disappearedAddressIsRemovedAtOnce() {
+        let entries = LocalHostNames.nextEntries(previous: [Self.a: Entry(names: Self.macNames, misses: 0)],
+                                                 addresses: [], results: [:])
+        #expect(entries.isEmpty)
+    }
+
+    @Test func addressNotLookedUpKeepsItsEntry() {
+        let entries = LocalHostNames.nextEntries(previous: [Self.a: Entry(names: Self.macNames, misses: 1)],
+                                                 addresses: [Self.a, "fd7a:115c:a1e0::1"],
+                                                 results: ["fd7a:115c:a1e0::1": .noName])
+        #expect(entries == [Self.a: Entry(names: Self.macNames, misses: 1)])
+    }
+
+    @Test func noNameWithoutRememberedNameStaysEmpty() {
+        let entries = LocalHostNames.nextEntries(previous: [:], addresses: [Self.a], results: [Self.a: .noName])
+        #expect(entries.isEmpty)
     }
 
     @Test func changedNameReplacesOldOne() {
@@ -160,6 +220,9 @@ struct LocalHostNamesTests {
     @Test func periodicCheckLooksUpWhenAddressesChangeOrAfterSixtySeconds() {
         let s = Sources()
         s.addresses.withLock { $0 = ["100.64.0.10"] }
+        s.lookups.withLock {
+            $0 = ["100.64.0.10": .name("mac.tailnet.ts.net"), "fd7a:115c:a1e0::1": .name("mac.tailnet.ts.net")]
+        }
         let names = s.make()
         names.refresh()   // 起動のとき
         names.waitForLookups()
@@ -177,6 +240,30 @@ struct LocalHostNamesTests {
 
         s.advance(50); names.checkForChanges(); names.waitForLookups()
         #expect(s.callCount == 5)   // 前に引いてから 60 秒
+    }
+
+    @Test func addressWithoutNameIsRetriedOnTenSecondCheck() {
+        let s = Sources()
+        s.addresses.withLock { $0 = ["100.64.0.10", "fd7a:115c:a1e0::1"] }
+        s.lookups.withLock { $0 = ["fd7a:115c:a1e0::1": .name("mac.tailnet.ts.net")] }
+        let names = s.make()
+        names.refresh()
+        names.waitForLookups()
+        #expect(s.callCount == 2)
+
+        s.advance(10); names.checkForChanges(); names.waitForLookups()
+        #expect(s.callCount == 3)   // 名前の無いアドレスだけを引き直す
+        #expect(s.lookupCalls.withLock { $0.last } == "100.64.0.10")
+
+        s.lookups.withLock {
+            $0 = ["100.64.0.10": .name("mac.tailnet.ts.net"), "fd7a:115c:a1e0::1": .name("mac.tailnet.ts.net")]
+        }
+        s.advance(10); names.checkForChanges(); names.waitForLookups()
+        #expect(s.callCount == 4)
+        #expect(names.current == ["mac.tailnet.ts.net", "mac"])
+
+        s.advance(10); names.checkForChanges(); names.waitForLookups()
+        #expect(s.callCount == 4)   // どちらも名前を覚えた・60 秒たっていない
     }
 
     @Test func lookupsRunOneAtATimeAndCoalesce() async throws {
