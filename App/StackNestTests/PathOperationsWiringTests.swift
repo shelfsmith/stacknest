@@ -115,15 +115,35 @@ struct TailscaleOnlyWiringTests {
 
         #expect(peers() == nil)   // 既定は OFF（確かめない）
         ServerPreferences.setAcceptsOnlyTailscalePeers(true, defaults: defaults)
-        // 同じ config のまま ON になる。この Mac に Tailscale が無ければ空の配列（loopback だけが通る）。
-        // 項目はアドレスとそれを持つインターフェースの組（この Mac の Tailscale のアドレスと同じ並び）。
+        // 同じ config のまま ON になる。既定ではこの Mac の Tailscale のアドレスを読む（無ければ空の配列で、loopback だけが通る）。
         let current = try #require(peers())
         let expected = NetworkInterfaces.tailscaleAddresses()
         #expect(current.map(\.ip) == expected.map(\.ip))
         #expect(current.map(\.interface) == expected.map(\.interface))
-        #expect(current.allSatisfy { TailscaleAddress.contains($0.ip) && $0.interface.hasPrefix("utun") })
         ServerPreferences.setAcceptsOnlyTailscalePeers(false, defaults: defaults)
         #expect(peers() == nil)
+    }
+
+    @Test func sharedServerPassesEachAddressWithItsInterface() throws {
+        let name = "TailscaleOnlyWiringTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let addresses = [
+            NetworkInterfaces.Address(interface: "utun4", ip: "100.64.0.10", family: .ipv4),
+            NetworkInterfaces.Address(interface: "utun4", ip: "fd7a:115c:a1e0::10", family: .ipv6),
+            NetworkInterfaces.Address(interface: "utun7", ip: "100.64.0.11", family: .ipv4),
+        ]
+        let config = ServerController.makeConfig(defaults: defaults, tailscaleAddresses: { addresses })
+        let peers = try #require(config.tailscaleOnlyPeers)
+
+        #expect(peers() == nil)
+        ServerPreferences.setAcceptsOnlyTailscalePeers(true, defaults: defaults)
+        // 並びを保ち、アドレスごとにそれを持つインターフェースを組にして渡す。
+        #expect(peers() == [
+            TailscaleLocalAddress(ip: "100.64.0.10", interface: "utun4"),
+            TailscaleLocalAddress(ip: "fd7a:115c:a1e0::10", interface: "utun4"),
+            TailscaleLocalAddress(ip: "100.64.0.11", interface: "utun7"),
+        ])
     }
 
     @Test(.enabled(if: localControlTokenExists, fullModeSkipReason))
@@ -149,9 +169,19 @@ struct SharedHostNamesWiringTests {
         let name = "SharedHostNamesWiringTests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
+        // 既定では、アプリ全体で 1 つの `LocalHostNames` が覚えている名前を渡す。
         let names = try #require(ServerController.makeConfig(defaults: defaults).sharedHostNames)
-        // 名前は小文字だけ（この Mac の名前は環境で違うので、形だけを見る）。
-        #expect(names().allSatisfy { $0 == $0.lowercased() && !$0.isEmpty })
+        #expect(names() == LocalHostNames.shared.current)
+    }
+
+    @Test func sharedServerPassesTheGivenNames() throws {
+        let name = "SharedHostNamesWiringTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let hostNames = LocalHostNames(hostName: { "Studio-Mac.local" }, localHostName: { "Studio-Mac" },
+                                       tailscaleAddresses: { [] }, reverseLookup: { _ in .noName })
+        let names = try #require(ServerController.makeConfig(defaults: defaults, hostNames: hostNames).sharedHostNames)
+        #expect(names() == ["studio-mac.local", "studio-mac"])
     }
 
     @Test(.enabled(if: localControlTokenExists, fullModeSkipReason))

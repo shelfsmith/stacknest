@@ -116,8 +116,15 @@ final class ServerController {
     }
 
     /// 共有サーバの `LibraryServerConfig` を組む（`start()` が使う。試験は設定のつなぎを確かめる）。
-    /// - Parameter defaults: ポート・トークン・スイッチを読む先（試験は使い捨ての suite を渡す）。
-    static func makeConfig(defaults: UserDefaults = .standard) -> LibraryServerConfig {
+    /// - Parameters:
+    ///   - defaults: ポート・トークン・スイッチを読む先（試験は使い捨ての suite を渡す）。
+    ///   - tailscaleAddresses: この Mac の Tailscale のアドレスを読む関数（試験は決まった一覧を渡す）。
+    ///   - hostNames: この Mac の名前を覚えているもの（試験は差し替えた取得の関数で作ったものを渡す）。
+    static func makeConfig(
+        defaults: UserDefaults = .standard,
+        tailscaleAddresses: @escaping @Sendable () -> [NetworkInterfaces.Address] = { NetworkInterfaces.tailscaleAddresses() },
+        hostNames: LocalHostNames = .shared
+    ) -> LibraryServerConfig {
         // UserDefaults は読み書きがスレッド安全（Apple の文書）だが、SDK では Sendable でないため明示して渡す。
         nonisolated(unsafe) let switchDefaults = defaults
         return LibraryServerConfig(
@@ -187,13 +194,13 @@ final class ServerController {
             // アドレスとそれを持つインターフェースの組を渡す（門は相手へ返す経路のインターフェースと比べる）。
             tailscaleOnlyPeers: {
                 guard ServerPreferences.acceptsOnlyTailscalePeers(defaults: switchDefaults) else { return nil }
-                return NetworkInterfaces.tailscaleAddresses().map {
+                return tailscaleAddresses().map {
                     TailscaleLocalAddress(ip: $0.ip, interface: $0.interface)
                 }
             },
             // 共有の口は、IP アドレス・localhost・この Mac の名前の Host だけに答える。名前は
             // `LocalHostNames` が裏で引き直して覚えたものを要求のたびに読む（要求の道では名前を引かない）。
-            sharedHostNames: { LocalHostNames.shared.current },
+            sharedHostNames: { hostNames.current },
             // 施錠が掛かっている書庫の冊数・保守の数は出さない（解錠の鍵を持つ要求でも）。
             hidesLockedLibraryCounts: true
         )
