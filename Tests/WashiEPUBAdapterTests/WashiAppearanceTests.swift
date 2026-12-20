@@ -76,6 +76,7 @@ struct WashiAppearanceTests {
         var navs: [EPUBLocator] = []
         host.navigateReader = { navs.append($0) }
         host.fetchAnchoredLocator = { EPUBLocator(spineIndex: 0) }
+        host.currentReaderLocator = { [weak host] in host?.lastPublished ?? EPUBLocator(spineIndex: 0) }   // 今の位置 = 最後の報告
         host.markLoadedForTesting()
         let l = EPUBPaletteColors(background: EPUBRGB(hex: 0xFFFFFF), text: EPUBRGB(hex: 0x111111))
         let d = EPUBPaletteColors(background: EPUBRGB(hex: 0x000000), text: EPUBRGB(hex: 0xEEEEEE))
@@ -87,7 +88,7 @@ struct WashiAppearanceTests {
         dark = true
         host.refreshAppearanceForSystemChange()
         #expect(host.reader.settings.userCSS?.contains("#EEEEEE") == true)
-        host.readerView(host.reader, didMoveTo: EPUBLocator(spineIndex: 1, progression: 0.45, idref: "c1"), pageInItem: 1, pageCountInItem: 4)
+        host.readerView(host.reader, didMoveTo: EPUBLocator(spineIndex: 1, progression: 0.45, idref: "c1"), pageInItem: 1, pageCountInItem: 4); host.readerViewDidFinishRepagination(host.reader)
         #expect(navs.count == 1)
     }
     /// 復元のアンカーが載った状態を作る（G56 の非空振り版と同じ手順）。
@@ -96,6 +97,7 @@ struct WashiAppearanceTests {
         var navs: [EPUBLocator] = []
         host.navigateReader = { navs.append($0) }
         host.fetchAnchoredLocator = { EPUBLocator(spineIndex: 0) }
+        host.currentReaderLocator = { [weak host] in host?.lastPublished ?? EPUBLocator(spineIndex: 0) }   // 今の位置 = 最後の報告
         host.systemIsDark = { false }
         host.markLoadedForTesting()
         host.go(to: EPUBLocatorValue(spine: 1, progress: 0.5, cfi: "washi:t=10;idref=c1", engine: "washi"))
@@ -107,13 +109,13 @@ struct WashiAppearanceTests {
     @Test func colorOnlyPresetChangeDoesNotCapture() {
         let (host, navCount) = anchoredHost()
         host.applyAppearance(EPUBAppearanceValue(lightPalette: .cream))   // userCSS は nil のまま
-        host.readerView(host.reader, didMoveTo: EPUBLocator(spineIndex: 1, progression: 0.6, idref: "c1"), pageInItem: 2, pageCountInItem: 3)
+        host.readerView(host.reader, didMoveTo: EPUBLocator(spineIndex: 1, progression: 0.6, idref: "c1"), pageInItem: 2, pageCountInItem: 3); host.readerViewDidFinishRepagination(host.reader)
         #expect(navCount() == 0)
     }
     @Test func typefaceChangeCaptures() {
         let (host, navCount) = anchoredHost()
         host.applyAppearance(EPUBAppearanceValue(latinFontFamily: "Georgia"))   // userCSS が変わる
-        host.readerView(host.reader, didMoveTo: EPUBLocator(spineIndex: 1, progression: 0.4, idref: "c1"), pageInItem: 1, pageCountInItem: 4)
+        host.readerView(host.reader, didMoveTo: EPUBLocator(spineIndex: 1, progression: 0.4, idref: "c1"), pageInItem: 1, pageCountInItem: 4); host.readerViewDidFinishRepagination(host.reader)
         #expect(navCount() == 1)
     }
     /// G57（Codex P2）: 「コントラストを上げる」の間は Washi が背景と文字を純白／純黒に固定するので、

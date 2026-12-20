@@ -156,32 +156,47 @@ final class WashiReaderHost: NSObject, EPUBReaderViewing, EPUBReaderViewDelegate
 
     // MARK: G56-S2 — 設定変更の後に同じ文へ戻る
 
-    /// 戻り先を控えてから、次の位置の報告まで待つ上限（再ページ割りが報告を出さなかったときの安全弁）。
-    static let relandDeadline: TimeInterval = 2.0
-    private var relandTarget: (anchor: EPUBLocator, deadline: Date)?
+    /// 戻り先（G84: 期限を持たない）。再ページ割りの完了の通知（`readerViewDidFinishRepagination`）で戻り、
+    /// 利用者の操作・別の項目の報告・失敗・`tearDown`・外からの `go(to:)` で捨てる。捨てるときは
+    /// `cancelReland()` を通す（「もう一度」の印も一緒に消す）。
+    private var relandTarget: EPUBLocator?
+    /// 控えがある間（再ページ割りの途中）にもう一度控えを求められた。Washi は通知を出した後に、途中で
+    /// 届いた変更の再ページ割りを繰り越して走らせ、もう 1 回通知する（`runSetup` の defer）。印があれば、
+    /// 通知で戻った後も控えを残し、次の通知でもう一度同じ文へ戻る（最後の組版でも文の位置にする）。
+    private var relandAgain = false
     /// テストで差し替える。既定は Washi へそのまま渡す。
     lazy var navigateReader: @MainActor (EPUBLocator) -> Void = { [weak self] in self?.reader.go(to: $0) }
-    var now: @MainActor () -> Date = { Date() }
+    /// 完了の通知のときの今の位置。Washi の文書どおり `currentLocator` を読む（通知と報告の順序に頼らない）。
+    /// テストで差し替える。
+    lazy var currentReaderLocator: @MainActor () -> EPUBLocator = { [weak self] in
+        self?.reader.currentLocator ?? EPUBLocator(spineIndex: 0)
+    }
 
     /// 組版が変わる変更の直前に呼ぶ。最後に出した位置にアンカーがあれば、それを戻り先に控える。
     /// 復元の保護が張られている間（まだ動いていない）は、保護のアンカーを優先する。続けて変えたとき、
     /// 1 回目の再ページ割りの報告は保護の鍵が外れてアンカー無しで出るため、lastPublished には文が無い。
+    /// 控えがある間は控えを替えず、「もう一度」の印を立てる。
     func captureRelandTarget() {
-        guard hasPerformedInitialLoad, relandTarget == nil,
-              let anchor = restoredAnchor?.anchor ?? lastPublished,
+        guard hasPerformedInitialLoad else { return }
+        if relandTarget != nil { relandAgain = true; return }
+        guard let anchor = restoredAnchor?.anchor ?? lastPublished,
               anchor.textOffset != nil else { return }
-        relandTarget = (anchor, now().addingTimeInterval(Self.relandDeadline))
+        relandTarget = anchor
+        relandAgain = false
     }
 
     /// `WashiHostView` の大きさが変わった（0 と同じ大きさは除く）。復元の保護が張られている間
-    /// （開いた直後の全画面化など、利用者がまだ動いていない）だけ戻り先を控え、次の再ページ割りの報告で
+    /// （開いた直後の全画面化など、利用者がまだ動いていない）だけ戻り先を控え、再ページ割りの完了の通知で
     /// 保存した文へ戻す。動いた後の大きさの変化（読書中のドラッグ）は対象外（spec §2.4）。
     func hostViewDidResize() {
         guard restoredAnchor != nil else { return }
         captureRelandTarget()
     }
 
-    private func cancelReland() { relandTarget = nil }
+    private func cancelReland() {
+        relandTarget = nil
+        relandAgain = false
+    }
 
     // MARK: G56 Codex レビュー — Washi が内部で処理する入力（端タップ・リンク・ホイール）
 
@@ -212,7 +227,7 @@ final class WashiReaderHost: NSObject, EPUBReaderViewing, EPUBReaderViewDelegate
     /// （保護が残ると、移動の後の大きさの変化や報告で古い文へ引き戻しうる）。
     /// `go(to:)` は自分の引数で保護を張り直すので、これを使わない。
     private func userDidMove() {
-        relandTarget = nil
+        cancelReland()
         restoredAnchor = nil
     }
 
@@ -277,7 +292,7 @@ final class WashiReaderHost: NSObject, EPUBReaderViewing, EPUBReaderViewDelegate
         // 走っている補完を無効にする。
         reportGeneration += 1
         restoredAnchor = nil
-        relandTarget = nil
+        cancelReland()
         wheelMonitor.uninstall()
         NSWorkspace.shared.notificationCenter.removeObserver(
             self, name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
@@ -575,17 +590,13 @@ final class WashiReaderHost: NSObject, EPUBReaderViewing, EPUBReaderViewDelegate
             }
         }
         publish(reported)
-        // G56-S2: 設定変更の後の最初の報告（再ページ割り）なら、控えた文へ戻る。
+        // G84: 控えがある間（再ページ割りの完了待ち）の、控えと同じ項目の報告は、控えを残して補完しない
+        // （補完はページ先頭の文を返すので、控えた文を上書きしうる）。戻るのは完了の通知。
+        // 別の項目の報告（章の移動・競合）なら控えを捨て、普段どおり補完する。
         // 保護中の報告（下の早期 return）でも必ず通るよう、publish の直後に置く。
-        // 戻るときは補完しない（すぐ着地の報告が来て上書きし、その報告は復元の保護で文を保つ）。
-        // 戻るのは控えと同じ項目の報告のときだけ。別の章の報告（競合）なら戻らずに控えを捨てる。
         if let target = relandTarget {
-            relandTarget = nil
-            if now() <= target.deadline, Self.isSameItem(locator, as: target.anchor) {
-                armRestoredAnchor(target.anchor)
-                navigateReader(target.anchor)
-                return
-            }
+            if Self.isSameItem(locator, as: target) { return }
+            cancelReland()
         }
         // 保護中の報告は補完しない。補完はページ先頭の文を返すので、復元した文より前へ
         // ずれ、開いて閉じるたびに保存位置が後退する（spec §2.3: 動くまで復元のアンカーを保つ）。
@@ -604,8 +615,25 @@ final class WashiReaderHost: NSObject, EPUBReaderViewing, EPUBReaderViewDelegate
         }
     }
 
+    /// G84: 再ページ割りが終わった（Washi 1.29.0）。控えがあり、今の位置（`currentLocator`）が控えと
+    /// 同じ項目なら、復元の保護を張って控えた文へ戻る。控えは通知で捨てる。ただし「もう一度」の印が
+    /// あれば（再ページ割りの途中でもう一度変えた）、印だけを消して控えを残し、繰り越しの再ページ割りの
+    /// 通知でもう一度戻る。今の位置が別の項目なら戻らずに控えを捨てる。
+    /// `go(to:)` は Washi の移動履歴に積まれるが、StackNest は履歴の「戻る」を出していない。
+    func readerViewDidFinishRepagination(_ view: EPUBReaderView) {
+        guard let target = relandTarget else { return }
+        let again = relandAgain
+        cancelReland()
+        guard Self.isSameItem(currentReaderLocator(), as: target) else { return }
+        if again { relandTarget = target }
+        armRestoredAnchor(target)
+        navigateReader(target)
+    }
+
     /// 読み込み失敗をログする（白紙表紙の追跡）。パス・題名は出さず、エラー型のみ。
+    /// 失敗では完了の通知が届かないので、控えを捨てる。
     func readerView(_ view: EPUBReaderView, didFailWith error: any Error) {
+        cancelReland()
         let failLine = "fail: \(String(describing: type(of: error)))"
         epubReaderLog.error("\(failLine, privacy: .public)")
     }
