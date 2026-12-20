@@ -26,6 +26,11 @@ public enum ReverseLookupResult: Sendable, Equatable {
 /// アドレスが変わったとき・前に引いてから 60 秒たったときに全部のアドレスを引き直す。名前を覚えていないアドレスは、
 /// 10 秒ごとの見比べのたびにそのアドレスだけ引き直す。`current` は覚えた集合を返すだけで、名前を引かない。
 ///
+/// 1 本の逆引きは専用のスレッドで行い、`lookupTimeout`（既定 3 秒）で待つのをやめて `failed` として扱う
+/// （`getnameinfo` は、macOS のローカルネットワークの許可を待つ間などに返らないことがある）。返っていない
+/// 問い合わせがあるアドレスには次の問い合わせを出さず、遅れて返った結果はそのアドレスの次の回の結果として使う。
+/// 結果はアドレスごとに書くので、返らないアドレスがあってもほかのアドレスの名前は入る。
+///
 /// 名前を覚えているアドレスの逆引きが名前を返さなかった（`noName`・`.ts.net` で終わらない名前）ときは、
 /// 1 回の取りこぼしとして数え、続けて `missLimit` 回取りこぼしたら消す（この Mac の `getnameinfo` は、DNS に
 /// 届かなかったときも `EAI_NONAME` を返すため）。`failed` は数えずに前の名前を残す。名前が取れたら数えなおし、
@@ -48,6 +53,7 @@ public final class LocalHostNames: @unchecked Sendable {
     private let tailscaleAddresses: @Sendable () -> [String]
     private let reverseLookup: @Sendable (String) -> ReverseLookupResult
     private let now: @Sendable () -> Date
+    private let lookupTimeout: TimeInterval
 
     private let lookupQueue = DispatchQueue(label: "app.shelfsmith.stacknest.local-host-names.lookup")
     private let timerQueue = DispatchQueue(label: "app.shelfsmith.stacknest.local-host-names.timer")
@@ -61,6 +67,8 @@ public final class LocalHostNames: @unchecked Sendable {
     private var lookupScheduled = false
     private var lookupRequestedAgain = false
     private var fullLookupPending = false
+    private var outstanding: Set<String> = []                   // 返っていない問い合わせのあるアドレス
+    private var lateResults: [String: ReverseLookupResult] = [:] // 待つのをやめた後に返った結果
     private var timer: DispatchSourceTimer?
 
     public convenience init() {
@@ -74,7 +82,9 @@ public final class LocalHostNames: @unchecked Sendable {
                 localHostName: @escaping @Sendable () -> String?,
                 tailscaleAddresses: @escaping @Sendable () -> [String],
                 reverseLookup: @escaping @Sendable (String) -> ReverseLookupResult,
-                now: @escaping @Sendable () -> Date = { Date() }) {
+                now: @escaping @Sendable () -> Date = { Date() },
+                lookupTimeout: TimeInterval = 3) {
+        self.lookupTimeout = lookupTimeout
         self.hostName = hostName
         self.localHostName = localHostName
         self.tailscaleAddresses = tailscaleAddresses
@@ -168,12 +178,18 @@ public final class LocalHostNames: @unchecked Sendable {
                 fullLookupPending = false
                 return full ? addresses : addresses.filter { magicDNS[$0] == nil }
             }
-            var results: [String: ReverseLookupResult] = [:]
+            // 一覧から消えたアドレスの名前は、引く前に消す。
+            lock.withLock {
+                magicDNS = Self.nextEntries(previous: magicDNS, addresses: addresses, results: [:])
+                lateResults = lateResults.filter { addresses.contains($0.key) }
+            }
             for address in targets {
-                results[address] = reverseLookup(address)
+                let result = lookUpWithTimeout(address)
+                lock.withLock {
+                    magicDNS = Self.nextEntries(previous: magicDNS, addresses: addresses, results: [address: result])
+                }
             }
             let again: Bool = lock.withLock {
-                magicDNS = Self.nextEntries(previous: magicDNS, addresses: addresses, results: results)
                 if lookupRequestedAgain {
                     lookupRequestedAgain = false
                     return true
@@ -183,6 +199,54 @@ public final class LocalHostNames: @unchecked Sendable {
             }
             if !again { return }
         }
+    }
+
+    /// 1 本の逆引きの結果を手に入れる。前の回に遅れて返った結果があればそれを使い、まだ返っていない問い合わせが
+    /// あれば新しく出さずに `failed`。そうでなければ専用のスレッドで引き、`lookupTimeout` を過ぎたら `failed`。
+    private func lookUpWithTimeout(_ address: String) -> ReverseLookupResult {
+        enum Start { case use(ReverseLookupResult), launch }
+        let start: Start = lock.withLock {
+            if let late = lateResults.removeValue(forKey: address) { return .use(late) }
+            if outstanding.contains(address) { return .use(.failed) }
+            outstanding.insert(address)
+            return .launch
+        }
+        if case .use(let result) = start { return result }
+
+        final class Slot: @unchecked Sendable {   // guarded by the owner's lock
+            var result: ReverseLookupResult?
+            var abandoned = false
+        }
+        let slot = Slot()
+        let done = DispatchSemaphore(value: 0)
+        let lookup = reverseLookup
+        let thread = Thread { [weak self] in
+            let result = lookup(address)
+            if let self {
+                self.lock.withLock {
+                    self.outstanding.remove(address)
+                    if slot.abandoned {
+                        self.lateResults[address] = result
+                    } else {
+                        slot.result = result
+                    }
+                }
+            }
+            done.signal()
+        }
+        thread.name = "LocalHostNames reverse lookup"
+        thread.start()
+        _ = done.wait(timeout: .now() + lookupTimeout)
+        return lock.withLock {
+            if let result = slot.result { return result }
+            slot.abandoned = true
+            return .failed
+        }
+    }
+
+    /// 遅れて返った結果を待っているアドレスがあるか（試験用）。
+    func hasLateResult(for address: String) -> Bool {
+        lock.withLock { lateResults[address] != nil }
     }
 
     /// 逆引きの結果から、次に覚える名前を決める。`addresses` に無いアドレスは消し、`results` に無いアドレス

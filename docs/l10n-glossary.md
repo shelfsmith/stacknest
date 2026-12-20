@@ -192,6 +192,7 @@ App の文字列カタログは **1 つの日本語キーに 1 つの英訳**し
 | この Mac の名前 | this Mac's names | G82。共有サーバが受ける名前（ホスト名・○○.local・Tailscale の MagicDNS の名前）。ヘルプの共有の段落 |
 | ホスト名・○○.local・Tailscale の MagicDNS の名前 | its host name, its .local name, or its Tailscale MagicDNS name | G82。「この Mac の名前」の中身。MagicDNS は訳さない |
 | 別の名前を付けて開く | open it under another name | G82。代理などで、この Mac の名前でも IP アドレスでもない名前で共有サーバを開くこと（断る） |
+| ローカルネットワークの許可 | Local Network permission | G82。macOS のプライバシーの許可。MagicDNS の名前（…ts.net）で共有サーバを開くのに要る。場所は macOS の表記のまま書く（ヘルプでは ▸ を使わず「システム設定の「プライバシーとセキュリティ」の「ローカルネットワーク」」→ in System Settings, go to Privacy & Security, then Local Network。▸ の名前は App のカタログと照合されるため） |
 | ブラウザに表示されるアドレスと共有サーバが受け取るアドレスが違うとき | when the address shown in the browser differs from the one the shared server receives | G82。ヘルプの共有の段落。代理が名前を書き換える・HTTPS を受け持つなどで、Web ブラウザからの書き込みを断るとき |
 | Tailscale のインターフェースを通らない接続 | connections that don't go through the Tailscale interface | G82。「Tailscale からの接続だけ受ける」のヘルプ。相手へ返す経路が、受けた側の Tailscale のアドレスを持つインターフェースを通らない接続（断る） |
 | 対応アプリ | supported app | G60 v3。Info.plist の `StackNestViewerSupport` で対応を宣言したアプリ。文中は小文字 |
