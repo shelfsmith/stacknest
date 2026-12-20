@@ -262,6 +262,45 @@ struct TailscalePeerGateTests {
         #expect(try await run(absent, context(remote: nil, local: nil)) == .ok)
     }
 
+    /// 覚えた経路は、要求が続いても 5 秒で引き直す（覚えた値を使って通しても期限は延ばさない）。
+    @Test func rememberedRouteExpiresWhileRequestsContinue() async throws {
+        let clock = Mutex(ContinuousClock.now)
+        let calls = Mutex(0)
+        let gate = EndpointGateMiddleware(allowedAuthorities: nil, tailscaleOnlyPeers: { Self.localTailscale },
+                                          routeInterface: { _ in calls.withLock { $0 += 1 }; return "utun4" },
+                                          routeClock: { clock.withLock { $0 } })
+        let tailnet = context(remote: "100.64.0.1", local: Self.tsV4)
+        #expect(try await run(gate, tailnet) == .ok)
+        clock.withLock { $0 = $0.advanced(by: .seconds(4)) }
+        #expect(try await run(gate, tailnet) == .ok)
+        #expect(calls.withLock { $0 } == 1)
+        clock.withLock { $0 = $0.advanced(by: .seconds(2)) }
+        #expect(try await run(gate, tailnet) == .ok)
+        #expect(calls.withLock { $0 } == 2)
+    }
+
+    /// 覚えた経路で断ることになったら、その値を捨てて引き直してから決める（受けた側のインターフェースが変わった場合）。
+    @Test func staleRememberedRouteIsLookedUpAgainBeforeRefusing() async throws {
+        let peers = Mutex(Self.localTailscale)
+        let answer = Mutex("utun4")
+        let calls = Mutex(0)
+        let gate = EndpointGateMiddleware(allowedAuthorities: nil, tailscaleOnlyPeers: { peers.withLock { $0 } },
+                                          routeInterface: { _ in
+                                              calls.withLock { $0 += 1 }
+                                              return answer.withLock { $0 }
+                                          })
+        let tailnet = context(remote: "100.64.0.1", local: Self.tsV4)
+        #expect(try await run(gate, tailnet) == .ok)
+        peers.withLock { $0 = Self.entries([Self.tsV4, Self.tsV6], "utun7") }
+        answer.withLock { $0 = "utun7" }
+        #expect(try await run(gate, tailnet) == .ok)
+        #expect(calls.withLock { $0 } == 2)
+        answer.withLock { $0 = "en0" }
+        peers.withLock { $0 = Self.localTailscale }
+        await expectForbidden(gate, tailnet)
+        #expect(calls.withLock { $0 } == 3)
+    }
+
     /// 閉包は要求のたびに呼ぶ。返す値を変えると次の要求から効く（アプリより後に Tailscale がつながった場合など）。
     @Test func gateReadsSettingOnEachRequest() async throws {
         let state = Mutex<[TailscaleLocalAddress]?>(nil)

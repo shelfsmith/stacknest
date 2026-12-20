@@ -166,8 +166,9 @@ private func isLoopback(_ bytes: [UInt8]) -> Bool {
 ///   `Origin` のホストとポートが authority と違うときに断る。
 /// - `tailscaleOnlyPeers` が配列を返すとき（「Tailscale からの接続だけ受ける」が ON）: 道・メソッドを問わず、
 ///   `isAllowedPeer` が false の要求を断る。閉包は要求のたびに 1 回呼ぶ（設定の切り替えと Tailscale の接続の変化が
-///   次の要求から効く）。返りの経路は `routeInterface`（既定は経路表を引く `RouteLookup`）で引き、通した結果だけを
-///   `RouteInterfaceCache` に 5 秒覚える。断った相手の覚えた結果は捨てる。
+///   次の要求から効く）。返りの経路は `routeInterface`（既定は経路表を引く `RouteLookup`）で引き、新しく引いて通した
+///   結果だけを `RouteInterfaceCache` に 5 秒覚える（覚えた値で通しても期限は延ばさない）。覚えた値で断ることに
+///   なったら、その値を捨てて引き直してから決める。断った結果は覚えない。
 struct EndpointGateMiddleware: RouterMiddleware {
     typealias Context = LibraryRequestContext
 
@@ -183,11 +184,12 @@ struct EndpointGateMiddleware: RouterMiddleware {
          sharedHostNames: (@Sendable () -> Set<String>)? = nil,
          routeInterface: @escaping @Sendable ([UInt8]) -> String? = {
              RouteLookup.outgoingInterface(forAddressBytes: $0)
-         }) {
+         },
+         routeClock: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }) {
         self.allowedAuthorities = allowedAuthorities
         self.tailscaleOnlyPeers = tailscaleOnlyPeers
         self.sharedHostNames = sharedHostNames
-        self.routeCache = RouteInterfaceCache(lookup: routeInterface)
+        self.routeCache = RouteInterfaceCache(now: routeClock, lookup: routeInterface)
     }
 
     func handle(
@@ -201,19 +203,29 @@ struct EndpointGateMiddleware: RouterMiddleware {
 
     func checkPeer(_ context: Context) throws {
         guard let localTailscale = tailscaleOnlyPeers?() else { return }
+        var staleBytes: [UInt8]?
         var looked: (bytes: [UInt8], interface: String)?
-        let allowed = isAllowedPeer(remote: context.remoteAddress, local: context.localAddress,
-                                    localTailscale: localTailscale) { bytes in
-            let interface = routeCache.interface(for: bytes)
-            looked = interface.map { (bytes, $0) }
-            return interface
-        }
-        if let looked {
-            if allowed {
-                routeCache.remember(looked.interface, for: looked.bytes)
-            } else {
-                routeCache.forget(looked.bytes)
+        func evaluate(useCache: Bool) -> Bool {
+            isAllowedPeer(remote: context.remoteAddress, local: context.localAddress,
+                          localTailscale: localTailscale) { bytes in
+                if useCache, let hit = routeCache.cached(bytes) {
+                    staleBytes = bytes
+                    return hit
+                }
+                let interface = routeCache.lookUp(bytes)
+                looked = interface.map { (bytes, $0) }
+                return interface
             }
+        }
+        var allowed = evaluate(useCache: true)
+        if !allowed, let staleBytes {
+            // The remembered interface no longer matches: drop it and decide with a fresh lookup.
+            routeCache.forget(staleBytes)
+            allowed = evaluate(useCache: false)
+        }
+        // Only freshly looked-up results are remembered, so an entry is never extended past its lifetime.
+        if allowed, let looked {
+            routeCache.remember(looked.interface, for: looked.bytes)
         }
         guard allowed else { throw HTTPError(.forbidden) }
     }

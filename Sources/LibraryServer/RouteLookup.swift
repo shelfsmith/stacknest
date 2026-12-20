@@ -167,18 +167,26 @@ final class RouteInterfaceCache: Sendable {
     /// `bytes` へ出ていくインターフェース。覚えた結果が期限内ならそれを返し、無ければ引く（nil なら 1 回だけ引き直す）。
     /// 引いた結果はここでは覚えない。
     func interface(for bytes: [UInt8]) -> String? {
+        cached(bytes) ?? lookUp(bytes)
+    }
+
+    /// 覚えた結果のうち期限内のもの。期限の過ぎたものは捨てて nil を返す。
+    func cached(_ bytes: [UInt8]) -> String? {
         let current = now()
-        let cached: String? = entries.withLock { table in
+        return entries.withLock { table in
             guard let entry = table[bytes] else { return nil }
             if entry.expires > current { return entry.interface }
             table[bytes] = nil
             return nil
         }
-        if let cached { return cached }
-        return lookup(bytes) ?? lookup(bytes)
     }
 
-    /// 通した結果を覚える。
+    /// 覚えた結果を見ずに引く。nil なら 1 回だけ引き直す。引いた結果は覚えない。
+    func lookUp(_ bytes: [UInt8]) -> String? {
+        lookup(bytes) ?? lookup(bytes)
+    }
+
+    /// 通した結果を覚える（期限はここから 5 秒）。覚えた値を使って通したときは呼ばない（期限を延ばさない）。
     func remember(_ interface: String, for bytes: [UInt8]) {
         let current = now()
         let entry = Entry(interface: interface, expires: current.advanced(by: lifetime))
