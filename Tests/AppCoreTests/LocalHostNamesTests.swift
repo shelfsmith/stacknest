@@ -374,7 +374,7 @@ struct LocalHostNamesTests {
                                    reverseLookup: { address in
                                        lookup.lookup(address == Self.stuck ? Self.quick : Self.stuck)
                                    },
-                                   lookupTimeout: Self.timeout)
+                                   lookupTimeout: 60)   // waitUntil の上限（5 秒）より長い: 名前は後のアドレスが止まっている間にしか入らない
         names.refresh()
         waitUntil { !names.current.isEmpty }
         // 後のアドレスが返らない間に、先のアドレスの名前が入っている。
@@ -411,6 +411,28 @@ struct LocalHostNamesTests {
         waitUntil { !names.current.isEmpty }
         #expect(names.current == ["stuck.tailnet.ts.net", "stuck"])
         #expect(lookup.count(Self.stuck) == 1)
+    }
+
+    /// 遅れて返った結果で頼む回は、新しく問い合わせない（名前の無いアドレスが 2 つあっても回が回を呼ばない）。
+    @Test(arguments: [ReverseLookupResult.failed, .noName])
+    func lateResultsDoNotStartNewLookups(_ result: ReverseLookupResult) {
+        let calls = Mutex(0)
+        let names = LocalHostNames(
+            hostName: { nil }, localHostName: { nil },
+            tailscaleAddresses: { ["100.64.0.10", "fd7a:115c:a1e0::1"] },
+            reverseLookup: { _ in
+                calls.withLock { $0 += 1 }
+                Thread.sleep(forTimeInterval: 0.3)   // 待つ上限より必ず遅い
+                return result
+            },
+            lookupTimeout: 0.1)
+        names.refresh()
+        names.waitForLookups()
+        #expect(calls.withLock { $0 } == 2)
+        Thread.sleep(forTimeInterval: 1.5)   // 遅れて返った結果とそれで頼まれた回が済む
+        names.waitForLookups()
+        #expect(calls.withLock { $0 } == 2)
+        #expect(names.current.isEmpty)
     }
 
     @Test func startAndStopUpdatingAreIdempotent() {
