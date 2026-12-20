@@ -115,7 +115,7 @@ public struct LibraryServerConfig: Sendable {
     /// 既定は false（許さない）。`/me` の `pathOperationsAllowed` で知らせる。
     public var allowsPathOperations: @Sendable () -> Bool
     /// この口が受ける authority（`Host`）の集合（`ホスト:ポート`。大文字小文字は問わない）。
-    /// nil なら authority を確かめない（共有の口）。nil でない口では、集合に無い authority・`Origin` のある要求・
+    /// nil なら authority をこの集合では確かめない（共有の口。共有の口の Host は `sharedHostNames`）。nil でない口では、集合に無い authority・`Origin` のある要求・
     /// `Sec-Fetch-Site` が `same-origin`・`none` 以外の要求を 403 にする（`EndpointGateMiddleware`）。
     /// 127.0.0.1 の口（`LocalControlController.makeConfig`）だけが入れる。`apiOnly`・`adminTier` からは導かない。
     public var allowedAuthorities: Set<String>?
@@ -124,6 +124,11 @@ public struct LibraryServerConfig: Sendable {
     /// ON のときは、相手が Tailscale の範囲で受けた側がその配列のどれか、または両側が loopback の要求だけを通し、
     /// ほかは 403（`EndpointGateMiddleware`）。欄が nil なら確かめない（127.0.0.1 の口）。
     public var tailscaleOnlyPeers: (@Sendable () -> [String]?)?
+    /// 共有の口が受ける Host の名前（小文字の集合。この Mac の名前）。要求のたびに呼ぶ。
+    /// あれば、IP アドレス・`localhost`・この集合の名前以外の Host と、Host の無い要求を 403 にする
+    /// （`isAllowedSharedHost`・`EndpointGateMiddleware`）。nil なら Host を確かめない（試験の既定と 127.0.0.1 の口）。
+    /// `allowedAuthorities` のある口では使わない。
+    public var sharedHostNames: (@Sendable () -> Set<String>)?
     /// 施錠が掛かっている書庫の数を出さないか（この要求が解錠したかは問わない）。true なら
     /// `GET /libraries` の `bookCount` を 0 にし、`/events` の保守のイベントの `done`・`total`・`count` を 0 にする
     /// （種類は流す。数は `maintenance/status` で取る）。既定は true。127.0.0.1 の口
@@ -168,6 +173,7 @@ public struct LibraryServerConfig: Sendable {
                 allowsPathOperations: @escaping @Sendable () -> Bool = { false },
                 allowedAuthorities: Set<String>? = nil,
                 tailscaleOnlyPeers: (@Sendable () -> [String]?)? = nil,
+                sharedHostNames: (@Sendable () -> Set<String>)? = nil,
                 hidesLockedLibraryCounts: Bool = true) {
         self.host = host
         self.port = port
@@ -201,6 +207,7 @@ public struct LibraryServerConfig: Sendable {
         self.allowsPathOperations = allowsPathOperations
         self.allowedAuthorities = allowedAuthorities
         self.tailscaleOnlyPeers = tailscaleOnlyPeers
+        self.sharedHostNames = sharedHostNames
         self.hidesLockedLibraryCounts = hidesLockedLibraryCounts
     }
 }
@@ -548,7 +555,8 @@ public struct LibraryServerCore: Sendable {
             relaxedPaths: config.apiOnly ? ["/docs", "/"] : ["/docs"]))
         // 口の門（相手のアドレス・authority・Origin・Sec-Fetch-Site）。保護のヘッダの次、ほかのどの道よりも前に置く。
         router.add(middleware: EndpointGateMiddleware(allowedAuthorities: config.allowedAuthorities,
-                                                      tailscaleOnlyPeers: config.tailscaleOnlyPeers))
+                                                      tailscaleOnlyPeers: config.tailscaleOnlyPeers,
+                                                      sharedHostNames: config.sharedHostNames))
         // G55: エラー文などの言語をリクエストの Accept-Language で決める（認証より前に置く）。
         router.add(middleware: LanguageMiddleware())
         // /server/info は認証不要（ペアリング前の到達性確認用）。

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import AppCore
+import Darwin
 import HTTPTypes
 import Hummingbird
 import NIOCore
@@ -12,6 +13,36 @@ func isAllowedAuthority(_ authority: String?, allowed: Set<String>) -> Bool {
     guard let parts = splitAuthority(authority), !parts.host.hasSuffix(".") else { return false }
     let lowered = authority.lowercased()
     return allowed.contains { $0.lowercased() == lowered }
+}
+
+/// 共有の口が受ける authority（`Host`）か。ホストの部分が次のどれかなら true（ポートは見ない）:
+/// - `[…]` で囲んだ IPv6（`%25` または `%` から後の区域 ID を除いた中身を `inet_pton(AF_INET6)` で読めるもの）
+/// - IPv4 の 4 つ組（`inet_pton(AF_INET)` で読めるもの）
+/// - `localhost`
+/// - `names`（小文字の名前の集合）にある名前
+/// 大文字小文字は問わない（ASCII だけを小文字にそろえ、ASCII でない文字を含むホストは false）。
+/// nil・空・`@` を含むもの・形が読めないもの・ホストの末尾が点のものは false。
+func isAllowedSharedHost(_ authority: String?, names: Set<String>) -> Bool {
+    guard let authority, !authority.isEmpty, !authority.contains("@"),
+          let parts = splitAuthority(authority) else { return false }
+    let host = parts.host
+    guard !host.hasSuffix("."), host.allSatisfy(\.isASCII) else { return false }
+    if host.hasPrefix("[") {
+        guard host.hasSuffix("]") else { return false }
+        let inner = host.dropFirst().dropLast()
+        let address = inner.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false).first ?? inner
+        var v6 = in6_addr()
+        return inet_pton(AF_INET6, String(address), &v6) == 1
+    }
+    var v4 = in_addr()
+    if inet_pton(AF_INET, host, &v4) == 1 { return true }
+    let lowered = asciiLowercased(host)
+    return lowered == "localhost" || names.contains(lowered)
+}
+
+/// ASCII の大文字だけを小文字にする（ほかの文字はそのまま）。
+func asciiLowercased(_ value: String) -> String {
+    String(decoding: value.utf8.map { (0x41...0x5A).contains($0) ? $0 + 0x20 : $0 }, as: UTF8.self)
 }
 
 /// `Origin` のホストとポートが、要求の authority と同じか。`Origin` のスキームは `http` と `https` だけを受ける。
@@ -107,7 +138,9 @@ private func isLoopback(_ bytes: [UInt8]) -> Bool {
 ///
 /// - `allowedAuthorities` がある口（127.0.0.1 の口）: authority が集合に無い・`Origin` がある・
 ///   `Sec-Fetch-Site` が `same-origin`・`none` 以外のときに断る。
-/// - 無い口（共有の口）: GET・HEAD 以外で、`Origin` のホストとポートが authority と違うときに断る。
+/// - 無い口（共有の口）: `sharedHostNames` があれば、道・メソッドを問わず `isAllowedSharedHost` が false の要求を断る
+///   （閉包は要求のたびに 1 回呼ぶ。返す集合が変われば次の要求から効く）。そのうえで、GET・HEAD 以外で、
+///   `Origin` のホストとポートが authority と違うときに断る。
 /// - `tailscaleOnlyPeers` が配列を返すとき（「Tailscale からの接続だけ受ける」が ON）: 道・メソッドを問わず、
 ///   `isAllowedPeer` が false の要求を断る。閉包は要求のたびに 1 回呼ぶ（設定の切り替えと Tailscale の接続の変化が
 ///   次の要求から効く）。
@@ -116,13 +149,16 @@ struct EndpointGateMiddleware: RouterMiddleware {
 
     let allowedAuthorities: Set<String>?
     let tailscaleOnlyPeers: (@Sendable () -> [String]?)?
+    let sharedHostNames: (@Sendable () -> Set<String>)?
 
     static let secFetchSite = HTTPField.Name("Sec-Fetch-Site")!
     private static let allowedFetchSites: Set<String> = ["same-origin", "none"]
 
-    init(allowedAuthorities: Set<String>?, tailscaleOnlyPeers: (@Sendable () -> [String]?)? = nil) {
+    init(allowedAuthorities: Set<String>?, tailscaleOnlyPeers: (@Sendable () -> [String]?)? = nil,
+         sharedHostNames: (@Sendable () -> Set<String>)? = nil) {
         self.allowedAuthorities = allowedAuthorities
         self.tailscaleOnlyPeers = tailscaleOnlyPeers
+        self.sharedHostNames = sharedHostNames
     }
 
     func handle(
@@ -150,6 +186,9 @@ struct EndpointGateMiddleware: RouterMiddleware {
                 throw HTTPError(.forbidden)
             }
             return
+        }
+        if let names = sharedHostNames?() {
+            guard isAllowedSharedHost(authority, names: names) else { throw HTTPError(.forbidden) }
         }
         guard request.method != .get, request.method != .head else { return }
         for origin in request.headers[values: .origin] where !isSameOriginWrite(origin: origin, authority: authority) {

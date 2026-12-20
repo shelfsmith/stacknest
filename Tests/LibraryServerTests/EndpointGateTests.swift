@@ -12,7 +12,7 @@ import StackNestTestSupport
 @testable import LibraryServer
 
 /// 口の門。127.0.0.1 の口（`allowedAuthorities` のある設定）は Host（authority）・Origin・Sec-Fetch-Site を確かめ、
-/// 共有の口（欄が nil）は別のオリジンからの書き込みを断る。どちらも保護のヘッダの次・ほかのどの道よりも前に掛かる。
+/// 共有の口（欄が nil）は別のオリジンからの書き込みを断る（共有の口の Host は `SharedHostGateTests`）。どちらも保護のヘッダの次・ほかのどの道よりも前に掛かる。
 @Suite("Endpoint gate checks Host, Origin and fetch metadata")
 struct EndpointGateTests {
 
@@ -141,7 +141,7 @@ struct EndpointGateTests {
         try await pass(sharedGate, request(.head, authority: authority, headers: [.origin: "http://other.example"]))
     }
 
-    /// 回帰: 共有の口は Host を見ない。
+    /// 回帰: `sharedHostNames` が nil の共有の口は Host を見ない（Host の確かめは `SharedHostGateTests`）。
     @Test func sharedGateIgnoresAuthority() async throws {
         try await pass(sharedGate, request(authority: "anything.example"))
         try await pass(sharedGate, request(.post, authority: nil))
