@@ -28,7 +28,8 @@ public enum ReverseLookupResult: Sendable, Equatable {
 ///
 /// 1 本の逆引きは専用のスレッドで行い、`lookupTimeout`（既定 3 秒）で待つのをやめて `failed` として扱う
 /// （`getnameinfo` は、macOS のローカルネットワークの許可を待つ間などに返らないことがある）。返っていない
-/// 問い合わせがあるアドレスには次の問い合わせを出さず、遅れて返った結果はそのアドレスの次の回の結果として使う。
+/// 問い合わせがあるアドレスには次の問い合わせを出さず、遅れて返った結果はそのアドレスの次の回の結果として使う
+/// （遅れて返ったときに、名前を覚えていないアドレスの回をすぐ頼む）。
 /// 結果はアドレスごとに書くので、返らないアドレスがあってもほかのアドレスの名前は入る。
 ///
 /// 名前を覚えているアドレスの逆引きが名前を返さなかった（`noName`・`.ts.net` で終わらない名前）ときは、
@@ -223,14 +224,17 @@ public final class LocalHostNames: @unchecked Sendable {
         let thread = Thread { [weak self] in
             let result = lookup(address)
             if let self {
-                self.lock.withLock {
+                let late: Bool = self.lock.withLock {
                     self.outstanding.remove(address)
                     if slot.abandoned {
                         self.lateResults[address] = result
-                    } else {
-                        slot.result = result
+                        return true
                     }
+                    slot.result = result
+                    return false
                 }
+                // A late result is applied right away by a pass over the addresses without a name.
+                if late { self.scheduleLookup(full: false) }
             }
             done.signal()
         }
@@ -242,11 +246,6 @@ public final class LocalHostNames: @unchecked Sendable {
             slot.abandoned = true
             return .failed
         }
-    }
-
-    /// 遅れて返った結果を待っているアドレスがあるか（試験用）。
-    func hasLateResult(for address: String) -> Bool {
-        lock.withLock { lateResults[address] != nil }
     }
 
     /// 逆引きの結果から、次に覚える名前を決める。`addresses` に無いアドレスは消し、`results` に無いアドレス

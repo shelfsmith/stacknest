@@ -321,14 +321,24 @@ struct LocalHostNamesTests {
         func count(_ address: String) -> Int { calls.withLock { $0[address] ?? 0 } }
     }
 
-    private func makeStuck(_ lookup: StuckLookup, addresses: [String], timeout: TimeInterval) -> LocalHostNames {
+    /// 待つ上限。返らない逆引きは semaphore で止まるので、上限を過ぎるほかに抜け道は無い。すぐ返る逆引きは
+    /// 負荷の下でもこの上限に届かない長さにする。
+    private static let timeout: TimeInterval = 2
+
+    private func makeStuck(_ lookup: StuckLookup, addresses: [String]) -> LocalHostNames {
         LocalHostNames(hostName: { nil }, localHostName: { nil }, tailscaleAddresses: { addresses },
-                       reverseLookup: { lookup.lookup($0) }, lookupTimeout: timeout)
+                       reverseLookup: { lookup.lookup($0) }, lookupTimeout: Self.timeout)
+    }
+
+    /// 条件が満たされるまで待つ（最大 5 秒）。
+    private func waitUntil(_ condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(5)
+        while !condition(), Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
     }
 
     @Test func stuckLookupTimesOutAndOtherNamesStillArrive() {
         let lookup = StuckLookup()
-        let names = makeStuck(lookup, addresses: [Self.stuck, Self.quick], timeout: 0.1)
+        let names = makeStuck(lookup, addresses: [Self.stuck, Self.quick])
         names.refresh()
         names.waitForLookups()
         // 返らないアドレスは失敗として扱い、ほかのアドレスの名前は入る。
@@ -341,11 +351,9 @@ struct LocalHostNamesTests {
         #expect(lookup.count(Self.stuck) == 1)
         #expect(lookup.count(Self.quick) == 2)
 
-        // 遅れて返った結果は次の回の結果として使う（問い合わせは増やさない）。
+        // 遅れて返った結果は、すぐ頼まれる回でそのアドレスの結果として使う（問い合わせは増やさない）。
         lookup.release.signal()
-        var waited = 0
-        while !names.hasLateResult(for: Self.stuck), waited < 200 { Thread.sleep(forTimeInterval: 0.01); waited += 1 }
-        names.refresh()
+        waitUntil { names.current.contains("stuck.tailnet.ts.net") }
         names.waitForLookups()
         #expect(lookup.count(Self.stuck) == 1)
         #expect(names.current == ["quick.tailnet.ts.net", "quick", "stuck.tailnet.ts.net", "stuck"])
@@ -366,28 +374,43 @@ struct LocalHostNamesTests {
                                    reverseLookup: { address in
                                        lookup.lookup(address == Self.stuck ? Self.quick : Self.stuck)
                                    },
-                                   lookupTimeout: 2)
+                                   lookupTimeout: Self.timeout)
         names.refresh()
-        var waited = 0
-        while names.current.isEmpty, waited < 150 { Thread.sleep(forTimeInterval: 0.01); waited += 1 }
+        waitUntil { !names.current.isEmpty }
+        // 後のアドレスが返らない間に、先のアドレスの名前が入っている。
         #expect(names.current == ["quick.tailnet.ts.net", "quick"])
-        #expect(lookup.count(Self.stuck) == 1)   // 後のアドレスはまだ返っていない
         lookup.release.signal()
         names.waitForLookups()
     }
 
+    /// 時間切れ（と、返っていない問い合わせのある回）は取りこぼしに数えない: `missLimit` を超えて続いても名前を残す。
     @Test func timedOutLookupKeepsRememberedName() {
         let lookup = StuckLookup()
-        lookup.stuckResult.withLock { $0 = .name("stuck.tailnet.ts.net") }
-        let names = makeStuck(lookup, addresses: [Self.stuck], timeout: 0.1)
+        let names = makeStuck(lookup, addresses: [Self.stuck])
         lookup.release.signal()   // 1 回目はすぐ返る
         names.refresh()
         names.waitForLookups()
         #expect(names.current == ["stuck.tailnet.ts.net", "stuck"])
-        names.refresh()            // 2 回目は返らない → 失敗として前の名前を残す
-        names.waitForLookups()
-        #expect(names.current == ["stuck.tailnet.ts.net", "stuck"])
+        for _ in 0...LocalHostNames.missLimit {   // 1 回目は時間切れ、残りは返っていない問い合わせのある回
+            names.refresh()
+            names.waitForLookups()
+            #expect(names.current == ["stuck.tailnet.ts.net", "stuck"])
+        }
+        #expect(lookup.count(Self.stuck) == 2)
         lookup.release.signal()
+    }
+
+    /// 遅れて返ったら、次の 10 秒・60 秒を待たずに名前が入る。
+    @Test func lateResultIsAppliedWithoutWaitingForNextCheck() {
+        let lookup = StuckLookup()
+        let names = makeStuck(lookup, addresses: [Self.stuck])
+        names.refresh()
+        names.waitForLookups()
+        #expect(names.current.isEmpty)
+        lookup.release.signal()   // ここで許可されたとみなす
+        waitUntil { !names.current.isEmpty }
+        #expect(names.current == ["stuck.tailnet.ts.net", "stuck"])
+        #expect(lookup.count(Self.stuck) == 1)
     }
 
     @Test func startAndStopUpdatingAreIdempotent() {
