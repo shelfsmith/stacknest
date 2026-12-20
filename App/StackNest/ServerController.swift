@@ -106,7 +106,12 @@ final class ServerController {
                     }
                 }
             }
-            await MainActor.run { self.isRunning = false }
+            // stop・restart の後に新しい起動があれば、その状態をこの古いタスクが書き換えない。
+            await MainActor.run {
+                if generation == self.lifecycleGeneration {
+                    self.isRunning = false
+                }
+            }
         }
     }
 
