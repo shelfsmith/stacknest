@@ -171,6 +171,7 @@ App の文字列カタログは **1 つの日本語キーに 1 つの英訳**し
 | 配信インジケータ | Broadcast Indicator | |
 | ロック解除（パスワードロックを外す操作） | Remove Lock | 生体認証・Apple Watch によるセッションの「解錠」（Unlock）とは別物 |
 | パスワードロックを設定する（トグル） | Lock This Library with a Password | |
+| パスワードの試行が多すぎます | Too many password attempts | 解錠・ロックの変更・解除の 429。「試行」は attempt。続けて「少し待ってからやり直して」は “Wait a moment and try again.” |
 | 表示件数 / スクロール（Web） | Items Per Page / Scroll | 選択肢は {n} per page／Infinite Scroll |
 | 1ページ [n] 件（App のリモート一覧） | Show [n] per page | 2 つの素のキー「1ページ」「件」の訳 |
 | StackNest と読書位置を同期する（対応アプリのみ） | Sync Reading Position with StackNest (Supported Apps Only) | G60。設定 ▸ 表示 ▸ 外部ビューアのトグル。文中で短く呼ぶときは Sync Reading Position with StackNest |

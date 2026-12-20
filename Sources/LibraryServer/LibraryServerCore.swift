@@ -477,6 +477,26 @@ public struct LibraryServerCore: Sendable {
         }
     }
 
+    /// 施錠の変更・解除で現パスワードを照合し、照合した credential 世代を返す。違えば 403。
+    /// 解錠と同じ試行の枠（書庫＋`libraryPrincipal`）で数え、締め出し中・同時の上限では 429＋`Retry-After`。
+    /// 枠は照合の直後に返す（後に続く書き込みの成否は試行の数に関係しない）。
+    /// 本文を読み、現パスワードが空でないことを確かめてから呼ぶ（本文の誤りと現パスワードなしは数えない）。
+    private func verifyCurrentLockPassword(
+        _ currentPassword: String, lib: ServedLibrary, context: LibraryRequestContext
+    ) async throws -> String {
+        let principal = context.libraryPrincipal
+        switch await unlockRateLimiter.beginAttempt(lib.uuid, principal: principal) {
+        case .lockedOut(let retryAfter), .tooManyConcurrent(let retryAfter):
+            throw HTTPError(.tooManyRequests, headers: [.retryAfter: String(retryAfter)])
+        case .granted:
+            break
+        }
+        let verified = lib.verifiedCredential(for: currentPassword)
+        await unlockRateLimiter.finishAttempt(lib.uuid, principal: principal, success: verified != nil)
+        guard let verified else { throw HTTPError(.forbidden) }
+        return verified
+    }
+
     /// G27b Task5: full-scan 起動リクエストの mode 文字列を `FullScanMode` に写像する。
     /// 未知の値は 400 で拒否する（`.uncheckedOnly` へ黙って落とすと、CLI/MCP の指定ミスに
     /// 気づけないまま 31 時間の走査が始まってしまう）。
@@ -1636,11 +1656,10 @@ public struct LibraryServerCore: Sendable {
                 // 認証(admin bearer token)は通っているが、ロック自体の所有権証明（現パスワード）が
                 // 無い/誤っている → 403（401 ではない）。比較は LibraryLock.verifiedCredential 経由
                 // （constant-time 比較・旧形式からの遅延移行を再利用し、自前比較を書かない）。
-                guard let currentPassword = body.currentPassword, !currentPassword.isEmpty,
-                      let verified = lib.verifiedCredential(for: currentPassword) else {
+                guard let currentPassword = body.currentPassword, !currentPassword.isEmpty else {
                     throw HTTPError(.forbidden)
                 }
-                expectedHash = verified
+                expectedHash = try await verifyCurrentLockPassword(currentPassword, lib: lib, context: context)
             } else {
                 // 新規施錠: 「hash キーがまだ存在しない」ことを条件にする
                 // （二重の同時「新規施錠」の race 防止）。
@@ -1677,10 +1696,8 @@ public struct LibraryServerCore: Sendable {
                 return HTTPResponse.Status.noContent
             }
             let currentPassword = try await Self.decodeOptionalLockRemoveBody(request, context: context)
-            guard let currentPassword, !currentPassword.isEmpty,
-                  let verified = lib.verifiedCredential(for: currentPassword) else {
-                throw HTTPError(.forbidden)
-            }
+            guard let currentPassword, !currentPassword.isEmpty else { throw HTTPError(.forbidden) }
+            let verified = try await verifyCurrentLockPassword(currentPassword, lib: lib, context: context)
             // G25c: 解除も組でまとめて消す（片方だけ残る中間状態を作らない）。
             let applied = try lib.db.compareAndDeleteLibrarySettings(
                 conditionKey: "lock_password_hash", expectedValue: verified,

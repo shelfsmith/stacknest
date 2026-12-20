@@ -1713,6 +1713,7 @@ paths:
         この締め出しの長さは 30 秒から始まり、締め出しが繰り返されるたびに倍になって 300 秒で止まる。
         解錠に成功するか、失敗の無い 1 時間が過ぎると 30 秒に戻る。
         本文を JSON として読めない要求は 400 を返し、失敗の回数には数えないが、それまでの回数も消さない。
+        失敗の回数と締め出しは、施錠の変更・解除（`/libraries/{lib}/lock` の POST・DELETE）の現パスワードの照合と共有する。
       tags: [Libraries]
       operationId: unlockLibrary
       x-stacknest-tier: read
@@ -1766,6 +1767,7 @@ paths:
         書庫にパスワードを設定する（施錠）。既に施錠した書庫では、パスワードを変える。
         変えるときは、書庫の鍵（`X-Library-Token`）に加えて今のパスワード（`currentPassword`）が要り、無い・違うなら 403（施錠による 403 ではないので `X-Library-Locked` は付かない）。
         パスワードを変えると、それまでに出した書庫の鍵は使えなくなる。施錠・変更の前に発行した本専用の鍵は、その本を読めなくなる（403）。同時に別の変更が先に入ったら 409（何も変えない）。
+        今のパスワードの照合は、解錠（`/libraries/{lib}/unlock`）と同じく書庫と呼び手の組ごとに数え、失敗の回数と締め出しを解錠・解除と共有する。締め出し中や照合中の試行が多いときは 429。本文が読めない・`currentPassword` が無い・空の要求は数えない。新しく施錠するとき（今のパスワードが要らない）は数えず、締め出し中でも施錠できる。照合に成功すると回数が消える。
         `settingsChanged` イベントを出す。**admin の tier が必要。**
       tags: [Libraries]
       operationId: setLibraryLock
@@ -1800,6 +1802,13 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           description: 照らしたパスワード（または未施錠という前提）が、同時に入った別の変更で古くなった
+        '429':
+          description: 今のパスワードの照合の失敗が続いたため一定時間拒否（解錠と同じ締め出し）。または、照合中の試行が多いため 1 秒待たせる。待つ秒数をヘッダ `Retry-After` で返す
+          headers:
+            Retry-After:
+              description: 再試行までの秒数
+              schema:
+                type: string
         '503':
           $ref: '#/components/responses/LibraryUnavailable'
     delete:
@@ -1807,6 +1816,7 @@ paths:
       description: |
         書庫のパスワードを消す。施錠した書庫では、書庫の鍵（`X-Library-Token`）に加えて本文の今のパスワード（`currentPassword`）が要り、無い・違うなら 403（`X-Library-Locked` は付かない）。
         施錠していない書庫では、本文を読まずに 204（消すものが無いので何も変えず、`settingsChanged` イベントも出さない）。解除すると、それまでに出した書庫の鍵は使えなくなる。同時に別の変更が先に入ったら 409。
+        今のパスワードの照合は、解錠（`/libraries/{lib}/unlock`）と同じく書庫と呼び手の組ごとに数え、失敗の回数と締め出しを解錠・変更と共有する。締め出し中や照合中の試行が多いときは 429。本文が読めない・`currentPassword` が無い・空の要求は数えない。照合に成功すると回数が消える。
         施錠を外したときだけ `settingsChanged` イベントを出す。**admin の tier が必要。**
       tags: [Libraries]
       operationId: clearLibraryLock
@@ -1841,6 +1851,13 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           description: 照らしたパスワードが、同時に入った別の変更で古くなった
+        '429':
+          description: 今のパスワードの照合の失敗が続いたため一定時間拒否（解錠と同じ締め出し）。または、照合中の試行が多いため 1 秒待たせる。待つ秒数をヘッダ `Retry-After` で返す
+          headers:
+            Retry-After:
+              description: 再試行までの秒数
+              schema:
+                type: string
         '503':
           $ref: '#/components/responses/LibraryUnavailable'
 

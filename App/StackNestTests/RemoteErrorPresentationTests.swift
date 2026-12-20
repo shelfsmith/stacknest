@@ -103,4 +103,16 @@ struct RemoteErrorPresentationTests {
         #expect(s.libraryToken == nil)
         #expect(s.errorText == nil)      // 余計なエラー表示を出さない
     }
+
+    @Test("施錠の変更・解除の 429 はパスワードの試行の文、403 は現在のパスワードの文、ほかは渡した文")
+    func lockChangeFailureMessages() {
+        let fallback = "fallback"
+        let limited = RemoteLibraryState.lockChangeFailureMessage(for: RemoteClientError.server(429), fallback: fallback)
+        let forbidden = RemoteLibraryState.lockChangeFailureMessage(for: RemoteClientError.forbidden, fallback: fallback)
+        #expect(limited == RemoteLibraryState.passwordAttemptsLimitedMessage)
+        #expect(forbidden == String(localized: "現在のパスワードが違います"))
+        #expect(limited != forbidden)
+        #expect(RemoteLibraryState.lockChangeFailureMessage(for: RemoteClientError.server(500), fallback: fallback) == fallback)
+        #expect(RemoteLibraryState.lockChangeFailureMessage(for: CancellationError(), fallback: fallback) == fallback)
+    }
 }

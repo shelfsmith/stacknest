@@ -708,7 +708,8 @@ public struct RemoteLibraryClient: Sendable {
     /// POST lock — ライブラリにパスワードロックを設定・変更する（RW/admin）。
     /// G27a Task6: `currentPassword` は既存ロックの**変更時のみ必須**（サーバが既存ハッシュの
     /// 有無で判定する。新規設定時は nil で良い）。誤り/未指定で既存ロックを変更しようとすると
-    /// サーバは 403 を返す（`RemoteClientError.forbidden`）。
+    /// サーバは 403 を返す（`RemoteClientError.forbidden`）。現パスワードの照合は解錠と同じ数で数え、
+    /// 試行が多すぎるときは 429（`RemoteClientError.server(429)`）。
     public func setLock(password: String, currentPassword: String? = nil,
                         libraryUUID: String, libraryToken: String?) async throws {
         let body = try JSONEncoder().encode(LockRequest(password: password, currentPassword: currentPassword))
@@ -721,7 +722,8 @@ public struct RemoteLibraryClient: Sendable {
     /// body(JSON) を読む（`shelves/:id/books` の DELETE と同じ作法・
     /// `Sources/LibraryServer/LibraryServerCore.swift` の lock ルート参照）。nil のときは
     /// ボディ自体を送らない（サーバは空ボディを「現パスワード無し」として扱い、ロックが
-    /// 無い庫への旧クライアントの無ボディ DELETE と後方互換を保つ）。
+    /// 無い庫への旧クライアントの無ボディ DELETE と後方互換を保つ）。現パスワードの照合は解錠と同じ数で数え、
+    /// 試行が多すぎるときは 429（`RemoteClientError.server(429)`）。
     public func clearLock(currentPassword: String? = nil, libraryUUID: String, libraryToken: String?) async throws {
         let url = makeURL("libraries/\(libraryUUID)/lock")
         if let currentPassword {

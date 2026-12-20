@@ -12,6 +12,7 @@ extension L10nTable {
         "エラー: アクセスが拒否されました（HTTP 403）。ロック庫の場合はライブラリトークン（env STACKNEST_LIBRARY_TOKEN）が失効している可能性があります。unlock で再取得してください。\n": L10nEntry("Error: Access denied (HTTP 403). If this is a locked library, the library token (env STACKNEST_LIBRARY_TOKEN) may have expired. Run unlock to get a new one.\n"),
         "エラー: 認証に失敗しました（HTTP 401）。設定 ▸ 一般 ▸ ローカルコントロール で「ローカルコントロールを許可（127.0.0.1）」が ON か確かめ、トークンを確認してください（必要なら「再生成」。または --token で指定）。\n": L10nEntry("Error: Authentication failed (HTTP 401). Under Settings ▸ General ▸ Local Control, make sure “Allow Local Control (127.0.0.1)” is on, then check your token (Regenerate it if needed, or pass --token).\n"),
         "エラー: 対象が見つかりません（HTTP 404）。\n": L10nEntry("Error: Not found (HTTP 404).\n"),
+        "エラー: パスワードの試行が多すぎるため、しばらく受け付けません（HTTP 429）。少し待ってからやり直してください。\n": L10nEntry("Error: Too many password attempts, so requests are refused for a while (HTTP 429). Wait a moment and try again.\n"),
         "エラー: サーバが HTTP %lld を返しました。\n": L10nEntry("Error: The server returned HTTP %lld.\n"),
         "エラー: サーバに接続できません。\nStackNest を起動し、設定 ▸ 一般 で「ローカルコントロールを許可（127.0.0.1）」を ON にしてください（または --url / --token）。\n": L10nEntry("Error: Could not connect to the server.\nMake sure StackNest is running, and turn on “Allow Local Control (127.0.0.1)” under Settings ▸ General (or pass --url / --token).\n"),
         "エラー: サーバ応答を解釈できませんでした。\n": L10nEntry("Error: Could not parse the server response.\n"),

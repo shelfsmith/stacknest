@@ -729,6 +729,32 @@ def test_path_operations_refusal_is_english_and_not_retried(monkeypatch):
     assert len(relinks) == 1 and not unlocks, calls
 
 
+# --- Too many password attempts (429) is rewritten to English in either CLI language ---
+
+@pytest.mark.parametrize("line", [
+    "エラー: パスワードの試行が多すぎるため、しばらく受け付けません（HTTP 429）。少し待ってからやり直してください。",
+    "Error: Too many password attempts, so requests are refused for a while (HTTP 429). Wait a moment and try again.",
+])
+def test_rate_limited_error_is_english(monkeypatch, line):
+    class FakeProc:
+        returncode = 2
+        stdout = ""
+        stderr = "warning line\n" + line + "\n"
+
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: FakeProc())
+    with pytest.raises(cli.StacknestError) as e:
+        cli.lock_clear("M", current_password="nope")
+    assert e.value.exit_code == 2
+    assert e.value.stderr == ("warning line\nError: Too many password attempts, so requests are refused for a while"
+                              " (HTTP 429). Wait a moment and try again.\n")
+    assert "パスワード" not in str(e.value)
+
+
+def test_other_http_errors_are_not_rewritten_as_rate_limited():
+    stderr = "エラー: サーバが HTTP 500 を返しました。\n"
+    assert cli._english_rate_limited(stderr) == stderr
+
+
 # --- Option values travel as single `--opt=value` arguments; positionals follow `--` ---
 
 @pytest.mark.parametrize("value", ["-x", "a=b", "日本語"])

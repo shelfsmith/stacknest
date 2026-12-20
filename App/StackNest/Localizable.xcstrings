@@ -3853,6 +3853,16 @@
         }
       }
     },
+    "パスワードの試行が多すぎます。しばらく待ってからやり直してください。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Too many password attempts. Wait a moment and try again."
+          }
+        }
+      }
+    },
     "パスワードを入力してください" : {
       "localizations" : {
         "en" : {

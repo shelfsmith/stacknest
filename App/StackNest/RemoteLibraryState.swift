@@ -678,6 +678,8 @@ final class RemoteLibraryState {
             await reload()
         } catch RemoteClientError.forbidden {
             errorText = String(localized: "パスワードが違います")
+        } catch RemoteClientError.server(429) {
+            errorText = Self.passwordAttemptsLimitedMessage
         } catch let e as RemoteClientError {
             presentRemoteError(e)
         } catch {
@@ -1614,11 +1616,8 @@ final class RemoteLibraryState {
             lockIsSet = true
             showEditSummary(String(localized: "ロックを設定しました"), kind: .success)
             return true
-        } catch RemoteClientError.forbidden {
-            errorText = String(localized: "現在のパスワードが違います")
-            return false
         } catch {
-            errorText = String(localized: "ロックの設定に失敗しました")
+            errorText = Self.lockChangeFailureMessage(for: error, fallback: String(localized: "ロックの設定に失敗しました"))
             return false
         }
     }
@@ -1634,13 +1633,25 @@ final class RemoteLibraryState {
             lockIsSet = false
             showEditSummary(String(localized: "ロックを解除しました"), kind: .success)
             return true
-        } catch RemoteClientError.forbidden {
-            errorText = String(localized: "現在のパスワードが違います")
-            return false
         } catch {
-            errorText = String(localized: "ロックの解除に失敗しました")
+            errorText = Self.lockChangeFailureMessage(for: error, fallback: String(localized: "ロックの解除に失敗しました"))
             return false
         }
+    }
+
+    /// 施錠の変更・解除の失敗を画面の文にする。403 は現在のパスワードの誤り、
+    /// 429 はパスワードの試行が多すぎる（解錠と同じ数で締め出された・照合中の試行が多い）。
+    static func lockChangeFailureMessage(for error: Error, fallback: String) -> String {
+        switch error as? RemoteClientError {
+        case .forbidden?: return String(localized: "現在のパスワードが違います")
+        case .server(429)?: return passwordAttemptsLimitedMessage
+        default: return fallback
+        }
+    }
+
+    /// 429（パスワードの試行が多すぎる）の文。解錠と施錠の変更・解除で使う。
+    static var passwordAttemptsLimitedMessage: String {
+        String(localized: "パスワードの試行が多すぎます。しばらく待ってからやり直してください。")
     }
 
     /// 選択本を指定シェルフへ追加（RW 必須）。

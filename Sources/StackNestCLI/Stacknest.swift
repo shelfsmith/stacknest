@@ -84,6 +84,9 @@ extension ParsableCommand {
             case .http(let s) where s == 401:
                 fputs(authenticationFailedText(), stderr)
                 code = 2
+            case .http(let s) where s == 429:
+                fputs(L10n.text("エラー: パスワードの試行が多すぎるため、しばらく受け付けません（HTTP 429）。少し待ってからやり直してください。\n"), stderr)
+                code = 2
             case .notFound:
                 fputs(L10n.text("エラー: 対象が見つかりません（HTTP 404）。\n"), stderr)
                 code = 2
