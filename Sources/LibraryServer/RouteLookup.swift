@@ -90,7 +90,6 @@ enum RouteLookup {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: replyTimeout)
         let pid = getpid()
-        let headerSize = MemoryLayout<rt_msghdr>.size
         var buffer = [UInt8](repeating: 0, count: 2048)
 
         while true {
@@ -101,17 +100,41 @@ enum RouteLookup {
                              socklen_t(MemoryLayout<timeval>.size)) == 0 else { return nil }
 
             let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
-            if count < 0 {
-                if errno == EINTR { continue }
-                return nil   // EAGAIN（時間切れ）ほか
+            let readError = errno
+            let step = buffer.withUnsafeBytes {
+                replyStep(readCount: count, errorNumber: readError,
+                          message: UnsafeRawBufferPointer(rebasing: $0.prefix(max(count, 0))), pid: pid, seq: seq)
             }
-            guard count >= headerSize else { continue }
-            let reply = buffer.withUnsafeBytes { $0.loadUnaligned(as: rt_msghdr.self) }
-            guard reply.rtm_pid == pid, reply.rtm_seq == seq,
-                  reply.rtm_type == UInt8(RTM_GET) else { continue }
-            guard reply.rtm_errno == 0, reply.rtm_index != 0 else { return nil }
-            return reply.rtm_index
+            switch step {
+            case .readAgain: continue
+            case .failed: return nil
+            case .found(let index): return index
+            }
         }
+    }
+
+    /// 1 回の `read` の結果をどう扱うか。
+    enum ReplyStep: Equatable {
+        /// 次のメッセージを読む（割り込まれた・短すぎる・ほかの問い合わせへの返事）。
+        case readAgain
+        /// 返事は来ない、または経路が無い。
+        case failed
+        /// 自分の問い合わせへの返事の `rtm_index`。
+        case found(UInt16)
+    }
+
+    /// `read` が返した数・`errno`・読んだメッセージから、次の手を決める。
+    /// 0 はソケットの終わりで、待っても返事は来ないので、時間切れまで読み続けずに nil にする。
+    static func replyStep(readCount count: Int, errorNumber: Int32, message: UnsafeRawBufferPointer,
+                          pid: pid_t, seq: Int32) -> ReplyStep {
+        if count < 0 { return errorNumber == EINTR ? .readAgain : .failed }   // EAGAIN（時間切れ）ほか
+        if count == 0 { return .failed }
+        guard message.count >= MemoryLayout<rt_msghdr>.size else { return .readAgain }
+        let reply = message.loadUnaligned(as: rt_msghdr.self)
+        guard reply.rtm_pid == pid, reply.rtm_seq == seq,
+              reply.rtm_type == UInt8(RTM_GET) else { return .readAgain }
+        guard reply.rtm_errno == 0, reply.rtm_index != 0 else { return .failed }
+        return .found(reply.rtm_index)
     }
 
     private static func interfaceName(index: UInt16) -> String? {

@@ -36,6 +36,57 @@ struct RouteLookupTests {
         #expect(results.count == 8)
         for (i, name) in results { #expect(name == "lo0", "task \(i)") }
     }
+
+    // MARK: - 返事の読み分け
+
+    private static func reply(pid: pid_t = 42, seq: Int32 = 7, type: Int32 = RTM_GET,
+                              errorNumber: Int32 = 0, index: UInt16 = 5) -> [UInt8] {
+        var header = rt_msghdr()
+        header.rtm_msglen = UInt16(MemoryLayout<rt_msghdr>.size)
+        header.rtm_pid = pid
+        header.rtm_seq = seq
+        header.rtm_type = UInt8(type)
+        header.rtm_errno = errorNumber
+        header.rtm_index = index
+        return withUnsafeBytes(of: header) { Array($0) }
+    }
+
+    private static func step(_ count: Int, errorNumber: Int32 = 0, _ message: [UInt8] = []) -> RouteLookup.ReplyStep {
+        message.withUnsafeBytes {
+            RouteLookup.replyStep(readCount: count, errorNumber: errorNumber,
+                                  message: UnsafeRawBufferPointer(rebasing: $0.prefix(max(count, 0))), pid: 42, seq: 7)
+        }
+    }
+
+    @Test func ownReplyGivesItsIndex() {
+        let message = Self.reply()
+        #expect(Self.step(message.count, message) == .found(5))
+    }
+
+    /// 読めた数が 0 のときは、時間切れまで読み続けずに失敗にする。
+    @Test func zeroBytesReadFails() {
+        #expect(Self.step(0) == .failed)
+    }
+
+    @Test func readErrorsFailExceptInterruption() {
+        #expect(Self.step(-1, errorNumber: EAGAIN) == .failed)
+        #expect(Self.step(-1, errorNumber: EINTR) == .readAgain)
+    }
+
+    @Test func otherMessagesAreSkipped() {
+        let short = Array(Self.reply().prefix(8))
+        #expect(Self.step(short.count, short) == .readAgain)
+        for other in [Self.reply(pid: 43), Self.reply(seq: 8), Self.reply(type: RTM_ADD)] {
+            #expect(Self.step(other.count, other) == .readAgain)
+        }
+    }
+
+    @Test func errorOrMissingIndexFails() {
+        let refused = Self.reply(errorNumber: ESRCH)
+        let noIndex = Self.reply(index: 0)
+        #expect(Self.step(refused.count, refused) == .failed)
+        #expect(Self.step(noIndex.count, noIndex) == .failed)
+    }
     #endif
 
     @Test(arguments: [[UInt8](), [127, 0, 0], [UInt8](repeating: 0, count: 5), [UInt8](repeating: 1, count: 17)])
