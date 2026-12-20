@@ -116,15 +116,20 @@ struct LockChangeAttemptLimitTests {
     @Test func wrongCurrentPasswordOnChangeIsLimited() async throws {
         let h = try await makeHarness(name: "LimitChange")
         defer { h.fixture.cleanup() }
+        let storedHash = try #require(try h.fixture.db.getLibrarySetting(key: "lock_password_hash"))
         try await h.core.buildApplication().test(.router) { client in
             let token = try await unlock(client, h.uuid)
             for _ in 0..<h.maxFailures {
                 #expect(try await postLock(client, h.uuid, token: token, body: wrongChange()).status == .forbidden)
             }
-            let limited = try await postLock(client, h.uuid, token: token, body: rightChange())
+            // 正しい現パスワードで別のパスワードへ変えようとしても、枠を使い切った後は断る。
+            let toNew = try Self.json(LockRequest(password: "next", currentPassword: Self.password))
+            let limited = try await postLock(client, h.uuid, token: token, body: toNew)
             #expect(limited.status == .tooManyRequests)
             #expect(limited.retryAfter != nil)
         }
+        // パスワードは変わっていない。
+        #expect(try h.fixture.db.getLibrarySetting(key: "lock_password_hash") == storedHash)
     }
 
     @Test func unlockFailuresCountTowardRemoval() async throws {
