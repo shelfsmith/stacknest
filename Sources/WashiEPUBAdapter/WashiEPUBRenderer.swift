@@ -160,7 +160,8 @@ final class WashiReaderHost: NSObject, EPUBReaderViewing, EPUBReaderViewDelegate
     /// 戻り、戻った後も残す。Washi は途中で届いた変更の再ページ割りを繰り越して通知を重ね（`runSetup` の
     /// defer）、120 ms の内の変更や setup 中の複数の変更を 1 回にまとめ、再ページ割りが控えているかを
     /// 公開しないので、「最後の通知」を見分けられない。利用者が動いていない間に同じ文へ戻るのは正しい。
-    /// 捨てるのは、利用者の操作・別の項目の報告・失敗・`tearDown`・外からの `go(to:)` のときだけ。
+    /// 捨てるのは、利用者の操作・別の項目の報告・失敗・`tearDown`・外からの `go(to:)` と、同じ項目でページ数が
+    /// 同じまま別のページの報告（host を通らない移動。自分で戻した着地は除く。§10）のときだけ。
     private var relandTarget: EPUBLocator?
     /// 最後に届いた報告のページとページ数（G84 §10: host を通らない移動を見分ける）。
     private var lastReportedPage: (page: Int, count: Int)?
@@ -504,8 +505,9 @@ final class WashiReaderHost: NSObject, EPUBReaderViewing, EPUBReaderViewDelegate
     }
 
     /// Washi と同じ計算（範囲へクランプし、差が 0.001 以下なら変えない）で、実際に変わるときだけ控える。
-    /// 範囲の端で変化が無いと Washi は再ページ割りをしないので、控えると利用者が動くまで控えが残り、
-    /// 無関係な後の通知（窓の大きさ・隠して戻すなど）で、その間に読み進めた位置から文へ引き戻してしまう。
+    /// 範囲の端で変化が無いと Washi は再ページ割りをしないので、控えると利用者が動くまで控えが残る。
+    /// その間の報告は補完されず（文を持たずに保存される）、同じページ番号の中で動いた後に無関係な通知
+    /// （窓の大きさ・隠して戻すなど）が来ると文へ引き戻す。別のページへ動けば控えは捨てられる（§10）。
     func adjustFontScale(by delta: Double) {
         let range = EPUBReaderView.fontScaleRange
         let current = reader.settings.fontScale

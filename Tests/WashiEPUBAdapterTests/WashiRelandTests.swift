@@ -178,7 +178,7 @@ struct WashiRelandTests {
         await h.drain()
         #expect(h.fetches == 0)
         h.host.userDidScrollWheel()
-        h.report(2, 0.6, page: 6, count: 11)
+        h.report(2, 0.44, page: 6, count: 13)   // ページ数が変わった報告（§10 の移動の判定には当たらない）
         await h.drain()
         #expect(h.fetches == 1)
     }
@@ -197,7 +197,7 @@ struct WashiRelandTests {
         await h.drain()
         #expect(h.fetches == 0)
         h.host.goForward()
-        h.report(2, 0.6, page: 6, count: 11)
+        h.report(2, 0.44, page: 6, count: 13)   // ページ数が変わった報告（§10 の移動の判定には当たらない）
         await h.drain()
         #expect(h.fetches == 1)
     }
@@ -227,7 +227,8 @@ struct WashiRelandTests {
             case 12: h.host.go(toGlobalPage: 3)
             default: h.host.tearDown()
             }
-            h.report(2, 0.6, page: 6, count: 11)
+            // ページ数が変わった報告（§10 の移動の判定には当たらない）。捨てるのは試す操作だけにする
+            h.report(2, 0.44, page: 6, count: 13)
             h.finish()
             #expect(h.navs.count == 1, "drop \(drop)")
         }
