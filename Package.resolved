@@ -1,5 +1,5 @@
 {
-  "originHash" : "68512fbb3a368c3631598e7d403acfbaa8f631c123c6e65419fbaf42f4f0b841",
+  "originHash" : "748d9d8da1f43e19c78842c4fd8f6ab77e2ff2219b284fcb6f3e8e34d1605ae1",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -249,7 +249,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/shunnag/Washi",
       "state" : {
-        "revision" : "27a5a5716585a224c5e605dddde95c1f0cfdca61"
+        "revision" : "3e6d186779c33634babda0defee549adbe8319cc"
       }
     }
   ],

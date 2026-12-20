@@ -258,7 +258,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/shunnag/Washi",
       "state" : {
-        "revision" : "27a5a5716585a224c5e605dddde95c1f0cfdca61"
+        "revision" : "3e6d186779c33634babda0defee549adbe8319cc"
       }
     }
   ],
