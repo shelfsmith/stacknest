@@ -204,7 +204,7 @@ struct WashiRelandTests {
 
     /// 戻った後に、利用者の操作・外からの go(to:)・別の項目の報告・失敗があれば、次の通知では戻らない。
     @Test func dropAfterRelandStopsLaterNotices() {
-        for drop in 0..<8 {
+        for drop in 0..<14 {
             let h = makeLoaded()
             h.host.fontScale = 1.4
             h.report(2, 0.47, page: 5, count: 11)
@@ -219,7 +219,13 @@ struct WashiRelandTests {
             case 4: h.host.goToBookEnd()
             case 5: h.host.go(to: EPUBLocatorValue(spine: 2, progress: 0.9, cfi: "washi:t=900;idref=c2", engine: "washi"))
             case 6: h.report(4, 0.1, idref: "c4", page: 0, count: 6)
-            default: h.host.readerView(h.host.reader, didFailWith: LoadFailure())
+            case 7: h.host.readerView(h.host.reader, didFailWith: LoadFailure())
+            case 8: h.host.goBackward()
+            case 9: h.host.pageLeft()
+            case 10: h.host.pageRight()
+            case 11: h.host.goToBookStart()
+            case 12: h.host.go(toGlobalPage: 3)
+            default: h.host.tearDown()
             }
             h.report(2, 0.6, page: 6, count: 11)
             h.finish()
@@ -446,6 +452,54 @@ struct WashiRelandTests {
         h.report(2, 0.6, page: 6, count: 11)
         h.finish()
         #expect(h.navs.isEmpty)
+    }
+
+    // MARK: G84 §10 — host を通らない移動（ページ数が同じまま別のページ）
+
+    /// 控えがある間に、同じ項目でページ数が同じまま別のページの報告（VoiceOver・ドラッグ選択の自動スクロール
+    /// など）が来たら、利用者の移動とみなす: 通知で戻らず、その報告も次の報告も補完する。
+    @Test func sameCountOtherPageReportDropsTarget() async {
+        let h = makeLoaded()
+        await h.drain()
+        h.fetches = 0
+        h.host.fontScale = 1.4
+        h.report(2, 0.47, page: 5, count: 11)   // 再ページ割りの報告（ページ数が変わった）
+        await h.drain()
+        #expect(h.fetches == 0)
+        h.report(2, 0.55, page: 6, count: 11)   // host を通らない移動
+        await h.drain()
+        #expect(h.fetches == 1)
+        h.finish()
+        #expect(h.navs.isEmpty)
+        h.report(2, 0.6, page: 7, count: 11)
+        await h.drain()
+        #expect(h.fetches == 2)
+    }
+
+    /// ページ数が変わった報告（続く再ページ割り）は移動ではない: 控えを残し、通知で戻る。
+    @Test func changedCountReportKeepsTarget() {
+        let h = makeLoaded()
+        h.host.fontScale = 1.4
+        h.report(2, 0.47, page: 5, count: 11)
+        h.report(2, 0.44, page: 6, count: 13)
+        h.finish()
+        #expect(h.navs.count == 1)
+        #expect(h.navs.first?.textOffset == 400)
+    }
+
+    /// 自分で戻した着地は、ページ数が同じで別のページでも控えを残す。その後の同じページ数の別のページは移動。
+    @Test func ownRelandLandingOnOtherPageKeepsTarget() {
+        let h = makeLoaded()
+        h.host.fontScale = 1.4
+        h.report(2, 0.47, page: 5, count: 11)
+        h.finish()
+        h.report(2, 0.5, page: 6, count: 11)    // 戻した着地（別のページ・同じページ数）
+        h.finish()
+        #expect(h.navs.count == 2)
+        h.report(2, 0.5, page: 6, count: 11)    // 2 回目に戻した着地（同じページ）
+        h.report(2, 0.6, page: 7, count: 11)    // その後の移動
+        h.finish()
+        #expect(h.navs.count == 2)
     }
 
     /// 2 回続けて変えた後に利用者が動いたら、どの通知でも戻らない。

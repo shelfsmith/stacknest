@@ -162,6 +162,8 @@ final class WashiReaderHost: NSObject, EPUBReaderViewing, EPUBReaderViewDelegate
     /// 公開しないので、「最後の通知」を見分けられない。利用者が動いていない間に同じ文へ戻るのは正しい。
     /// 捨てるのは、利用者の操作・別の項目の報告・失敗・`tearDown`・外からの `go(to:)` のときだけ。
     private var relandTarget: EPUBLocator?
+    /// 最後に届いた報告のページとページ数（G84 §10: host を通らない移動を見分ける）。
+    private var lastReportedPage: (page: Int, count: Int)?
     /// テストで差し替える。既定は Washi へそのまま渡す。
     lazy var navigateReader: @MainActor (EPUBLocator) -> Void = { [weak self] in self?.reader.go(to: $0) }
     /// 完了の通知のときの今の位置。Washi の文書どおり `currentLocator` を読む（通知と報告の順序に頼らない）。
@@ -502,8 +504,8 @@ final class WashiReaderHost: NSObject, EPUBReaderViewing, EPUBReaderViewDelegate
     }
 
     /// Washi と同じ計算（範囲へクランプし、差が 0.001 以下なら変えない）で、実際に変わるときだけ控える。
-    /// 範囲の端で変化が無いと Washi は報告を出さないので、控えると無関係な次の報告（利用者の
-    /// ページ送りなど）で文へ引き戻してしまう。
+    /// 範囲の端で変化が無いと Washi は再ページ割りをしないので、控えると利用者が動くまで控えが残り、
+    /// 無関係な後の通知（窓の大きさ・隠して戻すなど）で、その間に読み進めた位置から文へ引き戻してしまう。
     func adjustFontScale(by delta: Double) {
         let range = EPUBReaderView.fontScaleRange
         let current = reader.settings.fontScale
@@ -558,6 +560,10 @@ final class WashiReaderHost: NSObject, EPUBReaderViewing, EPUBReaderViewDelegate
         let generation = reportGeneration
         var reported = locator
         var guarded = false
+        // G84 §10: 通知で戻した（または開いた・go(to:) した）着地を待っている報告か。保護の鍵がまだ無い。
+        let awaitingLanding = restoredAnchor.map { $0.landing == nil } ?? false
+        let previousPage = lastReportedPage
+        lastReportedPage = (pageInItem, pageCountInItem)
         if var guardState = restoredAnchor {
             let key = LandingKey(spine: locator.spineIndex, progress: locator.progression)
             if guardState.landing == nil {
@@ -587,8 +593,16 @@ final class WashiReaderHost: NSObject, EPUBReaderViewing, EPUBReaderViewDelegate
         // （補完はページ先頭の文を返すので、控えた文を上書きしうる）。戻るのは完了の通知。
         // 別の項目の報告（章の移動・競合）なら控えを捨て、普段どおり補完する。
         // 保護中の報告（下の早期 return）でも必ず通るよう、publish の直後に置く。
+        // G84 §10: 同じ項目でも、ページ数が同じまま別のページの報告（自分で戻した着地を除く）は利用者の移動
+        // とみなして控えを捨てる。VoiceOver のカーソル・フォーカス、ドラッグ選択の自動スクロール、スクロール
+        // 表示のスクローラは host を通らず、Washi の scroll guard が showPage に変えて同じ項目の didMoveTo
+        // だけが届く。再ページ割りは進行率を保つので、ページ数が同じなら同じページを報告する。
         if let target = relandTarget {
-            if Self.isSameItem(locator, as: target) { return }
+            if Self.isSameItem(locator, as: target) {
+                let movedWithinPagination = !awaitingLanding
+                    && previousPage.map { $0.count == pageCountInItem && $0.page != pageInItem } == true
+                if !movedWithinPagination { return }
+            }
             cancelReland()
         }
         // 保護中の報告は補完しない。補完はページ先頭の文を返すので、復元した文より前へ
