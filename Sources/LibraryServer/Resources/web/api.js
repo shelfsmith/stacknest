@@ -21,6 +21,21 @@ export function hasDeviceToken() {
 // （表紙はヘッダ付きの fetch で取るので、これを使わない。fetchCoverBlob）
 let sessionTokenValue = null;
 let sessionTokenPromise = null;
+// 手元の鍵を使ってよい時刻の終わり（ミリ秒）。サーバが期限を返さなければ数えない（Infinity）。
+let sessionTokenUsableUntil = Infinity;
+// サーバの期限より手前で替える長さ。交換と接続の間に切れるのを避ける。
+const SESSION_EXPIRY_MARGIN_MS = 60_000;
+let now = Date.now;
+/// テスト用: 時刻を差し替える（引数なしで元に戻す）。
+export function __setNowForTesting(fn = Date.now) { now = fn; }
+
+/// 交換を頼んだ時刻と応答の expiresIn（秒）から、鍵を使ってよい時刻の終わりを求める。
+/// 期限が短いときも、手前の分は半分までにする（受け取った直後に使えなくなり、交換を繰り返さないため）。
+function usableUntil(requestedAt, expiresIn) {
+    if (typeof expiresIn !== "number" || !Number.isFinite(expiresIn) || expiresIn <= 0) return Infinity;
+    const ms = expiresIn * 1000;
+    return requestedAt + ms - Math.min(SESSION_EXPIRY_MARGIN_MS, ms / 2);
+}
 // invalidateSessionToken で進む世代。交換の途中で世代が変わったら、その交換の結果は捨てる。
 let sessionGeneration = 0;
 
@@ -28,6 +43,7 @@ let sessionGeneration = 0;
 export function currentSessionToken() { return sessionTokenValue; }
 
 async function exchangeSessionToken(generation) {
+    const requestedAt = now();
     try {
         const res = await fetch("/api/v1/session", {
             method: "POST",
@@ -37,14 +53,16 @@ async function exchangeSessionToken(generation) {
         const body = await res.json();
         if (generation !== sessionGeneration) return null;
         sessionTokenValue = body.sessionToken || null;
+        sessionTokenUsableUntil = usableUntil(requestedAt, body.expiresIn);
         return sessionTokenValue;
     } catch {
         return null;   // 取得失敗時は呼び出し側が従来どおり動けるよう null を返す
     }
 }
 
-/// 短命トークンを取得する。同時呼び出しは 1 本の交換にまとめる。
+/// 短命トークンを取得する。期限が近い・過ぎた鍵は捨てて交換し直す。同時呼び出しは 1 本の交換にまとめる。
 export async function ensureSessionToken() {
+    if (sessionTokenValue && now() >= sessionTokenUsableUntil) sessionTokenValue = null;
     if (sessionTokenValue) return sessionTokenValue;
     if (!sessionTokenPromise) {
         const p = exchangeSessionToken(sessionGeneration).finally(() => {
@@ -105,15 +123,16 @@ export async function api(path, { libraryUUID, ...options } = {}) {
 }
 
 /// JSON を返す GET ヘルパ。!ok の場合は Error を投げる（status 付き）。
-/// G76: 本文が `{"error":{"message","code"}}` なら、message（サーバが Accept-Language で訳した文）と
-/// code を Error に載せる。本文が読めない・形が違うときは今のまま「HTTP nnn」。
+/// Error の文と code は responseError を参照。
 export async function apiJSON(path, opts = {}) {
     const res = await api(path, opts);
     if (!res.ok) throw await responseError(res);
     return res.json();
 }
 
-/// 失敗の応答から Error を組む（apiJSON の説明のとおり）。
+/// 失敗の応答から Error（status 付き）を組む。
+/// G76: 本文が `{"error":{"message","code"}}` なら、message（サーバが Accept-Language で訳した文）と
+/// code を Error に載せる。本文が読めない・形が違うときは「HTTP nnn」。
 export async function responseError(res) {
     const err = new Error(`HTTP ${res.status}`);
     err.status = res.status;

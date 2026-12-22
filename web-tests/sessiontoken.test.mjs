@@ -161,3 +161,58 @@ test("ensureSessionToken: a dropped exchange does not clear a newer one in fligh
     assert.equal(await joined, "NEW");
     assert.equal(calls.length, 1);
 });
+
+// ---- 期限 ---------------------------------------------------------------------
+
+/// 時刻を差し込み、交換のたびに SESS-1, SESS-2… を返す。
+function withClock(t, expiresIn) {
+    const clock = { ms: 1_000_000 };
+    api.__setNowForTesting(() => clock.ms);
+    t.after(() => api.__setNowForTesting());
+    store.set("stacknest.token", "PERSISTENT");
+    api.invalidateSessionToken();
+    let n = 0;
+    const calls = stubFetch(() => jsonResponse({ sessionToken: `SESS-${++n}`, expiresIn }));
+    return { clock, calls };
+}
+
+test("ensureSessionToken: 期限の少し手前までは同じ鍵を使い、過ぎたら交換し直す", async (t) => {
+    const { clock, calls } = withClock(t, 1800);
+    assert.equal(await api.ensureSessionToken(), "SESS-1");
+    clock.ms += 1700 * 1000;
+    assert.equal(await api.ensureSessionToken(), "SESS-1");
+    assert.equal(calls.length, 1);
+    clock.ms += 99 * 1000;
+    assert.equal(await api.ensureSessionToken(), "SESS-2", "切れる 1 秒前には使わない");
+    assert.equal(await api.ensureSessionToken(), "SESS-2");
+    assert.equal(calls.length, 2, "新しい鍵の期限は交換した時刻から数える");
+});
+
+test("ensureSessionToken: 期限を過ぎた後の同時の呼び出しも 1 回の交換にまとまる", async (t) => {
+    const { clock, calls } = withClock(t, 1800);
+    await api.ensureSessionToken();
+    clock.ms += 1800 * 1000;
+    const all = await Promise.all(Array.from({ length: 5 }, () => api.ensureSessionToken()));
+    assert.deepEqual(all, Array(5).fill("SESS-2"));
+    assert.equal(calls.length, 2);
+});
+
+test("ensureSessionToken: 期限がとても短くても、受け取った直後の鍵は使う", async (t) => {
+    const { clock, calls } = withClock(t, 10);
+    await api.ensureSessionToken();
+    clock.ms += 1000;
+    assert.equal(await api.ensureSessionToken(), "SESS-1");
+    assert.equal(calls.length, 1);
+    clock.ms += 9000;
+    assert.equal(await api.ensureSessionToken(), "SESS-2");
+});
+
+for (const expiresIn of [undefined, null, "1800", 0, -5, NaN]) {
+    test(`ensureSessionToken: expiresIn が ${JSON.stringify(expiresIn)}（${typeof expiresIn}）なら期限を数えない`, async (t) => {
+        const { clock, calls } = withClock(t, expiresIn);
+        await api.ensureSessionToken();
+        clock.ms += 86_400_000;
+        assert.equal(await api.ensureSessionToken(), "SESS-1");
+        assert.equal(calls.length, 1);
+    });
+}

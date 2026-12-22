@@ -17,8 +17,7 @@ let handlers = { onReload: () => {}, onAuthLost: () => {} };
 let reloadTimer = null;
 // 接続の試みごとに進む番号。stopLiveSync・張り直しで進み、古い試みの交換の結果を捨てる。
 let attempt = 0;
-let retryTimer = null;
-let visibilityListener = null;
+let cancelRetry = null;
 
 // バースト（ホストの一括編集＝多数のイベント）を ~250ms 窓で 1 回の反映に集約する。
 function scheduleReload() {
@@ -27,33 +26,42 @@ function scheduleReload() {
 }
 
 function clearRetry() {
-    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
-    if (visibilityListener) {
-        try { document.removeEventListener("visibilitychange", visibilityListener); } catch {}
-        visibilityListener = null;
-    }
+    if (cancelRetry) { cancelRetry(); cancelRetry = null; }
 }
 
-/// 短命の鍵が取れなかった・接続が一度も開かずに閉じたときの再試行。一定の間隔の後か、タブが見えたときの早い方で 1 回試す。
-/// タブが隠れている間は間隔のタイマーを置かず、見えたときだけ試す（裏のタブで交換を繰り返さない）。
+/// 一定の間隔の後か、タブが見えたときの早い方で fn を 1 回呼ぶ。取り消す関数を返す。
+/// タブが隠れている間は間隔のタイマーを置かず、見えたときだけ呼ぶ（裏のタブで要求を繰り返さない）。
+export function retryLater(fn) {
+    let timer = null;
+    let listener = null;
+    const cancel = () => {
+        if (timer) { clearTimeout(timer); timer = null; }
+        if (listener) {
+            try { document.removeEventListener("visibilitychange", listener); } catch {}
+            listener = null;
+        }
+    };
+    const fire = () => { cancel(); fn(); };
+    const hasDocument = typeof document !== "undefined" && typeof document.addEventListener === "function";
+    if (!hasDocument || document.visibilityState !== "hidden") timer = setTimeout(fire, LIVE_SYNC_RETRY_MS);
+    if (hasDocument) {
+        listener = () => { if (document.visibilityState === "visible") fire(); };
+        document.addEventListener("visibilitychange", listener);
+    }
+    return cancel;
+}
+
+/// 短命の鍵が取れなかった・接続が一度も開かずに閉じたときの再試行（retryLater）。
 /// 同じ試み（stopLiveSync・別の書庫への切り替えが起きていない）のときだけ張る。
 function scheduleRetry(uuid, myAttempt) {
     clearRetry();
-    const retry = () => {
-        clearRetry();
+    cancelRetry = retryLater(() => {
+        cancelRetry = null;
         if (myAttempt !== attempt || curUuid !== uuid || es) return;
         // 描画より後に張る接続なので、開いたときに間の変更を読み直す（onopen の取りこぼし回収）。
         firstOpen = false;
         open(uuid, ++attempt);
-    };
-    const hasDocument = typeof document !== "undefined" && typeof document.addEventListener === "function";
-    if (!hasDocument || document.visibilityState !== "hidden") {
-        retryTimer = setTimeout(retry, LIVE_SYNC_RETRY_MS);
-    }
-    if (hasDocument) {
-        visibilityListener = () => { if (document.visibilityState === "visible") retry(); };
-        document.addEventListener("visibilitychange", visibilityListener);
-    }
+    });
 }
 
 /// 指定ライブラリの購読を開始する。既に同一 uuid で接続中なら handlers 更新のみ（張り替えない）。

@@ -239,9 +239,9 @@ test("張った接続が閉じた後の張り直しも短命の鍵だけを使�
     assert.equal(sources[1].url, "/api/v1/events?token=SESS-I");
 });
 
-// 回帰: 発行数の上限で古いセッションの鍵が効かなくなり（購読が 401 で閉じる）、
-// 次の startLiveSync では古い鍵を使い回さず、交換し直した新しい鍵ですぐに張り直す。
-test("セッションの鍵が効かなくなって閉じたら、交換し直した新しい鍵ですぐに張り直す", async () => {
+// 回帰: 開いた後に流れが切れ、鍵が効かなくなっていて張り直しが 401 で閉じたとき、
+// 次の startLiveSync では古い鍵を使い回さず、交換し直した新しい鍵ですぐに張る。
+test("開いた後の張り直しが鍵の失効で閉じたら、交換し直した新しい鍵ですぐに張り直す", async () => {
     sessionReply = "SESS-OLD";
     const { calls, h } = handlers();
     await live.startLiveSync("U1", h);
@@ -260,6 +260,21 @@ test("セッションの鍵が効かなくなって閉じたら、交換し直�
     await live.startLiveSync("U1", h);
     await flush();
     assert.equal(exchangeCount, 2);
+    assert.equal(sources.length, 2);
+    assert.equal(sources[1].url, "/api/v1/events?token=SESS-NEW");
+});
+
+test("期限の切れた鍵を持って書庫に入り直したら、交換し直した鍵で 1 回目から張る", async (t) => {
+    let ms = 0;
+    api.__setNowForTesting(() => ms);
+    t.after(() => api.__setNowForTesting());
+    sessionReply = "SESS-OLD";
+    const { h } = handlers();
+    await live.startLiveSync("U1", h);
+    live.stopLiveSync();
+    ms += 1800 * 1000;
+    sessionReply = "SESS-NEW";
+    await live.startLiveSync("U1", h);
     assert.equal(sources.length, 2);
     assert.equal(sources[1].url, "/api/v1/events?token=SESS-NEW");
 });

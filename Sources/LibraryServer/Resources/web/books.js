@@ -5,7 +5,7 @@
 import { api, apiJSON, browseParam, fetchFacet, fetchManifest, isBusyError, isSearchError, responseError } from "./api.js";
 import { CoverCache, CoverLoader } from "./cover-loader.js";
 import { registerResetHook } from "./session-reset.js";
-import { startLiveSync, stopLiveSync } from "./livesync.js";
+import { retryLater, startLiveSync, stopLiveSync } from "./livesync.js";
 import { offersEPUBResume, isEPUBFilename } from "./epub-locator.js";
 import { t } from "./i18n.js";
 
@@ -380,18 +380,81 @@ export function carrySearchInput(state, input) {
 /// **最初に**控える（スケルトンの描画・鍵の確かめ（per=1）の待ちより前。その待ちの間に打った文字を
 /// 「取得の間に打った」と数え、描き直しで消さないため。searchCarryPlan）。新しく入るときはスケルトンを出し、
 /// 403 は解錠（onLocked）、404 は配信停止（onUnshared）、ほかの失敗はサーバの文を載せて投げる。
-/// deps: { doc, getHash, isFreshEntry, showSkeleton, probe, onLocked, onUnshared, renderBooks }。
+/// ただし、同じ書庫の一覧が出ているときの混雑の断りは投げず、画面を残して後で描き直す（keepShownScreen）。
+/// 描き直しの入口（操作・ライブ同期・幅の変化など）はどれもここを通るので、混雑はここだけで受ける。
+/// deps: { doc, getHash, isFreshEntry, showSkeleton, probe, onLocked, onUnshared, renderBooks, toast, route }。
 /// renderBooks(uuid, query, routeHash, searchStart) を呼ぶ。
 export async function openLibraryRoute(uuid, query, deps) {
     const routeHash = deps.getHash();
     const searchStart = captureSearchStart(deps.doc);
-    if (deps.isFreshEntry()) deps.showSkeleton();
-    const res = await deps.probe();
-    if (res.status === 403) return deps.onLocked();
-    if (res.status === 404) return deps.onUnshared();
-    if (!res.ok) throw await responseError(res);
-    return deps.renderBooks(uuid, query, routeHash, searchStart);
+    const run = ++routeRun;
+    stopBusyWait();
+    try {
+        if (deps.isFreshEntry()) deps.showSkeleton();
+        const res = await deps.probe();
+        if (res.status === 403) return deps.onLocked();
+        if (res.status === 404) return deps.onUnshared();
+        if (!res.ok) throw await responseError(res);
+        return await deps.renderBooks(uuid, query, routeHash, searchStart);
+    } catch (e) {
+        if (!isBusyError(e)) throw e;
+        // 後から始まった描き直しか、移った先の画面が引き受けている。
+        if (run !== routeRun || deps.getHash() !== routeHash) return undefined;
+        if (!shownScreenFor(uuid)) throw e;
+        keepShownScreen(e, query, deps);
+        return undefined;
+    } finally {
+        // 残したとき以外は、前の混雑の文を片付ける。
+        if (run === routeRun && !busyRedraw) dismissBusyToast();
+    }
 }
+
+// ---- 混雑で断られた描き直し -------------------------------------------------
+
+// 今出ている一覧の画面 { uuid, root, facets, requestedQ }。facets は列の番号 → { key, values }（出ている値）。
+// requestedQ は、描き直しが断られて残している間だけ入る、最後に頼んだ検索語。
+let shownScreen = null;
+// 残した画面の描き直しの待ち { route, cancel } と、出しているトースト。
+let busyRedraw = null;
+let busyToast = null;
+// openLibraryRoute を呼ぶたびに進む番号。
+let routeRun = 0;
+
+/// uuid の一覧の画面が今出ていれば返す。エラー・解錠・リーダー・ほかの画面に替わっていれば null。
+function shownScreenFor(uuid) {
+    return shownScreen && shownScreen.uuid === uuid && shownScreen.root.isConnected ? shownScreen : null;
+}
+
+/// 画面を残し、サーバの文と再試行のトーストを出す。押さなくても、間隔の後かタブが見えたときに 1 回描き直す。
+/// 描き直しは今の URL から描くので、最後に頼んだ状態になり、止まっていたライブ同期も始まる。
+function keepShownScreen(e, query, deps) {
+    shownScreen.requestedQ = query.q || "";
+    // ひとりでに起きた描き直しが続けて断られても、出ているトーストはそのままにする。
+    if (!busyToast || !busyToast.isConnected) {
+        busyToast = deps.toast(e.message, { actionLabel: t("再試行"), onAction: () => deps.route() });
+    }
+    busyRedraw = {
+        route: () => deps.route(),
+        cancel: retryLater(() => { busyRedraw = null; deps.route(); }),
+    };
+}
+
+function stopBusyWait() {
+    if (busyRedraw) busyRedraw.cancel();
+    busyRedraw = null;
+}
+
+function dismissBusyToast() {
+    if (busyToast) busyToast.remove();
+    busyToast = null;
+}
+
+/// 書庫の画面を離れるときに、混雑の後の描き直しの待ちとトーストを片付ける。
+export function cancelBusyRedraw() {
+    stopBusyWait();
+    dismissBusyToast();
+}
+registerResetHook(() => { cancelBusyRedraw(); shownScreen = null; });
 
 /// G76: 描画を始めた時点（取得の前）の検索欄の文字と、その欄を描いたときの検索語（dataset.q）を控える。
 /// フォーカスの有無は問わない（取得の間にフォーカスして打つこともある）。欄が無ければ null。
@@ -666,6 +729,8 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash,
     } catch (e) {
         // 古い描画のエラーは出さない（新しい描画が画面を持っている）。
         if (isStale()) return;
+        // 混雑で今の画面を残すとき（openLibraryRoute が受ける）は、続きの読み込みと表紙の取得も残す。
+        if (isBusyError(e) && shownScreenFor(uuid)) throw e;
         // G76: observer は取得の後で切るようにしたので、描かずに抜けるここでも切る（今までどおり）。
         resetInfiniteScroll();
         coverLoader.cancelAll();
@@ -723,6 +788,9 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash,
     }
 
     const root = el("div", { class: "books-screen" });
+    // 列の値は、同じ条件の列が混雑で断られたときに前の画面から引き継ぐ。
+    const previousFacets = shownScreenFor(uuid)?.facets;
+    const screen = { uuid, root, facets: new Map(), requestedQ: null };
 
     // --- ツールバー（検索・ソート・表示切替） ---
     const search = buildSearchInput(el, q);
@@ -738,7 +806,9 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash,
         searchTimer = setTimeout(() => {
             searchTimer = null;
             runSettledSearch({
-                search, q,
+                search,
+                // 描き直しが断られて残した画面では、描いた語でなく最後に頼んだ語と比べる。
+                q: shownScreen === screen && screen.requestedQ !== null ? screen.requestedQ : q,
                 getHash: () => location.hash,
                 navigate: (value) => navigate(uuid, { page: 1, q: value, sort, order, ...selParams }),
                 route: () => deps.route(),
@@ -782,7 +852,8 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash,
             title: display,
         }, icon ? [icon] : [label]);
         btn.addEventListener("click", () => {
-            if (mode === view) return;
+            // 切り替えが断られて前の表示が残っている間は、元の表示に戻す操作も受ける。
+            if (mode === view && mode === getView()) return;
             setView(mode);
             // 表示モードを切り替えたら browse（ファセット）選択と step を破棄して
             // page 1 から開始する（カラムのドリルダウンを list/grid に持ち越さない）。
@@ -842,7 +913,10 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash,
     // 別の検索へ移る描画（履歴の「戻る」など）で打っていなければ、行き先の語を採る（searchCarryPlan）。
     const renderKeepingSearch = () => renderKeepingSearchInput({
         doc: document, start: searchAtStart, destQ: q, input: search,
-        render: () => render(t("ライブラリ"), root, { showBack: true }),
+        render: () => {
+            render(t("ライブラリ"), root, { showBack: true });
+            shownScreen = screen;
+        },
         schedule: scheduleSearch,
     });
 
@@ -857,7 +931,9 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash,
         };
         root.append(renderStepperBar(uuid, { sel, step, q, sort, order, deps }));
         root.append(el("div", { class: "columns stepper" }, [
-            buildFacetColumn(uuid, step, { sel, q, deps, onPick: onPickNarrow, searchError }),
+            buildFacetColumn(uuid, step, {
+                sel, q, deps, onPick: onPickNarrow, searchError, facets: screen.facets, previousFacets,
+            }),
         ]));
         renderKeepingSearch();
         return;
@@ -869,7 +945,9 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash,
         root.append(stepBackBar(uuid, { ...selParams, page: 1, q, sort, order, step: 2 }, deps));
     } else if (view === "column") {
         // wide（iPad/PC）: Task 3 の横並び 3 列。
-        root.append(renderColumns(uuid, { sel, q, deps, searchError }));
+        root.append(renderColumns(uuid, {
+            sel, q, deps, searchError, facets: screen.facets, previousFacets,
+        }));
     }
 
     // 無限スクロール時は本体（list/grid）を結果として扱い、ページャは出さない。
@@ -1104,8 +1182,11 @@ function selParamsWithLevel(sel, columnIdx, value) {
 /// 1 列分の DOM を構築する（Task 4 のフルスクリーン stepper でも再利用可能）。
 /// columnIdx: BROWSE_LEVELS のインデックス。sel: 現在選択。q: 検索語。
 /// onPick(value): 値選択時の遷移ハンドラ（""=すべて）。
+/// facets: この画面の列の値の控え。previousFacets: 前の画面の控え（無ければ undefined）。
 /// 返り値はすぐ返る列要素。候補は非同期に fetch して差し込む。
-function buildFacetColumn(uuid, columnIdx, { sel, q, deps, onPick, searchError = null }) {
+function buildFacetColumn(uuid, columnIdx, {
+    sel, q, deps, onPick, searchError = null, facets, previousFacets,
+}) {
     const { el } = deps;
     const lv = BROWSE_LEVELS[columnIdx];
     const selectedValue = sel[lv.column] || "";
@@ -1130,33 +1211,46 @@ function buildFacetColumn(uuid, columnIdx, { sel, q, deps, onPick, searchError =
     listEl.append(loading);
 
     const upper = upperConstraintsFor(columnIdx, sel);
-    fetchFacet(uuid, lv.column, { browse: upper, q })
-        .then((values) => {
-            loading.remove();
-            const arr = Array.isArray(values) ? values : [];
-            countEl.textContent = String(arr.length);
-            for (const value of arr) {
-                if (value === null || value === undefined || value === "") continue;
-                const isSel = value === selectedValue;
-                listEl.append(el("button", {
-                    type: "button",
-                    class: isSel ? "col-item sel" : "col-item",
-                    onClick: () => onPick(columnIdx, value),
-                }, [String(value)]));
-            }
-        })
+    const key = JSON.stringify([q, upper]);
+    const showValues = (values) => {
+        facets.set(columnIdx, { key, values });
+        loading.remove();
+        const arr = Array.isArray(values) ? values : [];
+        countEl.textContent = String(arr.length);
+        for (const value of arr) {
+            if (value === null || value === undefined || value === "") continue;
+            const isSel = value === selectedValue;
+            listEl.append(el("button", {
+                type: "button",
+                class: isSel ? "col-item sel" : "col-item",
+                onClick: () => onPick(columnIdx, value),
+            }, [String(value)]));
+        }
+    };
+    const load = () => fetchFacet(uuid, lv.column, { browse: upper, q })
+        .then(showValues)
         .catch((e) => {
             noteFacetFailure(uuid, q, e);
+            if (isBusyError(e)) {
+                const previous = previousFacets?.get(columnIdx);
+                if (previous && previous.key === key) { showValues(previous.values); return; }
+                const retry = el("button", {
+                    type: "button", class: "col-item col-retry", text: t("再試行"),
+                    onClick: () => { retry.remove(); loading.textContent = "…"; load(); },
+                });
+                listEl.append(retry);
+            }
             // G76: 検索のエラーは、同じ文が検索欄の下に出ていれば列には出さない。一覧は取れて
             // 列だけ失敗した（上の列の選択だけで広く探して時間切れ等）ときは列にサーバの文を出す。
             showFacetError(loading, e, searchError);
         });
+    load();
 
     return el("div", { class: "col" }, [header, listEl]);
 }
 
 /// wide のカラム エリア全体（横並び 3 列）を構築する。
-function renderColumns(uuid, { sel, q, deps, searchError = null }) {
+function renderColumns(uuid, { sel, q, deps, searchError = null, facets, previousFacets }) {
     const { el } = deps;
     // 値選択 → navigate（最新が勝つ）。レベル設定で下位をクリア、ページは 1 に戻す。
     // navigate で hash の g/a/s が変わる（=hashchange→route 再描画）。検索/ソートと同様、
@@ -1166,7 +1260,7 @@ function renderColumns(uuid, { sel, q, deps, searchError = null }) {
         navigate(uuid, { page: 1, q, sort: getSort(), order: getOrder(getSort()), ...sp });
     };
     const cols = BROWSE_LEVELS.map((_lv, idx) =>
-        buildFacetColumn(uuid, idx, { sel, q, deps, onPick, searchError }));
+        buildFacetColumn(uuid, idx, { sel, q, deps, onPick, searchError, facets, previousFacets }));
     return el("div", { class: "columns" }, cols);
 }
 
@@ -1400,5 +1494,8 @@ export function buildBooksHash(uuid, { page = 1, q = "", sort = "title", order, 
 }
 
 function navigate(uuid, state) {
+    const before = location.hash;
     location.hash = buildBooksHash(uuid, state);
+    // 断られた描き直しと同じ状態を頼み直したときは hashchange が起きないので、待たずに描き直す。
+    if (busyRedraw && location.hash === before) busyRedraw.route();
 }

@@ -6,7 +6,7 @@ import {
     api, apiJSON, hasDeviceToken,
     listLibraries, unlockLibrary, libToken, UnauthorizedError, NetworkError,
 } from "./api.js";
-import { renderBooks, buildBooksSkeleton, openLibraryRoute, cancelCoverLoads } from "./books.js";
+import { renderBooks, buildBooksSkeleton, openLibraryRoute, cancelCoverLoads, cancelBusyRedraw } from "./books.js";
 import { renderReader, resolveBackHash } from "./reader.js";
 import { stopLiveSync } from "./livesync.js";
 import { migrateUnmarkedCacheOnce, purgeLockedPages } from "./idb.js";
@@ -241,6 +241,7 @@ function render(title, content, { showBack = false } = {}) {
 // ---- トースト ---------------------------------------------------------------
 
 let toastTimer = null;
+/// トーストを出す（前のものは消す）。出した要素を返す（呼び出し側が、まだ出ているかを見る・消すのに使う）。
 function toast(message, { actionLabel, onAction } = {}) {
     const host = document.getElementById("toast-host");
     clear(host);
@@ -252,9 +253,11 @@ function toast(message, { actionLabel, onAction } = {}) {
             onClick: () => { clear(host); if (toastTimer) clearTimeout(toastTimer); onAction(); },
         }));
     }
-    host.append(el("div", { class: "toast", role: "status" }, children));
+    const node = el("div", { class: "toast", role: "status" }, children);
+    host.append(node);
     // アクション付きトーストは自動で消さない（再試行を待つ）。
     if (!actionLabel) toastTimer = setTimeout(() => clear(host), 4000);
+    return node;
 }
 
 // ---- ルーティング -----------------------------------------------------------
@@ -290,6 +293,7 @@ async function routeNow() {
         stopLiveSync();
         cancelCoverLoads();
     }
+    if (r.name !== "lib") cancelBusyRedraw();
     // 未ペアリングなら（pair 画面以外は）ペアリングへ誘導。
     if (!hasDeviceToken() && r.name !== "pair") {
         location.hash = "#/pair";
@@ -435,6 +439,8 @@ async function renderLib(uuid, query) {
         probe: () => api(`/libraries/${encodeURIComponent(uuid)}/books?per=1`, { libraryUUID: uuid }),
         onLocked: () => promptUnlock(uuid),
         onUnshared: () => handleLibraryUnshared(),
+        toast,
+        route,
         renderBooks: (u, q, routeHash, searchStart) => renderBooks(u, q, booksDeps, routeHash, searchStart),
     });
 }
