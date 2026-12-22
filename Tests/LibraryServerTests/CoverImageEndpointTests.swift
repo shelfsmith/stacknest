@@ -223,4 +223,45 @@ struct CoverImageEndpointTests {
         #expect(!FileManager.default.fileExists(atPath: thumb.path))
         #expect(try fixture.db.fetchBook(id: 1)?.coverImageName == before)
     }
+
+    /// 画素数は見出しだけで確かめる。多すぎる画像は並ばず・解かずに断り、表紙は変わらない。
+    @Test func tooManyPixelsAreRefusedFromTheHeader() async throws {
+        let fixture = try TestLibraryFixture(name: "CoverImgPixels", bookCount: 1)
+        defer { fixture.cleanup() }
+        let lib = fixture.servedLibrary()
+        let over = try CoverSpecimen.headerOnly(width: 10_001, height: 10_000)
+        var limits = RequestLimits()
+        limits.maxWait = .zero
+        limits.imageWorkers = 1
+        let control = RequestLoadControl(limits: limits)
+        let app = LibraryServerCore(config: .init(port: 0, token: "R", editToken: "W"),
+                                    dataSource: StaticLibraryDataSource(libraries: [lib]),
+                                    loadControl: control).buildApplication()
+        let headers: HTTPFields = [.authorization: "Bearer W", .contentType: "image/jpeg", .acceptLanguage: "en"]
+        try await app.test(.router) { client in
+            // The only slot is taken, so nothing could be decoded here.
+            try await control.images.withSlot(lane: "images", principal: "holder", deadline: .now) {
+                try await client.execute(uri: "/api/v1/libraries/\(lib.uuid)/books/1/cover-image", method: .put,
+                                         headers: headers, body: .init(bytes: over)) { response in
+                    #expect(response.status == .contentTooLarge)
+                    #expect(response.headers[.retryAfter] == nil)
+                    let body = try JSONDecoder().decode(SearchQueryErrorBody.self, from: Data(buffer: response.body))
+                    #expect(body.error.code == "image_too_large")
+                    #expect(body.error.message == "The image has too many pixels.")
+                }
+            }
+        }
+        #expect(!FileManager.default.fileExists(atPath: coverURL(bundleURL: lib.bundleURL, bookID: 1).path))
+        #expect(try fixture.db.fetchBook(id: 1)?.coverImageName == nil)
+    }
+
+    /// ちょうど上限の画素数は、画素数では断らない。
+    @Test func pixelsAtTheLimitAreNotRefused() async throws {
+        let fixture = try TestLibraryFixture(name: "CoverImgLimit", bookCount: 1)
+        defer { fixture.cleanup() }
+        let lib = fixture.servedLibrary()
+        let exact = try CoverSpecimen.headerOnly(width: 10_000, height: 10_000)
+        #expect(CoverJPEG.pixelCount(of: exact) == RequestLimits().coverPixels)
+        #expect(try await putCover(makeApp(lib), lib: lib, bookID: 1, body: exact) != .contentTooLarge)
+    }
 }

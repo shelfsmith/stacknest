@@ -136,7 +136,7 @@ components:
           description: 人の読む文（`Accept-Language` の言語）。
         code:
           type: string
-          enum: [invalid_pattern, unknown_field, empty_pattern, pattern_too_long, search_timed_out, path_not_allowed, path_operations_disabled, path_not_acceptable, trash_not_acceptable, busy, too_many_values, too_many_conditions, value_too_long, too_many_shelves]
+          enum: [invalid_pattern, unknown_field, empty_pattern, pattern_too_long, search_timed_out, path_not_allowed, path_operations_disabled, path_not_acceptable, trash_not_acceptable, busy, too_many_values, too_many_conditions, value_too_long, too_many_shelves, image_too_large]
           description: |
             機械向けの種類。invalid_pattern（壊れたパターン）・unknown_field（知らない列名）・
             empty_pattern（`//`）・pattern_too_long（1 項 256 文字・全体 1,024 文字を超えた）・
@@ -148,7 +148,8 @@ components:
             busy はサーバが混み合っているときの 503 の本文で使う（同じ形）。
             too_many_values（絞り込みの値が多すぎる）・too_many_conditions（スマートシェルフの条件が多すぎる）・
             value_too_long（文字が長すぎる）は 400、
-            too_many_shelves（書庫の棚が多すぎる）は 409 の本文で使う（同じ形）。
+            too_many_shelves（書庫の棚が多すぎる）は 409、image_too_large（表紙にする画像の画素数が多すぎる）は 413 の
+            本文で使う（同じ形）。
     ServerCapabilities:
       type: object
       description: サーバの機能情報（/server/info レスポンス）
@@ -3059,7 +3060,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '503':
-          $ref: '#/components/responses/LibraryUnavailable'
+          $ref: '#/components/responses/LibraryUnavailableOrBusy'
 
   /libraries/{lib}/books/{id}/entry-image:
     get:
@@ -3068,6 +3069,7 @@ paths:
         アーカイブ内の指定エントリ名の画像バイナリを返す。
         表紙選択・クロップ編集のプレビュー用。
         `?maxw=<px>` で縮小返却（サーバが transcode をサポートしている場合）。
+        ETag による If-None-Match で 304 を返す（304 は混雑していても返る）。
       tags: [Cover]
       operationId: getEntryImage
       x-stacknest-tier: read
@@ -3115,7 +3117,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '503':
-          $ref: '#/components/responses/LibraryUnavailable'
+          $ref: '#/components/responses/LibraryUnavailableOrBusy'
 
   /libraries/{lib}/books/{id}/cover:
     get:
@@ -3124,6 +3126,7 @@ paths:
         本専用の鍵でも通る（その本に限る）。
         書籍のサムネイル画像を返す。ETag による If-None-Match で 304 を返す。
         `?maxw=<px>` で縮小返却。ETag に幅を織り込むため幅ごとに独立したキャッシュになる。
+        混雑で断るのは縮小するときだけ（304 と、縮小しない表紙は断らない）。
       tags: [Cover]
       operationId: getCover
       x-stacknest-tier: read
@@ -3165,7 +3168,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '503':
-          $ref: '#/components/responses/LibraryUnavailable'
+          $ref: '#/components/responses/LibraryUnavailableOrBusy'
     put:
       summary: 表紙更新（coverImageName / cropRect・edit 以上）
       description: |
@@ -3307,7 +3310,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/BookDetailDTO'
         '400':
-          description: 本文が空・画像として読めない・JPEG に書き直せない
+          description: 本文が空・画像として読めない（幅と高さを読めないものを含む）・JPEG に書き直せない
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -3315,9 +3318,15 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '413':
-          description: 本文が 30 MB を超えた
+          description: |
+            本文が 30 MB を超えた、または画像の画素数が多すぎる。後者は画像を解かずに断り、
+            本文が `SearchQueryErrorBody` で `error.code` が `image_too_large`。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchQueryErrorBody'
         '503':
-          $ref: '#/components/responses/LibraryUnavailable'
+          $ref: '#/components/responses/LibraryUnavailableOrBusy'
 
   /libraries/{lib}/label-settings:
     get:
@@ -3935,7 +3944,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '503':
-          $ref: '#/components/responses/LibraryUnavailable'
+          $ref: '#/components/responses/LibraryUnavailableOrBusy'
 
   /libraries/{lib}/books/{id}/pages/{n}:
     get:
@@ -3995,7 +4004,7 @@ paths:
         '500':
           description: 描画失敗
         '503':
-          $ref: '#/components/responses/LibraryUnavailable'
+          $ref: '#/components/responses/LibraryUnavailableOrBusy'
 
   /libraries/{lib}/books/{id}/progress:
     post:
@@ -4012,6 +4021,7 @@ paths:
         書き込みを無視**する（現在値を維持して 200 を返す）。前進方向の書き込みと、破損していない
         本の書き込みは従来どおり常に反映される。ユーザーが明示的に「最初から」を選んだ場合のみ
         `restart: true` を送ることで、この保護を解除して後退書き込みを反映させる。
+        手前への書き込みは、本を開いて確かめるので混雑で断ることがある（断ったときは何も書かない）。
       tags: [Viewer]
       operationId: saveProgress
       x-stacknest-tier: read
@@ -4062,7 +4072,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '503':
-          $ref: '#/components/responses/LibraryUnavailable'
+          $ref: '#/components/responses/LibraryUnavailableOrBusy'
 
   /libraries/{lib}/books/{id}/viewer-token:
     post:
@@ -4496,7 +4506,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '503':
-          $ref: '#/components/responses/LibraryUnavailable'
+          $ref: '#/components/responses/LibraryUnavailableOrBusy'
 
   /libraries/{lib}/books/{id}/rating:
     post:

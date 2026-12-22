@@ -248,7 +248,7 @@ public struct LibraryRequestContext: RequestContext {
     /// G60: 本専用トークンで認証されたとき、読める 1 冊。BearerAuthMiddleware が刻む（既定 nil）。
     public var viewerBook: ViewerBookAccess? = nil
     /// 要求が届いた時刻。順番待ちの締め切りはここから数える（書庫の解決で待った時間も含む）。
-    public let receivedAt: ContinuousClock.Instant
+    public internal(set) var receivedAt: ContinuousClock.Instant
     /// 相手のアドレス（接続のソケットから控える。取れなければ nil）。口の門の「Tailscale だけ」の判定に使う。
     var remoteAddress: SocketAddress?
     /// 受けた側（この Mac）のアドレス。`::` で待ち受けると IPv4 は `::ffff:` の形で入る。
@@ -572,6 +572,20 @@ public struct LibraryServerCore: Sendable {
                                            _ body: (ServedLibrary) throws -> T) async throws -> T {
         try await queued(loadControl.searches, lane: lib.uuid, context) {
             try body(try await resolver.resolveLibrary(request, context))
+        }
+    }
+
+    /// 画像の処理（本を開く・取り出す・縮小する）を Mac 全体で 1 列の順番待ちに通し、枠を取った後に
+    /// 書庫と本を解決し直して `body` に渡す。先に解決した行は待つ間に古くなるので、`body` は渡されたものだけを使う。
+    /// 本は開いた後の読み出しでも走査するので、中身に触る所は全部 `body` に入れる。
+    /// `body` の中で別の枠を待ってはいけない。通れない要求を並ばせないよう、呼ぶ側でも先に解決しておく。
+    private func queuedImage<T: Sendable>(_ resolver: LibraryResolver, _ request: Request,
+                                          _ context: LibraryRequestContext,
+                                          waitFrom: ContinuousClock.Instant? = nil,
+                                          _ body: (ServedLibrary, BookRow) async throws -> T) async throws -> T {
+        try await queued(loadControl.images, lane: "images", context, waitFrom: waitFrom) {
+            let (lib, row) = try await resolver.resolveBook(request, context)
+            return try await body(lib, row)
         }
     }
 
@@ -1464,67 +1478,79 @@ public struct LibraryServerCore: Sendable {
         // 4.2c-6b: 表紙候補（アーカイブのページ名一覧）。
         // G54-S3e（spec §2.5）: 以前は失敗を try? で握り潰し、候補が空になる原因を追えなかった。段ごとに warning を出す
         // （本の ID とエラーの要約は public、パスは private）。応答は変えない（空の 200。開く前の確かめで断った行だけ 404）。
-        api.get("libraries/:lib/books/:id/cover-candidates") { [config, dataSource] request, context in
-            let (_, row) = try await resolver.resolveBook(request, context)
-            var entries: [String] = []
-            if let path = row.path {
+        api.get("libraries/:lib/books/:id/cover-candidates") { [self] request, context in
+            _ = try await resolver.resolveBook(request, context)
+            return try await queuedImage(resolver, request, context) { _, row in
+                var entries: [String] = []
+                if let path = row.path {
+                    // 開くのは確かめた実体。ライブラリのパッケージの中を指す行は 404。
+                    guard let url = BookFileGuard.openableURL(for: row, servedBundles: await dataSource.servedBundleURLs()) else {
+                        throw HTTPError(.notFound)
+                    }
+                    // G64: 足したアーカイブも候補を出す（サーバの一覧で振る）。
+                    if let ex = BookExtractors.coverExtractor(for: url, userExtensions: config.userExtensions()) {
+                        do {
+                            entries = try await ex.listImageEntries(in: url).names
+                        } catch {
+                            Self.logger.warning("cover-candidates: listing failed bookID=\(row.id, privacy: .public) path=\(path, privacy: .private) error=\(Self.diagnosticSummary(of: error), privacy: .public)")
+                        }
+                    } else {
+                        // G54-S3e 最終レビュー: カバー抽出器を持たない形式（テキスト EPUB 等）は正常な結果であり
+                        // 異常ではない。warning ではなく info。
+                        Self.logger.info("cover-candidates: unsupported format bookID=\(row.id, privacy: .public) path=\(path, privacy: .private)")
+                    }
+                } else {
+                    Self.logger.warning("cover-candidates: no path bookID=\(row.id, privacy: .public)")
+                }
+                return CoverCandidatesDTO(entries: entries, current: row.coverImageName)
+            }
+        }
+        // 4.2c-6b: 選択ページ画像（クロップ編集プレビュー）。?name=<entry>&maxw=<px>。
+        // G54-S3e（spec §2.5）: 失敗した guard ごとに warning（本の ID・エラーの要約は public、パスと項目名は private）。
+        // ETag は行と名前だけで作れるので、304 は順番待ちと展開の前に返す。
+        api.get("libraries/:lib/books/:id/entry-image") { [self] request, context in
+            let name = request.uri.queryParameters.get("name")
+            /// 行から、開く実体・抽出器・ETag を決める（待つ前と、枠を取った後の行で 1 回ずつ使う）。
+            @Sendable func source(of row: BookRow) async throws -> (name: String, path: String, url: URL,
+                                                                    extractor: CoverImageExtractor, etag: String) {
+                guard let name else {
+                    Self.logger.warning("entry-image: no name bookID=\(row.id, privacy: .public)")
+                    throw HTTPError(.notFound)
+                }
+                guard let path = row.path else {
+                    Self.logger.warning("entry-image: no path bookID=\(row.id, privacy: .public)")
+                    throw HTTPError(.notFound)
+                }
                 // 開くのは確かめた実体。ライブラリのパッケージの中を指す行は 404。
                 guard let url = BookFileGuard.openableURL(for: row, servedBundles: await dataSource.servedBundleURLs()) else {
                     throw HTTPError(.notFound)
                 }
-                // G64: 足したアーカイブも候補を出す（サーバの一覧で振る）。
-                if let ex = BookExtractors.coverExtractor(for: url, userExtensions: config.userExtensions()) {
-                    do {
-                        entries = try await ex.listImageEntries(in: url).names
-                    } catch {
-                        Self.logger.warning("cover-candidates: listing failed bookID=\(row.id, privacy: .public) path=\(path, privacy: .private) error=\(Self.diagnosticSummary(of: error), privacy: .public)")
-                    }
-                } else {
-                    // G54-S3e 最終レビュー: カバー抽出器を持たない形式（テキスト EPUB 等）は正常な結果であり
-                    // 異常ではない。warning ではなく info。
-                    Self.logger.info("cover-candidates: unsupported format bookID=\(row.id, privacy: .public) path=\(path, privacy: .private)")
+                guard let ex = BookExtractors.coverExtractor(for: url, userExtensions: config.userExtensions()) else {
+                    // G54-S3e 最終レビュー: カバー抽出器を持たない形式は正常な結果。warning ではなく info。
+                    Self.logger.info("entry-image: unsupported format bookID=\(row.id, privacy: .public) path=\(path, privacy: .private)")
+                    throw HTTPError(.notFound)
                 }
-            } else {
-                Self.logger.warning("cover-candidates: no path bookID=\(row.id, privacy: .public)")
+                // fnv1aHash（ContentEndpoints.swift）を使う。String.hashValue はプロセスをまたいで
+                // 安定しない per-process seed のため、再起動のたびに ETag が変わって 304 が壊れる
+                // （最終レビュー Finding 3・bookETag と同じ理由）。
+                let etag = bookETag(for: row) + "-entry-" + String(fnv1aHash(name), radix: 36)
+                return (name, path, url, ex, etag)
             }
-            return CoverCandidatesDTO(entries: entries, current: row.coverImageName)
-        }
-        // 4.2c-6b: 選択ページ画像（クロップ編集プレビュー）。?name=<entry>&maxw=<px>。
-        // G54-S3e（spec §2.5）: 失敗した guard ごとに warning（本の ID・エラーの要約は public、パスと項目名は private）。
-        api.get("libraries/:lib/books/:id/entry-image") { [config, dataSource] request, context in
             let (_, row) = try await resolver.resolveBook(request, context)
-            guard let name = request.uri.queryParameters.get("name") else {
-                Self.logger.warning("entry-image: no name bookID=\(row.id, privacy: .public)")
-                throw HTTPError(.notFound)
+            if request.headers[.ifNoneMatch] == (try await source(of: row)).etag { return Response(status: .notModified) }
+            return try await queuedImage(resolver, request, context) { _, row in
+                let (name, path, url, ex, etag) = try await source(of: row)
+                var data: Data
+                do {
+                    data = try await ex.extractCoverImage(from: url, preferredName: name)
+                } catch {
+                    Self.logger.warning("entry-image: extraction failed bookID=\(row.id, privacy: .public) entry=\(name, privacy: .private) path=\(path, privacy: .private) error=\(Self.diagnosticSummary(of: error), privacy: .public)")
+                    throw HTTPError(.notFound)
+                }
+                let maxw = request.uri.queryParameters.get("maxw", as: Int.self)
+                if let maxw, maxw > 0 { data = config.transcoder.scaled(data, maxWidth: maxw) }
+                return cacheableImageResponse(data: data, etag: etag, request: request)
             }
-            guard let path = row.path else {
-                Self.logger.warning("entry-image: no path bookID=\(row.id, privacy: .public)")
-                throw HTTPError(.notFound)
-            }
-            // 開くのは確かめた実体。ライブラリのパッケージの中を指す行は 404。
-            guard let url = BookFileGuard.openableURL(for: row, servedBundles: await dataSource.servedBundleURLs()) else {
-                throw HTTPError(.notFound)
-            }
-            guard let ex = BookExtractors.coverExtractor(for: url, userExtensions: config.userExtensions()) else {
-                // G54-S3e 最終レビュー: カバー抽出器を持たない形式は正常な結果。warning ではなく info。
-                Self.logger.info("entry-image: unsupported format bookID=\(row.id, privacy: .public) path=\(path, privacy: .private)")
-                throw HTTPError(.notFound)
-            }
-            var data: Data
-            do {
-                data = try await ex.extractCoverImage(from: url, preferredName: name)
-            } catch {
-                Self.logger.warning("entry-image: extraction failed bookID=\(row.id, privacy: .public) entry=\(name, privacy: .private) path=\(path, privacy: .private) error=\(Self.diagnosticSummary(of: error), privacy: .public)")
-                throw HTTPError(.notFound)
-            }
-            let maxw = request.uri.queryParameters.get("maxw", as: Int.self)
-            if let maxw, maxw > 0 { data = config.transcoder.scaled(data, maxWidth: maxw) }
-            // fnv1aHash（ContentEndpoints.swift）を使う。String.hashValue はプロセスをまたいで
-            // 安定しない per-process seed のため、再起動のたびに ETag が変わって 304 が壊れる
-            // （最終レビュー Finding 3・bookETag と同じ理由）。
-            let etag = bookETag(for: row) + "-entry-" + String(fnv1aHash(name), radix: 36)
-            if request.headers[.ifNoneMatch] == etag { return Response(status: .notModified) }
-            return cacheableImageResponse(data: data, etag: etag, request: request)
         }
         // 4.2c-6b: 表紙更新（RW）。coverImageName 更新時は thumbnail を再生成する。
         api.put("libraries/:lib/books/:id/cover") { [self] request, context in
@@ -1575,7 +1601,7 @@ public struct LibraryServerCore: Sendable {
         // G4b: 外部画像を表紙に（RW）。画像バイトを thumbnail.jpg として保存＋coverImageName="@external"＋crop。
         api.put("libraries/:lib/books/:id/cover-image") { [self] request, context in
             try context.requireEdit()
-            let (lib, row) = try await resolver.resolveBook(request, context)
+            _ = try await resolver.resolveBook(request, context)
             let imageData: Data
             do {
                 let buffer = try await request.body.collect(upTo: 30 * 1024 * 1024)   // 上限 30MB
@@ -1583,10 +1609,20 @@ public struct LibraryServerCore: Sendable {
             } catch is NIOTooManyBytesError {
                 throw HTTPError(.contentTooLarge)   // 30MB 超 → 413
             }
-            // 寸法にかかわらず JPEG に書き直したものだけを保存する。書き直せない（空・画像として読めない）なら 400。
-            guard !imageData.isEmpty,
-                  let resized = CoverJPEG.fromImageData(imageData, maxPixelSize: 1200) else {
+            // 本文を受け取る時間は、順番待ちの時間に数えない。
+            let uploadedAt = ContinuousClock.now
+            // 画素数は見出しだけで確かめ、多すぎる画像は解かずに断る。
+            guard !imageData.isEmpty, let pixels = CoverJPEG.pixelCount(of: imageData) else {
                 throw HTTPError(.badRequest)
+            }
+            if pixels > loadControl.limits.coverPixels { throw limitError(.imageTooLarge) }
+            // 寸法にかかわらず JPEG に書き直したものだけを保存する。書き直せない（空・画像として読めない）なら 400。
+            // 保存は枠を返してから、待った後に解決し直した書庫と本へ行う。
+            let (lib, row, resized) = try await queuedImage(resolver, request, context, waitFrom: uploadedAt) { lib, row in
+                guard let resized = CoverJPEG.fromImageData(imageData, maxPixelSize: 1200) else {
+                    throw HTTPError(.badRequest)
+                }
+                return (lib, row, resized)
             }
             let thumbURL = coverURL(bundleURL: lib.bundleURL, bookID: row.id)
             try FileManager.default.createDirectory(
@@ -2210,26 +2246,36 @@ public struct LibraryServerCore: Sendable {
         // 304 判定は Data(contentsOf:) の前に行う（一致時はバイト読込を省く — 4.1a Minor 解消）。
         // 表紙の画像が無ければ 404（ETag は表紙の画像からだけ作る。本のファイルは見ない）。
         // ?maxw= が指定された場合は ETag に幅を織り込み、縮小バイトを返す（4.1c）。
-        api.get("libraries/:lib/books/:id/cover") { [config] request, context in
-            let (lib, row) = try await resolver.resolveBook(request, context)
-            let url = coverURL(bundleURL: lib.bundleURL, bookID: row.id)
-            guard let baseETag = thumbnailETag(url: url, bookID: row.id) else { throw HTTPError(.notFound) }
+        // 縮小するときだけ順番待ちに通す。404・304 と、縮小しない表紙は待たない。
+        api.get("libraries/:lib/books/:id/cover") { [self] request, context in
             let maxw = request.uri.queryParameters.get("maxw", as: Int.self)
-            let etag = maxwETag(baseETag, maxw: maxw)
-            if request.headers[.ifNoneMatch] == etag { return Response(status: .notModified) }
-            guard var data = try? Data(contentsOf: url) else { throw HTTPError(.notFound) }
-            if let maxw, maxw > 0 { data = config.transcoder.scaled(data, maxWidth: maxw) }
-            // Finding 1: books.js の coverURL は `?v=<coverVersion>` に thumbnailETag（クォート除去済み）
-            // を載せる。それが現在の baseETag（クォート除去後）と食い違うのは、relink/表紙差し替え後
-            // クライアントがまだ古い版の URL を持っている状態 — immutable で焼き付けず no-store にする。
-            // v が無い（旧クライアント）ときは today 通り常に immutable。
-            // review follow-up Finding 1: native cover 取得はそもそも ?v= を送らないため
-            // ここは常に cacheable=true（native 側の追加対応は不要）。web の表紙は fetch で取って
-            // メモリのキャッシュに置くが、no-store の応答はそこにも入れない（cover-loader.js・api.js の
-            // fetchCoverBlob の noStore）。
-            let requestedVersion = request.uri.queryParameters.get("v")
-            let cacheable = requestedVersion == nil || requestedVersion == stripETagQuotes(baseETag)
-            return cacheableImageResponse(data: data, etag: etag, request: request, cacheable: cacheable)
+            /// 今の表紙から応答を作る（待った後は、解決し直した書庫と本で最初から作る）。
+            @Sendable func respond(_ lib: ServedLibrary, _ row: BookRow) throws -> Response {
+                let url = coverURL(bundleURL: lib.bundleURL, bookID: row.id)
+                guard let baseETag = thumbnailETag(url: url, bookID: row.id) else { throw HTTPError(.notFound) }
+                let etag = maxwETag(baseETag, maxw: maxw)
+                if request.headers[.ifNoneMatch] == etag { return Response(status: .notModified) }
+                guard var data = try? Data(contentsOf: url) else { throw HTTPError(.notFound) }
+                if let maxw, maxw > 0 { data = config.transcoder.scaled(data, maxWidth: maxw) }
+                // Finding 1: books.js の coverURL は `?v=<coverVersion>` に thumbnailETag（クォート除去済み）
+                // を載せる。それが現在の baseETag（クォート除去後）と食い違うのは、relink/表紙差し替え後
+                // クライアントがまだ古い版の URL を持っている状態 — immutable で焼き付けず no-store にする。
+                // v が無い（旧クライアント）ときは today 通り常に immutable。
+                // review follow-up Finding 1: native cover 取得はそもそも ?v= を送らないため
+                // ここは常に cacheable=true（native 側の追加対応は不要）。web の表紙は fetch で取って
+                // メモリのキャッシュに置くが、no-store の応答はそこにも入れない（cover-loader.js・api.js の
+                // fetchCoverBlob の noStore）。
+                let requestedVersion = request.uri.queryParameters.get("v")
+                let cacheable = requestedVersion == nil || requestedVersion == stripETagQuotes(baseETag)
+                return cacheableImageResponse(data: data, etag: etag, request: request, cacheable: cacheable)
+            }
+            let (lib, row) = try await resolver.resolveBook(request, context)
+            guard let maxw, maxw > 0 else { return try respond(lib, row) }
+            guard let baseETag = thumbnailETag(url: coverURL(bundleURL: lib.bundleURL, bookID: row.id), bookID: row.id) else {
+                throw HTTPError(.notFound)
+            }
+            if request.headers[.ifNoneMatch] == maxwETag(baseETag, maxw: maxw) { return Response(status: .notModified) }
+            return try await queuedImage(resolver, request, context) { lib, row in try respond(lib, row) }
         }
         // 本のマニフェスト（ページ数・方向・形式・ETag・ページ単位 override）。
         // direction は実効方向（本ごと override があればその値、なければ config.defaultPageDirection）を
@@ -2240,94 +2286,98 @@ public struct LibraryServerCore: Sendable {
         // 呼ぶと常に「今の実ファイル」を見るため、キャッシュ済みの古い FolderBookContent を
         // 返す pages/:n と食い違い、manifest が advertise した末尾ページが 404 になる回帰があった。
         // 実機 smoke で id=19 のフォルダブックにて再現・詳細は effectiveFileStat のコメント参照）。
-        let contentCache = self.contentCache
-        api.get("libraries/:lib/books/:id/manifest") { [config, dataSource] request, context in
-            let (lib, row) = try await resolver.resolveBook(request, context)
-            // G64: `format` はサーバの一覧で決めた種類（archive・image・video・text。新しい値は足さない）。
-            // content を作ったのと同じ 1 回のスナップショットで分類する（下の contentAndETag が返す）。
-            // Finding 2: content と etag を同じ 1 回の effectiveFileStat 呼び出しから得る
-            // （content(for:) の後で独立に bookETag(for: row) を呼び直すと、フォルダ本では
-            // その間にディレクトリが変化しうるため、advertise する版と実際の pageCount が
-            // 食い違う可能性があった）。
-            let servedBundles = await dataSource.servedBundleURLs()
-            let (content, etag, userExtensions) = try await notFoundWhenRefused {
-                try await contentCache.contentAndETag(for: row, libraryUUID: lib.uuid, servedBundles: servedBundles)
-            }
-            // 形式は content と同じく、確かめた実体のファイル名で決める（保存された綴りの拡張子ではない）。
-            guard let sourcePath = BookFileGuard.openableURL(for: row, servedBundles: servedBundles)?.path else {
-                throw HTTPError(.notFound)
-            }
-            // 外部ビューアが本ごとの記録の鍵に使う同一性（ViewerBookIdentity のコメント）。
-            let bookIdentity = ViewerBookIdentity.value(libraryUUID: lib.uuid, bookID: row.id, dateAdded: row.dateAdded)
-            let pageCount: Int
-            do {
-                pageCount = try await content.pageCount
-            } catch where EPUBManifestFallback.isTextEPUB(path: sourcePath, error: error) {
-                // G48-3: テキスト EPUB。ページ経路は無い。Web は foliate-js、Mac リモートは /file → Washi で開く。
-                let locator = (try? lib.db.loadViewerState(bookID: row.id))?.epubLocatorJSON
-                    .flatMap { $0.data(using: .utf8) }
-                    .flatMap { try? JSONDecoder().decode(EPUBLocatorDTO.self, from: $0) }
+        api.get("libraries/:lib/books/:id/manifest") { [self] request, context in
+            _ = try await resolver.resolveBook(request, context)
+            return try await queuedImage(resolver, request, context) { lib, row in
+                // G64: `format` はサーバの一覧で決めた種類（archive・image・video・text。新しい値は足さない）。
+                // content を作ったのと同じ 1 回のスナップショットで分類する（下の contentAndETag が返す）。
+                // Finding 2: content と etag を同じ 1 回の effectiveFileStat 呼び出しから得る
+                // （content(for:) の後で独立に bookETag(for: row) を呼び直すと、フォルダ本では
+                // その間にディレクトリが変化しうるため、advertise する版と実際の pageCount が
+                // 食い違う可能性があった）。
+                let servedBundles = await dataSource.servedBundleURLs()
+                let (content, etag, userExtensions) = try await notFoundWhenRefused {
+                    try await contentCache.contentAndETag(for: row, libraryUUID: lib.uuid, servedBundles: servedBundles)
+                }
+                // 形式は content と同じく、確かめた実体のファイル名で決める（保存された綴りの拡張子ではない）。
+                guard let sourcePath = BookFileGuard.openableURL(for: row, servedBundles: servedBundles)?.path else {
+                    throw HTTPError(.notFound)
+                }
+                // 外部ビューアが本ごとの記録の鍵に使う同一性（ViewerBookIdentity のコメント）。
+                let bookIdentity = ViewerBookIdentity.value(libraryUUID: lib.uuid, bookID: row.id, dateAdded: row.dateAdded)
+                let pageCount: Int
+                do {
+                    pageCount = try await content.pageCount
+                } catch where EPUBManifestFallback.isTextEPUB(path: sourcePath, error: error) {
+                    // G48-3: テキスト EPUB。ページ経路は無い。Web は foliate-js、Mac リモートは /file → Washi で開く。
+                    let locator = (try? lib.db.loadViewerState(bookID: row.id))?.epubLocatorJSON
+                        .flatMap { $0.data(using: .utf8) }
+                        .flatMap { try? JSONDecoder().decode(EPUBLocatorDTO.self, from: $0) }
+                    return ManifestDTO(
+                        pageCount: 0,
+                        direction: directionString(row.pageDirection ?? config.defaultPageDirection),
+                        format: "epub",
+                        etag: etag,
+                        epubLocator: locator,
+                        bookIdentity: bookIdentity)
+                }
+                // 外部ビューアが `?pageNames=1` で頼んだときだけ、ページの名前を付ける（`ManifestDTO.pageNames`）。
+                // 一覧は pageCount と同じ content の同じ走査の結果なので、数と番号の対応がずれない。
+                let pageNames = request.uri.queryParameters.get("pageNames") == "1" ? await content.pageNames : nil
+                let overrides = (try? lib.db.loadViewerState(bookID: row.id))?.overrides ?? [:]
+                let pageOverrides: [String: Int]? = overrides.isEmpty
+                    ? nil
+                    : Dictionary(uniqueKeysWithValues: overrides.map { (String($0.key), $0.value) })
                 return ManifestDTO(
-                    pageCount: 0,
+                    pageCount: pageCount,
                     direction: directionString(row.pageDirection ?? config.defaultPageDirection),
-                    format: "epub",
+                    format: formatString(BookCategory.classify(path: sourcePath, userExtensions: userExtensions)),
                     etag: etag,
-                    epubLocator: locator,
-                    bookIdentity: bookIdentity)
+                    pageOverrides: pageOverrides,
+                    damageNote: await content.damageNote,
+                    bookIdentity: bookIdentity,
+                    pageNames: pageNames.flatMap { $0.count == pageCount ? $0 : nil }
+                )
             }
-            // 外部ビューアが `?pageNames=1` で頼んだときだけ、ページの名前を付ける（`ManifestDTO.pageNames`）。
-            // 一覧は pageCount と同じ content の同じ走査の結果なので、数と番号の対応がずれない。
-            let pageNames = request.uri.queryParameters.get("pageNames") == "1" ? await content.pageNames : nil
-            let overrides = (try? lib.db.loadViewerState(bookID: row.id))?.overrides ?? [:]
-            let pageOverrides: [String: Int]? = overrides.isEmpty
-                ? nil
-                : Dictionary(uniqueKeysWithValues: overrides.map { (String($0.key), $0.value) })
-            return ManifestDTO(
-                pageCount: pageCount,
-                direction: directionString(row.pageDirection ?? config.defaultPageDirection),
-                format: formatString(BookCategory.classify(path: sourcePath, userExtensions: userExtensions)),
-                etag: etag,
-                pageOverrides: pageOverrides,
-                damageNote: await content.damageNote,
-                bookIdentity: bookIdentity,
-                pageNames: pageNames.flatMap { $0.count == pageCount ? $0 : nil }
-            )
         }
         // ページ画像（ハンドルキャッシュ経由・ETag + immutable）。
         // 範囲外 → 404 / 範囲内の描画失敗 → 500（BookContentError.renderFailed 分離・4.1a）。
         // ?maxw= が指定された場合は ETag に幅を織り込み、縮小バイトを返す（4.1c）。
-        api.get("libraries/:lib/books/:id/pages/:n") { [config, dataSource] request, context in
-            let (lib, row) = try await resolver.resolveBook(request, context)
+        // ETag は本を開いたときの版から作るので、304 も順番待ちの中で返す。
+        api.get("libraries/:lib/books/:id/pages/:n") { [self] request, context in
+            _ = try await resolver.resolveBook(request, context)
             let n = try context.parameters.require("n", as: Int.self)
-            // Finding 2: manifest と同じ理由で、content と book 版 ETag を同じ 1 回の stat から得る。
-            let servedBundles = await dataSource.servedBundleURLs()
-            let (content, bookVersion, _) = try await notFoundWhenRefused {
-                try await contentCache.contentAndETag(for: row, libraryUUID: lib.uuid, servedBundles: servedBundles)
-            }
-            let maxw = request.uri.queryParameters.get("maxw", as: Int.self)
-            let etag = maxwETag(bookVersion + "-p\(n)", maxw: maxw)
-            if request.headers[.ifNoneMatch] == etag { return Response(status: .notModified) }
-            do {
-                var data = try await content.imageData(at: n)
-                if let maxw, maxw > 0 { data = config.transcoder.scaled(data, maxWidth: maxw) }
-                // Finding 1: reader.js/RemoteBookContent が付ける `?v=` は manifest.etag を
-                // normalizeVersion した値（book レベル・-pN や maxw は含まない）。bookVersion は
-                // まさにその形（クォート付き）なので、比較は stripETagQuotes で正規化して行う。
-                // 食い違えば（relink 直後に古い版の URL がまだ使われている等）immutable で
-                // 焼き付けず no-store にする。v が無ければ today 通り常に immutable。
-                // review follow-up Finding 1: この no-store は HTTP キャッシュ層を無効化する
-                // だけなので、ページ画像は web 側 prefetch.js（fetchPageBlob の cache-control
-                // 判定→putPage スキップ）・native 側 RemoteBookContent.imageData
-                // （RemoteLibraryClient.pageData の no-store 判定→RemotePageCache への
-                // store スキップ）がそれぞれ IndexedDB/RemotePageCache への永続化を止める。
-                let requestedVersion = request.uri.queryParameters.get("v")
-                let cacheable = requestedVersion == nil || requestedVersion == stripETagQuotes(bookVersion)
-                return cacheableImageResponse(data: data, etag: etag, request: request, cacheable: cacheable)
-            } catch let e as BookContentError {
-                switch e {
-                case .pageOutOfRange: throw HTTPError(.notFound)
-                case .renderFailed: throw HTTPError(.internalServerError)
-                default: throw HTTPError(.notFound)
+            return try await queuedImage(resolver, request, context) { lib, row in
+                // Finding 2: manifest と同じ理由で、content と book 版 ETag を同じ 1 回の stat から得る。
+                let servedBundles = await dataSource.servedBundleURLs()
+                let (content, bookVersion, _) = try await notFoundWhenRefused {
+                    try await contentCache.contentAndETag(for: row, libraryUUID: lib.uuid, servedBundles: servedBundles)
+                }
+                let maxw = request.uri.queryParameters.get("maxw", as: Int.self)
+                let etag = maxwETag(bookVersion + "-p\(n)", maxw: maxw)
+                if request.headers[.ifNoneMatch] == etag { return Response(status: .notModified) }
+                do {
+                    var data = try await content.imageData(at: n)
+                    if let maxw, maxw > 0 { data = config.transcoder.scaled(data, maxWidth: maxw) }
+                    // Finding 1: reader.js/RemoteBookContent が付ける `?v=` は manifest.etag を
+                    // normalizeVersion した値（book レベル・-pN や maxw は含まない）。bookVersion は
+                    // まさにその形（クォート付き）なので、比較は stripETagQuotes で正規化して行う。
+                    // 食い違えば（relink 直後に古い版の URL がまだ使われている等）immutable で
+                    // 焼き付けず no-store にする。v が無ければ today 通り常に immutable。
+                    // review follow-up Finding 1: この no-store は HTTP キャッシュ層を無効化する
+                    // だけなので、ページ画像は web 側 prefetch.js（fetchPageBlob の cache-control
+                    // 判定→putPage スキップ）・native 側 RemoteBookContent.imageData
+                    // （RemoteLibraryClient.pageData の no-store 判定→RemotePageCache への
+                    // store スキップ）がそれぞれ IndexedDB/RemotePageCache への永続化を止める。
+                    let requestedVersion = request.uri.queryParameters.get("v")
+                    let cacheable = requestedVersion == nil || requestedVersion == stripETagQuotes(bookVersion)
+                    return cacheableImageResponse(data: data, etag: etag, request: request, cacheable: cacheable)
+                } catch let e as BookContentError {
+                    switch e {
+                    case .pageOutOfRange: throw HTTPError(.notFound)
+                    case .renderFailed: throw HTTPError(.internalServerError)
+                    default: throw HTTPError(.notFound)
+                    }
                 }
             }
         }
@@ -2348,29 +2398,37 @@ public struct LibraryServerCore: Sendable {
         // page 0 は単に 1 ページ目でもあるため、破損本の 1 ページ目を表示しただけで
         // 保存位置が消える（Codex の指摘どおり）。旧クライアントはキーを送らないので
         // 従来どおり保護される（保護しすぎる側に倒れるので安全）。
-        api.post("libraries/:lib/books/:id/progress") { [config, contentCache, dataSource] request, context in
-            let (lib, row) = try await resolver.resolveBook(request, context)
+        api.post("libraries/:lib/books/:id/progress") { [self] request, context in
+            var (lib, row) = try await resolver.resolveBook(request, context)
             let body = try await request.decode(as: ProgressRequestBody.self, context: context)
             guard body.page >= 0 else { throw HTTPError(.badRequest) }
-            let storedLastPage = (body.restart == true)
-                ? 0
-                : ((try? lib.db.loadViewerState(bookID: row.id))?.lastPage ?? 0)
+            func storedLastPage(_ lib: ServedLibrary, _ row: BookRow) -> Int {
+                body.restart == true ? 0 : ((try? lib.db.loadViewerState(bookID: row.id))?.lastPage ?? 0)
+            }
+            var page = body.page
             // 前進書き込み（大多数）では打ち切りか否かで結果が変わらない。破損判定は
             // アーカイブ全走査を伴いうるので、結果に効く場合だけ払う（判断自体は policy 側）。
-            var truncated = false
+            // 払うときは順番待ちに通す。断られたら何も書かずに 503 を返す（「本を開けない」とは扱わない）。
             if TruncatedReadPolicy.truncationAffectsLastPage(
-                currentPage: body.page, storedLastPage: storedLastPage) {
-                if let content = try? await contentCache.content(
-                    for: row, libraryUUID: lib.uuid, servedBundles: await dataSource.servedBundleURLs()) {
-                    truncated = await content.damageNote != nil
-                } else {
-                    // 中身を開けない（ファイル欠損等）＝打ち切りかどうか確かめられない。
-                    // 保存位置を壊す側ではなく守る側へ倒す。
-                    truncated = true
+                currentPage: body.page, storedLastPage: storedLastPage(lib, row)) {
+                (lib, row, page) = try await queuedImage(resolver, request, context) { lib, row in
+                    let truncated: Bool
+                    do {
+                        let content = try await contentCache.content(
+                            for: row, libraryUUID: lib.uuid, servedBundles: await dataSource.servedBundleURLs())
+                        truncated = await content.damageNote != nil
+                    } catch let error as CancellationError {
+                        throw error
+                    } catch {
+                        // 中身を開けない（ファイル欠損等）＝打ち切りかどうか確かめられない。
+                        // 保存位置を壊す側ではなく守る側へ倒す。
+                        truncated = true
+                    }
+                    // 待つ間・開く間に先へ進んだ位置を戻さないよう、保存済みの位置は最後に読み直す。
+                    return (lib, row, TruncatedReadPolicy.lastPageToPersist(
+                        currentPage: body.page, storedLastPage: storedLastPage(lib, row), truncated: truncated))
                 }
             }
-            let page = TruncatedReadPolicy.lastPageToPersist(
-                currentPage: body.page, storedLastPage: storedLastPage, truncated: truncated)
             try lib.db.updateLastPage(bookID: row.id, lastPage: page)
             try lib.db.markAsRead(bookID: row.id, at: Date())
             config.onBookChanged?(lib.uuid, row.id)
@@ -2488,19 +2546,22 @@ public struct LibraryServerCore: Sendable {
         // body: {page: Int, mode: Int?}（mode 省略 or null でクリア＝自動判定に戻す）。
         api.post("libraries/:lib/books/:id/page-layout") { [self] request, context in
             try context.requireEdit()
-            let (lib, row) = try await resolver.resolveBook(request, context)
+            _ = try await resolver.resolveBook(request, context)
             let body = try await request.decode(as: PageLayoutRequestBody.self, context: context)
-            // ページ範囲は下限だけでなく上限も検証する。上限未チェックだと edit 権限で範囲外
-            // index の book_page_layout 行を無制限に溜められ、manifest も肥大化する（G17 Codex Medium）。
-            let servedBundles = await self.dataSource.servedBundleURLs()
-            let content = try await notFoundWhenRefused {
-                try await self.contentCache.content(for: row, libraryUUID: lib.uuid, servedBundles: servedBundles)
-            }
-            let pageCount = try await content.pageCount
-            guard body.page >= 0, body.page < pageCount else { throw HTTPError(.badRequest) }
+            guard body.page >= 0 else { throw HTTPError(.badRequest) }
             if let mode = body.mode {
                 guard mode == 0 || mode == 1 else { throw HTTPError(.badRequest) }
             }
+            // ページ範囲は下限だけでなく上限も検証する。上限未チェックだと edit 権限で範囲外
+            // index の book_page_layout 行を無制限に溜められ、manifest も肥大化する（G17 Codex Medium）。
+            let (lib, row, pageCount) = try await queuedImage(resolver, request, context) { lib, row in
+                let servedBundles = await dataSource.servedBundleURLs()
+                let content = try await notFoundWhenRefused {
+                    try await contentCache.content(for: row, libraryUUID: lib.uuid, servedBundles: servedBundles)
+                }
+                return (lib, row, try await content.pageCount)
+            }
+            guard body.page < pageCount else { throw HTTPError(.badRequest) }
             try lib.db.setPageOverride(bookID: row.id, page: body.page, mode: body.mode)
             self.notifyBookChanged(lib.uuid, row.id)
             return HTTPResponse.Status.ok

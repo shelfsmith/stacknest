@@ -150,4 +150,18 @@ struct ProgressTruncatedGuardTests {
         #expect(row?.unseen == false)
         #expect(row?.playDate != nil)
     }
+
+    /// 本を開けないとき（ファイルが無い）は、断らずに受け付けて、保存済みの位置を守る。
+    @Test func backwardWriteOnMissingFileKeepsThePosition() async throws {
+        let fixture = try TestLibraryFixture(name: "PgT7", bookCount: 0)
+        defer { fixture.cleanup() }
+        let bookID = try fixture.addRealBook(zipFixtureNamed: "three_pages")
+        try fixture.db.updateLastPage(bookID: bookID, lastPage: 2)
+        let path = try #require(try fixture.db.fetchBook(id: bookID)?.path)
+        try FileManager.default.removeItem(atPath: path)
+
+        try await postProgress(fixture, bookID: bookID, body: #"{"page": 0}"#)
+
+        #expect(try fixture.db.loadViewerState(bookID: bookID).lastPage == 2)
+    }
 }

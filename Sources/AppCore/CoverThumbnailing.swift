@@ -47,6 +47,23 @@ public enum CoverJPEG {
         return out as Data
     }
 
+    /// 画像の見出しだけを読み、幅×高さを返す（画素は解かない）。`fromImageData` と同じ 1 枚目を見る。
+    /// 見出しを読めない・幅か高さが 0 以下・掛け算があふれるなら nil。
+    public static func pixelCount(of data: Data) -> Int? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(
+                source, 0, [kCGImageSourceShouldCache: false] as CFDictionary) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        return pixelCount(width: width, height: height)
+    }
+
+    static func pixelCount(width: Int, height: Int) -> Int? {
+        guard width > 0, height > 0 else { return nil }
+        let (count, overflow) = width.multipliedReportingOverflow(by: height)
+        return overflow ? nil : count
+    }
+
     /// 画像ファイルのバイトを ImageIO で読み、白で塗った JPEG に書き直す（足した画像の表紙）。
     /// `CoverImageResizer.resizeJPEG` と違い、**小さくても必ず書き直す**（`.jxl`・`.avif` のまま `thumbnail.jpg` に
     /// 入ると、Web のブラウザで表示できないことがある）。読めなければ nil。

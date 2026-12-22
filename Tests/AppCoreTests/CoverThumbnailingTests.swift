@@ -49,6 +49,21 @@ struct CoverThumbnailingTests {
         return Int(pixel[0])
     }
 
+    @Test("画素数は見出しの幅×高さ。読めない・0 以下・あふれるなら nil")
+    func pixelCount() throws {
+        let out = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, halfTransparent(width: 8, height: 4), nil)
+        try #require(CGImageDestinationFinalize(destination))
+        #expect(CoverJPEG.pixelCount(of: out as Data) == 32)
+        #expect(CoverJPEG.pixelCount(of: Data()) == nil)
+        #expect(CoverJPEG.pixelCount(of: Data("not an image".utf8)) == nil)
+        #expect(CoverJPEG.pixelCount(width: 3, height: 5) == 15)
+        #expect(CoverJPEG.pixelCount(width: 0, height: 5) == nil)
+        #expect(CoverJPEG.pixelCount(width: 5, height: -1) == nil)
+        #expect(CoverJPEG.pixelCount(width: .max, height: 2) == nil)
+    }
+
     @Test("上限は 10 秒・頼むのは縮小画像だけ（.icon を頼まない）")
     func requestShape() {
         #expect(QuickLookCoverThumbnailer.defaultTimeout == .seconds(10))
