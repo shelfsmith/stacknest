@@ -127,6 +127,8 @@ final class RemoteRefusalStub: URLProtocol, @unchecked Sendable {
         var status = 200
         var headers: [String: String] = [:]
         var body = Data()
+        /// 非 nil なら、届いたことを `arrived` で知らせ、`release` まで応答を止める。
+        var hold: Hold?
 
         static func refused(_ status: Int, code: String?, message: String, retryAfter: String? = nil) -> Reply {
             var inner = ["message": message]
@@ -139,6 +141,16 @@ final class RemoteRefusalStub: URLProtocol, @unchecked Sendable {
             encoder.dateEncodingStrategy = .iso8601
             return Reply(body: try! encoder.encode(value))
         }
+    }
+
+    /// 応答の順番を入れ替える試験のための合図（時刻では待たない）。
+    final class Hold: Sendable {
+        let arrived: AsyncStream<Void>
+        private let arrival: AsyncStream<Void>.Continuation
+        private let gate = DispatchSemaphore(value: 0)
+        init() { (arrived, arrival) = AsyncStream.makeStream() }
+        func waitInStub() { arrival.yield(); gate.wait() }
+        func release() { gate.signal() }
     }
 
     private static let lock = NSLock()
@@ -174,9 +186,17 @@ final class RemoteRefusalStub: URLProtocol, @unchecked Sendable {
         }
         let response = HTTPURLResponse(url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1",
                                        headerFields: reply.headers)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: reply.body)
-        client?.urlProtocolDidFinishLoading(self)
+        let respond: @Sendable () -> Void = {
+            self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            self.client?.urlProtocol(self, didLoad: reply.body)
+            self.client?.urlProtocolDidFinishLoading(self)
+        }
+        // 止める応答は別のキューで待つ（読み込みのスレッドを塞ぐと、ほかの要求まで止まる）。
+        if let hold = reply.hold {
+            DispatchQueue.global().async { hold.waitInStub(); respond() }
+        } else {
+            respond()
+        }
     }
     override func stopLoading() {}
 
@@ -368,7 +388,7 @@ final class RemoteLimitPresentationTests {
     private func facetState(_ replies: [RemoteRefusalStub.Reply]) -> (RemoteLibraryState, Waits) {
         let s = makeState(["GET /facets/author": replies])
         let waits = Waits()
-        s.facetRetrySleep = { waits.add($0) }
+        s.busyRetrySleep = { waits.add($0) }
         return (s, waits)
     }
 
@@ -413,12 +433,121 @@ final class RemoteLimitPresentationTests {
     @Test("待つ間に取り消されたら取り直さない（待ちが投げても、投げずに戻っても）", arguments: [true, false])
     func facetsDoNotRetryAfterCancellation(_ sleepThrows: Bool) async {
         let (s, _) = facetState([busy("7"), .json(["a"])])
-        s.facetRetrySleep = { _ in
+        s.busyRetrySleep = { _ in
             withUnsafeCurrentTask { $0?.cancel() }
             if sleepThrows { throw CancellationError() }
         }
         let values = await Task { await s.facetValues("author", []) }.value
         #expect(values == [])
         #expect(RemoteRefusalStub.count("GET /facets/author") == 1)
+    }
+
+    // MARK: サイドバーの棚
+
+    private let favorites = ShelfDTO(id: 1, title: "お気に入り", kind: "favorites", isSmart: false)
+    private func shelf(_ id: Int64) -> ShelfDTO { ShelfDTO(id: id, title: "棚 \(id)", kind: "playlist", isSmart: false) }
+
+    /// 棚 3 を選び、お気に入りに本 5 がある状態から始める。`replies` はその後の `GET /shelves` の応答。
+    private func shelfState(_ replies: [RemoteRefusalStub.Reply]) -> (RemoteLibraryState, Waits) {
+        let s = makeState(["GET /shelves": replies])
+        s.shelves = [favorites, shelf(3)]
+        s.sidebarSelection = .shelf(3)
+        s.favoriteBookIDs = [5]
+        let waits = Waits()
+        s.busyRetrySleep = { waits.add($0) }
+        return (s, waits)
+    }
+
+    private func expectUnchanged(_ s: RemoteLibraryState) {
+        #expect(s.shelves.map(\.id) == [1, 3])
+        #expect(s.sidebarSelection == .shelf(3))
+        #expect(s.favoriteBookIDs == [5])
+        #expect(RemoteRefusalStub.count("GET /books") == 0)
+    }
+
+    @Test("棚が 2 回とも混雑なら、棚・選択・お気に入りを残し、一覧を取り直さない")
+    func busyShelvesKeepTheSidebar() async {
+        let (s, waits) = shelfState([busy("7")])
+        await s.loadShelves()
+        expectUnchanged(s)
+        #expect(waits.seconds == [7])
+        #expect(RemoteRefusalStub.count("GET /shelves") == 2)
+        #expect(RemoteRefusalStub.count("GET /counts") == 1)
+    }
+
+    @Test("棚の 1 回目が混雑で 2 回目が取れたら、新しい棚になる")
+    func shelvesRetryOnceWhenBusy() async {
+        let (s, waits) = shelfState([busy(nil), .json([favorites, shelf(3), shelf(4)])])
+        await s.loadShelves()
+        #expect(s.shelves.map(\.id) == [1, 3, 4])
+        #expect(s.sidebarSelection == .shelf(3))
+        #expect(waits.seconds == [TimeInterval(RequestLimitCode.defaultRetryAfterSeconds)])
+    }
+
+    @Test("取れた一覧に選択中の棚が無ければライブラリに戻す")
+    func missingShelfReturnsToTheLibrary() async {
+        let (s, _) = shelfState([.json([favorites, shelf(4)])])
+        await s.loadShelves()
+        #expect(s.shelves.map(\.id) == [1, 4])
+        #expect(s.sidebarSelection == .library)
+        // 一覧の取り直しと、お気に入りの取り直し。
+        #expect(RemoteRefusalStub.count("GET /books") == 2)
+    }
+
+    @Test("混雑のほかの一時の失敗でも残し、取り直さない")
+    func otherShelfFailuresKeepTheSidebar() async {
+        let (s, waits) = shelfState([.init(status: 500)])
+        await s.loadShelves()
+        expectUnchanged(s)
+        #expect(waits.seconds.isEmpty)
+        #expect(RemoteRefusalStub.count("GET /shelves") == 1)
+    }
+
+    @Test("書庫を見る資格を失ったら、今までどおり棚を消してライブラリに戻す", arguments: [
+        RemoteRefusalStub.Reply(status: 403, headers: [RemoteClientError.libraryLockedHeader: "1"]),
+        .init(status: 401), .init(status: 403), .init(status: 404),
+    ])
+    func lostAccessClearsTheShelves(_ reply: RemoteRefusalStub.Reply) async {
+        let (s, _) = shelfState([reply])
+        await s.loadShelves()
+        #expect(s.shelves.isEmpty)
+        #expect(s.sidebarSelection == .library)
+        #expect(s.favoriteBookIDs.isEmpty)
+    }
+
+    @Test("待つ間に取り消されたら何も変えない", arguments: [true, false])
+    func cancelledShelfRetryChangesNothing(_ sleepThrows: Bool) async {
+        let (s, _) = shelfState([busy("7"), .json([shelf(4)])])
+        s.busyRetrySleep = { _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+            if sleepThrows { throw CancellationError() }
+        }
+        await Task { await s.loadShelves() }.value
+        expectUnchanged(s)
+        #expect(RemoteRefusalStub.count("GET /shelves") == 1)
+    }
+
+    @Test("待つ間に新しい取得が棚を入れたら、古い方は取り直さない")
+    func newerShelfLoadStopsTheRetry() async {
+        let (s, _) = shelfState([busy("7"), .json([favorites, shelf(3), shelf(4)]), .json([shelf(9)])])
+        s.busyRetrySleep = { [weak s] _ in await s?.loadShelves() }
+        await s.loadShelves()
+        #expect(s.shelves.map(\.id) == [1, 3, 4])
+        #expect(RemoteRefusalStub.count("GET /shelves") == 2)
+    }
+
+    @Test("遅れて届いた古い応答で、新しい棚を上書きしない（成功でも資格の失敗でも）", arguments: [true, false])
+    func lateShelfResponseIsDropped(_ succeeds: Bool) async {
+        let hold = RemoteRefusalStub.Hold()
+        var late = succeeds ? RemoteRefusalStub.Reply.json([shelf(9)]) : .init(status: 404)
+        late.hold = hold
+        let (s, _) = shelfState([late, .json([favorites, shelf(3), shelf(4)])])
+        let older = Task { await s.loadShelves() }
+        for await _ in hold.arrived { break }
+        await s.loadShelves()
+        hold.release()
+        await older.value
+        #expect(s.shelves.map(\.id) == [1, 3, 4])
+        #expect(s.sidebarSelection == .shelf(3))
     }
 }

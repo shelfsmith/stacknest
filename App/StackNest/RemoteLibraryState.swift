@@ -870,8 +870,33 @@ final class RemoteLibraryState {
 
     // MARK: - Shelves / sidebar / detail (Phase 4.2b-1b-2b Task 5)
 
+    /// 始めた `loadShelves` の番号と、結果を `shelves` に入れた最も新しい番号。
+    @ObservationIgnored private var shelvesRequested = 0
+    @ObservationIgnored private var shelvesApplied = 0
+
+    /// 棚の一覧を取り直す。混雑なら 1 回だけ取り直し、それでも取れない・通信などの一時の失敗では、
+    /// 今の棚・選択・お気に入りの集合を残す。書庫を見る資格を失ったときは棚を消す。
+    /// より新しい取得が先に結果を入れていたら、こちらの結果は捨てる。
     func loadShelves() async {
-        shelves = (try? await client.listShelves(libraryUUID: libraryUUID, libraryToken: libraryToken)) ?? []
+        shelvesRequested += 1
+        let number = shelvesRequested
+        let fetched: [ShelfDTO]
+        do {
+            fetched = try await retryingOnceWhenBusy {
+                guard number > shelvesApplied else { throw CancellationError() }
+                return try await client.listShelves(libraryUUID: libraryUUID, libraryToken: libraryToken)
+            }
+        } catch {
+            if Cancellation.isCancellation(error) || Task.isCancelled { return }
+            guard Self.lostLibraryAccess(error) else {
+                await refreshCounts()
+                return
+            }
+            fetched = []
+        }
+        guard number > shelvesApplied, !Task.isCancelled else { return }
+        shelvesApplied = number
+        shelves = fetched
         // 4.2c-7: 復元した sidebar が現存しないシェルフを指す場合は library に戻す。
         // loadShelves と reload は NavigationSplitView の兄弟 task で順序保証が無く、reload が
         // 削除済みシェルフ scope で空一覧を取得した後に loadShelves が走ると「library 選択なのに
@@ -887,6 +912,14 @@ final class RemoteLibraryState {
         }
         await refreshCounts()
         await refreshFavoriteIDs()
+    }
+
+    /// 書庫を見る資格を失った失敗か（施錠・鍵の失効・権限なし・書庫が閉じた）。混雑や通信の失敗は含まない。
+    private static func lostLibraryAccess(_ error: any Error) -> Bool {
+        switch error as? RemoteClientError {
+        case .libraryLocked, .unauthorized, .forbidden, .forbiddenWithReason, .notFound: return true
+        default: return false
+        }
     }
 
     /// G14: サイドバー用の安定件数（scope 非依存のライブラリ総数＋最近件数）を取得する。
@@ -1980,9 +2013,20 @@ final class RemoteLibraryState {
         }
     }
 
-    /// 列の取り直しの前の待ち（秒）。試験で差し替える。
-    @ObservationIgnored var facetRetrySleep: @Sendable (TimeInterval) async throws -> Void = {
+    /// 混雑の後の取り直しの前の待ち（秒）。試験で差し替える。
+    @ObservationIgnored var busyRetrySleep: @Sendable (TimeInterval) async throws -> Void = {
         try await Task.sleep(for: .seconds($0))
+    }
+
+    /// サーバが混み合っていたら、伝えられた秒数の後に 1 回だけ取り直す。待つ間に取り消されたら取り直さずに投げる。
+    private func retryingOnceWhenBusy<T>(_ fetch: () async throws -> T) async throws -> T {
+        do {
+            return try await fetch()
+        } catch RemoteClientError.limited(RequestLimitCode.busy.rawValue, _, let retryAfter) {
+            try await busyRetrySleep(retryAfter ?? TimeInterval(RequestLimitCode.defaultRetryAfterSeconds))
+            try Task.checkCancellation()
+            return try await fetch()
+        }
     }
 
     /// 共有ファセット pane の facetValues クロージャ用。サーバが混み合っていたら、伝えられた秒数の後に 1 回だけ
@@ -1992,21 +2036,12 @@ final class RemoteLibraryState {
         let filter = filterState
         // G76（spec §4.7）: ブラウザ区画も一覧と同じく最後に通った検索語で読む（打ちかけ・壊れた語で空にしない）。
         let query = acceptedSearchQuery.isEmpty ? nil : acceptedSearchQuery
-        func fetch() async throws -> [String] {
-            try await client.facetValues(
-                libraryUUID: libraryUUID, field: columnSQL, scope: scope, scopeId: scopeId, recentDays: recentDays,
-                filter: filter, browse: upper.map { BrowseConstraint(column: $0.0, value: $0.1) },
-                q: query, libraryToken: libraryToken)
-        }
         do {
-            return try await fetch()
-        } catch RemoteClientError.limited(RequestLimitCode.busy.rawValue, _, let retryAfter) {
-            do {
-                try await facetRetrySleep(retryAfter ?? TimeInterval(RequestLimitCode.defaultRetryAfterSeconds))
-                try Task.checkCancellation()
-                return try await fetch()
-            } catch {
-                return []
+            return try await retryingOnceWhenBusy {
+                try await client.facetValues(
+                    libraryUUID: libraryUUID, field: columnSQL, scope: scope, scopeId: scopeId, recentDays: recentDays,
+                    filter: filter, browse: upper.map { BrowseConstraint(column: $0.0, value: $0.1) },
+                    q: query, libraryToken: libraryToken)
             }
         } catch {
             return []
