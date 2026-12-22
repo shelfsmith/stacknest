@@ -167,6 +167,16 @@ extension L10nTable {
         "この形式（.%@）は表紙を自動生成できません": L10nEntry("This format (.%@) doesn't support automatic cover generation."),
         "この本には表紙画像がありません": L10nEntry("This book has no cover image."),
 
+        // MARK: - LibraryServer/LimitErrorResponse.swift
+        "サーバが混み合っています。少し待ってからやり直してください。":
+            L10nEntry("The server is busy. Wait a moment and try again."),
+        "絞り込みの値が多すぎます。": L10nEntry("Too many filter values."),
+        "スマート棚の条件が多すぎます（上限 %lld）。": L10nEntry("Too many smart shelf conditions (limit: %lld)."),
+        "文字が長すぎます（上限 %lld 字）。": L10nEntry("The text is too long (limit: %lld characters)."),
+        "棚が多すぎます（上限 %lld）。": L10nEntry("Too many shelves (limit: %lld)."),
+        "この書庫の走査がすでに進んでいます。": L10nEntry("A scan of this library is already running."),
+        "画像の画素数が多すぎます。": L10nEntry("The image has too many pixels."),
+
         // MARK: - StackNestL10n/Tables/L10n+Core.swift (G76 regex search errors; `L10n.searchQueryErrorMessage`)
         "正規表現が正しくありません: %@": L10nEntry("The regular expression is invalid: %@"),
         "正規表現が正しくありません": L10nEntry("The regular expression is invalid."),
