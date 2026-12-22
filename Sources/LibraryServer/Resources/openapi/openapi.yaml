@@ -1998,7 +1998,7 @@ paths:
             type: string
           description: |
             URL エンコードされた FilterState JSON。JSON として読めなければ 400。
-            値は 1 列に 50 個まで（超えると 400 `too_many_values`）。
+            1 列の値の数には上限があり、超えると 400 `too_many_values`。
         - name: browse
           in: query
           schema:
@@ -2006,7 +2006,7 @@ paths:
           description: |
             URL エンコードされた BrowseConstraint 配列 JSON。
             形式: `[{"column":"genre","value":"アクション"}]`
-            列名は許可リスト外は 400。要素は 16 個まで（超えると 400 `too_many_values`）。
+            列名は許可リスト外は 400。要素の数には上限があり、超えると 400 `too_many_values`。
         - name: fields
           in: query
           schema:
@@ -2129,7 +2129,8 @@ paths:
       description: |
         手動の棚（`isSmart: false`）かスマートシェルフ（`isSmart: true`・`conditions` が要る）を作る。
         スマートシェルフで `conditions` が無ければ 400、手動の棚に `conditions` を付けたら 409。
-        条件は 1 つの棚に 50 個、棚は 1 つの書庫に 200 個まで（取り込んだ棚とお気に入りも数える）。
+        1 つの棚の条件の数には上限があり、超えると 400 `too_many_conditions`。
+        1 つの書庫の棚の数にも上限があり（取り込んだ棚とお気に入りも数える）、超えると 409 `too_many_shelves`。
         応答の `bookCount` は 0（数えるのは一覧だけ）。`settingsChanged` イベントを出す。
         **edit 以上の tier が必要。** 施錠した書庫では書庫の鍵（`X-Library-Token`）が要る。
       tags: [Shelves]
@@ -2207,7 +2208,7 @@ paths:
       summary: シェルフの名前・条件の変更（edit 以上）
       description: |
         シェルフの名前を変える。スマートシェルフなら条件（`conditions`）も変えられる（どちらも省けば何もしない）。
-        お気に入りの棚の名前を変えようとした・手動の棚に条件を付けたら 409、条件が 50 個を超えたら 400
+        お気に入りの棚の名前を変えようとした・手動の棚に条件を付けたら 409、条件の数が上限を超えたら 400 `too_many_conditions`
         （どれかが当たれば何も変えない）。
         応答の `bookCount` は 0。変えたときは `settingsChanged` イベントを出す。
         **edit 以上の tier が必要。** 施錠した書庫では書庫の鍵（`X-Library-Token`）が要る。
@@ -2362,7 +2363,7 @@ paths:
       summary: スマートシェルフの条件の設定（edit 以上）
       description: |
         スマートシェルフの条件を置き換え、保存した条件をそのまま返す。スマートシェルフでなければ 409。
-        条件は 50 個まで。
+        条件の数には上限があり、超えると 400 `too_many_conditions`。
         `settingsChanged` イベントを出す。
         **edit 以上の tier が必要。** 施錠した書庫では書庫の鍵（`X-Library-Token`）が要る。
       tags: [Shelves]
@@ -2577,13 +2578,13 @@ paths:
           schema:
             type: string
           description: |
-            URL エンコードされた FilterState JSON。値は 1 列に 50 個まで（超えると 400 `too_many_values`）。
+            URL エンコードされた FilterState JSON。1 列の値の数には上限があり、超えると 400 `too_many_values`。
         - name: browse
           in: query
           schema:
             type: string
           description: |
-            URL エンコードされた BrowseConstraint 配列 JSON。要素は 16 個まで（超えると 400 `too_many_values`）。
+            URL エンコードされた BrowseConstraint 配列 JSON。要素の数には上限があり、超えると 400 `too_many_values`。
       responses:
         '200':
           description: distinct 値の配列
