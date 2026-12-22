@@ -7,7 +7,7 @@ import { registerResetHook } from "./session-reset.js";
 
 const EVENT_NAMES = ["bookChanged", "structureChanged", "settingsChanged"];
 const DEBOUNCE_MS = 250;
-/// 短命の鍵が取れなかったとき、次に交換を試すまでの間隔（タブが見えたときはこれを待たない）。
+/// 短命の鍵が取れなかった・接続が開かずに閉じたとき、次に試すまでの間隔（タブが見えたときはこれを待たない）。
 export const LIVE_SYNC_RETRY_MS = 30_000;
 
 let es = null;
@@ -34,7 +34,7 @@ function clearRetry() {
     }
 }
 
-/// 短命の鍵が取れなかったときの再試行。一定の間隔の後か、タブが見えたときの早い方で 1 回試す。
+/// 短命の鍵が取れなかった・接続が一度も開かずに閉じたときの再試行。一定の間隔の後か、タブが見えたときの早い方で 1 回試す。
 /// タブが隠れている間は間隔のタイマーを置かず、見えたときだけ試す（裏のタブで交換を繰り返さない）。
 /// 同じ試み（stopLiveSync・別の書庫への切り替えが起きていない）のときだけ張る。
 function scheduleRetry(uuid, myAttempt) {
@@ -79,36 +79,49 @@ async function open(uuid, myAttempt) {
         scheduleRetry(uuid, myAttempt);
         return;
     }
-    es = new EventSource(`/api/v1/events?token=${encodeURIComponent(token)}`);
+    const source = new EventSource(`/api/v1/events?token=${encodeURIComponent(token)}`);
+    es = source;
+    // この接続が一度でも開いたか。firstOpen は「読み直しが要るか」なので、再試行の接続では使えない。
+    let opened = false;
     for (const name of EVENT_NAMES) {
-        es.addEventListener(name, (ev) => {
+        source.addEventListener(name, (ev) => {
             let d;
             try { d = JSON.parse(ev.data); } catch { return; }
             if (d && d.library === curUuid) scheduleReload();
         });
     }
-    es.onopen = () => {
+    source.onopen = () => {
+        opened = true;
         // 初回はビュー初期ロード済みなのでスキップ。2 回目以降（再接続）は取りこぼし回収。
         if (firstOpen) { firstOpen = false; return; }
         scheduleReload();
     };
-    es.onerror = () => {
-        // CONNECTING = ブラウザが自動再接続中（transient）→ 放置。
-        // CLOSED = 非2xx 等で恒久 fail（grant 失効／サーバ喪失／サーバ再起動）→ 復旧経路へ。
+    source.onerror = () => {
+        // CONNECTING = ブラウザが自動再接続中（切断・サーバが流れを終えた）→ 放置。開き直すと onopen が読み直す。
+        if (es !== source || source.readyState !== EventSource.CLOSED) return;
+        // 一度も開かずに CLOSED = 混雑の 503・鍵の 401 など。ここで描き直すと、描き直し → 交換 → 接続を
+        // 間を置かずに繰り返すので、後で試す。鍵の失効は、ほかの要求の 401 で分かる。
+        if (!opened) {
+            source.close();
+            es = null;
+            invalidateSessionToken();
+            scheduleRetry(uuid, myAttempt);
+            return;
+        }
+        // 開いた後の CLOSED = 張り直しが非2xx（grant 失効／サーバ再起動／混雑）→ 復旧経路へ。
+        // 描き直しが張る次の接続も断られたら、上の「一度も開かずに」に入る（描き直しは 1 回で止まる）。
         // ★先に stopLiveSync() で stale な es を破棄してから onAuthLost() を呼ぶ。こうすると:
         //   ・真の認証失効: onAuthLost→route()→再取得 401→api() が #/pair へ（従来どおり）。
         //   ・非認証の恒久 fail（例: サーバ再起動中に再接続が非2xx）: route()→再取得 200→
         //     startLiveSync が es=null を見て新規接続を張り直す。破棄せず onAuthLost を
         //     呼ぶと、stale es が残り idempotent guard（同一 uuid で return）に阻まれ再購読が
         //     スキップされ「ライブ同期が無音で死ぬ」ため、必ず先に破棄する。
-        if (es && es.readyState === EventSource.CLOSED) {
-            const cb = handlers.onAuthLost;
-            stopLiveSync();
-            // G23 (#9/#10): 恒久 fail の原因が短命トークンの期限切れである可能性があるため捨てる。
-            // 次回の startLiveSync が再交換する（取れなければ張らずに後で試す）。
-            invalidateSessionToken();
-            cb();
-        }
+        const cb = handlers.onAuthLost;
+        stopLiveSync();
+        // G23 (#9/#10): 恒久 fail の原因が短命トークンの期限切れである可能性があるため捨てる。
+        // 次回の startLiveSync が再交換する（取れなければ張らずに後で試す）。
+        invalidateSessionToken();
+        cb();
     };
 }
 

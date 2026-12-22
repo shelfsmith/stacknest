@@ -48,7 +48,9 @@ globalThis.EventSource = FakeEventSource;
 // 交換の応答を切り替える（null = 失敗の応答）。
 let sessionReply = null;
 let exchangeCount = 0;
+let libraryReply = null;   // 書庫の画面の試験が、/libraries/... の応答を差し込む
 globalThis.fetch = async (url) => {
+    if (libraryReply && url.startsWith("/api/v1/libraries/")) return libraryReply(url);
     if (url === "/api/v1/session") {
         exchangeCount += 1;
         if (!sessionReply) return { ok: false, json: async () => ({}) };
@@ -89,6 +91,7 @@ beforeEach(() => {
     sources.length = 0;
     sessionReply = null;
     exchangeCount = 0;
+    libraryReply = null;
     doc.visibilityState = "hidden";
 });
 
@@ -217,6 +220,7 @@ test("張った接続が閉じた後の張り直しも短命の鍵だけを使�
     assert.equal(sources.length, 1);
 
     // 共有サーバが再起動して短命の鍵が無効になり、接続が閉じる。onAuthLost は 1 回（route() へ）。
+    sources[0].onopen();
     sessionReply = null;
     sources[0].readyState = FakeEventSource.CLOSED;
     sources[0].onerror();
@@ -246,6 +250,7 @@ test("セッションの鍵が効かなくなって閉じたら、交換し直�
     assert.equal(sources[0].url, "/api/v1/events?token=SESS-OLD");
     assert.equal(exchangeCount, 1);
 
+    sources[0].onopen();
     sessionReply = "SESS-NEW";
     sources[0].readyState = FakeEventSource.CLOSED;
     sources[0].onerror();
@@ -302,4 +307,242 @@ test("タブが隠れている間は間隔のタイマーを置かず、見え�
     assert.equal(exchangeCount, 2);
     assert.equal(sources.length, 1);
     assert.equal(sources[0].url, "/api/v1/events?token=SESS-L");
+});
+
+// --- 接続の閉じ方ごとの動き ---
+
+/// ブラウザが張り直しをあきらめた閉じ方（2xx でない応答）。
+function failClosed(source) {
+    source.readyState = FakeEventSource.CLOSED;
+    source.onerror();
+}
+
+test("一度も開かずに閉じたら onAuthLost を呼ばず、鍵を捨てて 30 秒後に 1 回だけ試す", async () => {
+    doc.visibilityState = "visible";
+    sessionReply = "SESS-1";
+    const { calls, h } = handlers();
+    await live.startLiveSync("U1", h);
+    failClosed(sources[0]);
+    await flush();
+    assert.equal(calls.authLost, 0);
+    assert.equal(api.currentSessionToken(), null);
+    assert.equal(sources.length, 1, "間を置かずに張り直さない");
+
+    sessionReply = "SESS-2";
+    mock.timers.tick(live.LIVE_SYNC_RETRY_MS - 1);
+    await flush();
+    assert.equal(sources.length, 1);
+    assert.equal(exchangeCount, 1);
+    mock.timers.tick(1);
+    await flush();
+    assert.equal(sources.length, 2);
+    assert.equal(sources[1].url, "/api/v1/events?token=SESS-2");
+    assert.equal(calls.authLost, 0);
+});
+
+test("一度も開かずに閉じた後、タブが見えたら 30 秒を待たずに 1 回だけ試す", async () => {
+    sessionReply = "SESS-1";
+    const { calls, h } = handlers();
+    await live.startLiveSync("U1", h);
+    failClosed(sources[0]);
+    mock.timers.tick(live.LIVE_SYNC_RETRY_MS * 3);
+    await flush();
+    assert.equal(sources.length, 1, "隠れている間は試さない");
+    setVisible(true);
+    setVisible(true);
+    await flush();
+    assert.equal(sources.length, 2);
+    mock.timers.tick(live.LIVE_SYNC_RETRY_MS * 3);
+    await flush();
+    assert.equal(sources.length, 2);
+    assert.equal(calls.authLost, 0);
+});
+
+test("再試行の接続も開かずに閉じたら、onAuthLost を呼ばずにまた後で試し、開いたら 1 回読み直す", async () => {
+    doc.visibilityState = "visible";
+    sessionReply = "SESS-1";
+    const { calls, h } = handlers();
+    await live.startLiveSync("U1", h);
+    failClosed(sources[0]);
+    for (let i = 1; i <= 3; i++) {
+        mock.timers.tick(live.LIVE_SYNC_RETRY_MS);
+        await flush();
+        assert.equal(sources.length, i + 1);
+        if (i < 3) failClosed(sources[i]);
+        assert.equal(calls.authLost, 0);
+    }
+    assert.equal(calls.reload, 0);
+    sources[3].onopen();
+    mock.timers.tick(500);
+    assert.equal(calls.reload, 1);
+});
+
+test("一度も開かずに閉じた後に stopLiveSync したら、再試行しない", async () => {
+    doc.visibilityState = "visible";
+    sessionReply = "SESS-1";
+    const { h } = handlers();
+    await live.startLiveSync("U1", h);
+    failClosed(sources[0]);
+    live.stopLiveSync();
+    mock.timers.tick(live.LIVE_SYNC_RETRY_MS);
+    setVisible(true);
+    await flush();
+    assert.equal(sources.length, 1);
+});
+
+test("サーバが流れを終えたらブラウザの張り直しに任せ、開き直したら 1 回読み直す", async () => {
+    sessionReply = "SESS-1";
+    const { calls, h } = handlers();
+    await live.startLiveSync("U1", h);
+    sources[0].onopen();
+    sources[0].readyState = FakeEventSource.CONNECTING;
+    sources[0].onerror();
+    assert.equal(sources[0].closed, false);
+    assert.equal(calls.authLost, 0);
+    assert.equal(calls.reload, 0);
+    sources[0].readyState = FakeEventSource.OPEN;
+    sources[0].onopen();
+    mock.timers.tick(500);
+    assert.equal(calls.reload, 1);
+    assert.equal(sources.length, 1);
+    assert.equal(exchangeCount, 1);
+});
+
+test("流れが終わった後の張り直しが断られたら onAuthLost は 1 回だけで、次も断られたら後で試す", async () => {
+    doc.visibilityState = "visible";
+    sessionReply = "SESS-1";
+    const { calls, h } = handlers();
+    // 描き直し（route）が同じ書庫で startLiveSync を呼ぶところまでつなぐ。
+    const h2 = { ...h, onAuthLost: () => { h.onAuthLost(); live.startLiveSync("U1", h2); } };
+    await live.startLiveSync("U1", h2);
+    sources[0].onopen();
+    sources[0].readyState = FakeEventSource.CONNECTING;
+    sources[0].onerror();
+    failClosed(sources[0]);
+    await flush();
+    assert.equal(calls.authLost, 1);
+    assert.equal(sources.length, 2);
+
+    failClosed(sources[1]);
+    await flush();
+    assert.equal(calls.authLost, 1, "開かなかった接続では描き直さない");
+    assert.equal(sources.length, 2);
+
+    mock.timers.tick(live.LIVE_SYNC_RETRY_MS);
+    await flush();
+    assert.equal(sources.length, 3);
+    sources[2].onopen();
+    mock.timers.tick(500);
+    assert.equal(calls.reload, 1);
+});
+
+// --- 時間切れの列とライブ同期（renderBooks の配線） ---
+
+globalThis.window = globalThis.window || {
+    matchMedia: () => ({ matches: false }), addEventListener() {}, removeEventListener() {}, scrollTo() {}, scrollY: 0,
+};
+doc.querySelector = () => null;
+const books = await import("../Sources/LibraryServer/Resources/web/books.js");
+
+function fakeNode(tag, attrs = {}, children = []) {
+    const node = {
+        tag, attrs, dataset: {}, children: [].concat(children).filter(Boolean),
+        value: attrs.value, textContent: attrs.text || "",
+        append(...c) { node.children.push(...c); },
+        remove() { node.removed = true; },
+        setAttribute() {}, addEventListener() {},
+    };
+    return node;
+}
+doc.createElementNS = (_ns, tag) => fakeNode(tag);
+
+function allText(node) {
+    if (typeof node === "string") return node;
+    if (node.removed) return "";
+    return [node.textContent, ...node.children.map(allText)].join("|");
+}
+
+const TIMED_OUT = { status: 400, body: { error: { code: "search_timed_out", message: "時間切れの文" } } };
+const BUSY = { status: 503, body: { error: { code: "busy", message: "<b>混雑の文</b>" } } };
+
+/// 列の画面。列の応答は facets にためて、試験が好きな順で返す。
+function columnScreen() {
+    localStorage.setItem("stacknest.books.view", "column");
+    sessionReply = "SESS-COL";
+    const facets = [];
+    const reply = ({ status, body }) => ({ ok: status === 200, status, json: async () => body });
+    libraryReply = (url) => {
+        if (!url.includes("/facets/")) return reply({ status: 200, body: { items: [], total: 0 } });
+        return new Promise((resolve) => facets.push((r) => resolve(reply(r))));
+    };
+    let root = null;
+    const deps = { el: fakeNode, render: (_title, node) => { root = node; }, route: () => {} };
+    return {
+        facets,
+        text: () => allText(root),
+        draw: async (q, uuid = "U1") => {
+            location.hash = `#/lib/${uuid}?q=${q}`;
+            await books.renderBooks(uuid, { q }, deps);
+            await flush();
+        },
+    };
+}
+const openCount = () => sources.filter((s) => !s.closed).length;
+
+test("列が時間切れになったらライブ同期を止め、同じ書庫・同じ検索語の描き直しでは始めない", async () => {
+    const screen = columnScreen();
+    await screen.draw("slow-a");
+    assert.equal(openCount(), 1);
+    screen.facets[0](TIMED_OUT);
+    await flush();
+    assert.equal(openCount(), 0);
+    assert.ok(screen.text().includes("時間切れの文"));
+
+    await screen.draw("slow-a");
+    assert.equal(openCount(), 0);
+
+    await screen.draw("other-a");
+    assert.equal(openCount(), 1, "検索語を変えると始まる");
+});
+
+test("時間切れは書庫ごとに覚え、別の書庫の同じ検索語では始まる", async () => {
+    const screen = columnScreen();
+    await screen.draw("slow-b");
+    screen.facets[0](TIMED_OUT);
+    await flush();
+    assert.equal(openCount(), 0);
+    await screen.draw("slow-b", "U2");
+    assert.equal(openCount(), 1);
+});
+
+test("古い画面の列の時間切れが後から届いても、新しい検索語のライブ同期を止めない", async () => {
+    const screen = columnScreen();
+    await screen.draw("slow-c");
+    await screen.draw("new-c");
+    screen.facets[0](TIMED_OUT);
+    await flush();
+    assert.equal(openCount(), 1);
+    await screen.draw("new-c");
+    assert.equal(openCount(), 1);
+});
+
+test("古い画面の列の時間切れが、今の検索語の時間切れの記憶を消さない", async () => {
+    const screen = columnScreen();
+    await screen.draw("slow-d");
+    await screen.draw("slow-e");
+    screen.facets[3](TIMED_OUT);
+    await flush();
+    screen.facets[0](TIMED_OUT);
+    await flush();
+    await screen.draw("slow-e");
+    assert.equal(openCount(), 0);
+});
+
+test("列が混雑で断られたら、サーバの文を文字のまま出し、ライブ同期は続ける", async () => {
+    const screen = columnScreen();
+    await screen.draw("busy");
+    screen.facets[0](BUSY);
+    await flush();
+    assert.ok(screen.text().includes("<b>混雑の文</b>"));
+    assert.equal(openCount(), 1);
 });

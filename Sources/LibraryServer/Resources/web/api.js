@@ -109,20 +109,23 @@ export async function api(path, { libraryUUID, ...options } = {}) {
 /// code を Error に載せる。本文が読めない・形が違うときは今のまま「HTTP nnn」。
 export async function apiJSON(path, opts = {}) {
     const res = await api(path, opts);
-    if (!res.ok) {
-        const err = new Error(`HTTP ${res.status}`);
-        err.status = res.status;
-        try {
-            const body = await res.json();
-            const info = body && typeof body === "object" ? body.error : null;
-            if (info && typeof info === "object") {
-                if (typeof info.message === "string" && info.message) err.message = info.message;
-                if (typeof info.code === "string" && info.code) err.code = info.code;
-            }
-        } catch (_) { /* not JSON: keep "HTTP nnn" */ }
-        throw err;
-    }
+    if (!res.ok) throw await responseError(res);
     return res.json();
+}
+
+/// 失敗の応答から Error を組む（apiJSON の説明のとおり）。
+export async function responseError(res) {
+    const err = new Error(`HTTP ${res.status}`);
+    err.status = res.status;
+    try {
+        const body = await res.json();
+        const info = body && typeof body === "object" ? body.error : null;
+        if (info && typeof info === "object") {
+            if (typeof info.message === "string" && info.message) err.message = info.message;
+            if (typeof info.code === "string" && info.code) err.code = info.code;
+        }
+    } catch (_) { /* not JSON: keep "HTTP nnn" */ }
+    return err;
 }
 
 /// G76: 検索の文字列が原因の 400（正規表現の検索のエラー）を表す code。
@@ -135,6 +138,11 @@ const SEARCH_ERROR_CODES = new Set([
 /// そうなら e.message をそのまま利用者に見せてよい（サーバが訳済み）。
 export function isSearchError(e) {
     return !!e && e.status === 400 && SEARCH_ERROR_CODES.has(e.code);
+}
+
+/// サーバが混み合って断ったか（503 かつ `busy`）。e.message はサーバが訳した文なので、そのまま見せてよい。
+export function isBusyError(e) {
+    return !!e && e.status === 503 && e.code === "busy";
 }
 
 /// ライブラリ一覧。

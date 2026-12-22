@@ -2,7 +2,7 @@
 // StackNest Web — books ブラウズ（list/grid・ページ切替・検索・ソート・表紙・詳細モーダル）。
 // 状態は URL（#/lib/<uuid>?page=&q=&sort=）に反映し、表示モード/per/sort は localStorage に記憶する。
 
-import { api, apiJSON, browseParam, fetchFacet, fetchManifest, isSearchError } from "./api.js";
+import { api, apiJSON, browseParam, fetchFacet, fetchManifest, isBusyError, isSearchError, responseError } from "./api.js";
 import { CoverCache, CoverLoader } from "./cover-loader.js";
 import { registerResetHook } from "./session-reset.js";
 import { startLiveSync, stopLiveSync } from "./livesync.js";
@@ -294,8 +294,9 @@ export async function loadBooksPage(uuid, params) {
 /// G76: ファセットの列の取得に失敗したとき、列に出す文（出さないなら null）。
 /// 列は上の列の選択だけで探すので、一覧（全部の選択）は取れても列だけ検索のエラー（時間切れ等）に
 /// なることがある。検索のエラーはサーバの文を出す。ただし同じ文が検索欄の下に出ていれば（shownSearchError）
-/// 二重に出さない。検索以外の失敗は今までどおり「読み込み失敗」。
+/// 二重に出さない。混雑の断りもサーバの文を出す。ほかの失敗は今までどおり「読み込み失敗」。
 export function facetErrorText(e, shownSearchError) {
+    if (isBusyError(e)) return e.message;
     if (!isSearchError(e)) return t("読み込み失敗");
     if (shownSearchError && e.message === shownSearchError) return null;
     return e.message;
@@ -318,8 +319,33 @@ export function hashGuard(getHash = () => location.hash, startHash = getHash()) 
 
 /// G76: この検索の結果のあとライブ同期を続けてよいか。打ち切り（search_timed_out）のときは
 /// 変更の通知のたびに同じ重い検索をかけ直さないよう、文字が変わるまで止める。
-export function keepsLiveSync(searchErrorCode) {
-    return searchErrorCode !== "search_timed_out";
+/// 列が打ち切られたとき（facetTimedOut）も同じ。
+export function keepsLiveSync(searchErrorCode, facetTimedOut = false) {
+    return searchErrorCode !== "search_timed_out" && !facetTimedOut;
+}
+
+// 今描いている画面の書庫と検索語、その列が打ち切られたか。書庫か検索語が変わると忘れる。
+let facetSearch = { uuid: null, q: null, timedOut: false };
+registerResetHook(() => { facetSearch = { uuid: null, q: null, timedOut: false }; });
+
+/// 画面を描くときに呼ぶ。同じ書庫・同じ検索語の列が、前に打ち切られていれば true。
+function enterFacetSearch(uuid, q) {
+    if (facetSearch.uuid !== uuid || facetSearch.q !== q) facetSearch = { uuid, q, timedOut: false };
+    return facetSearch.timedOut;
+}
+
+/// 列の取得が失敗したときに呼ぶ。uuid・q はその列を頼んだ画面のもの。打ち切りならライブ同期を止める。
+/// 今の画面と書庫か検索語が違えば、前の画面の遅れた失敗なので何もしない。
+function noteFacetFailure(uuid, q, e) {
+    if (!isSearchError(e) || e.code !== "search_timed_out") return;
+    if (facetSearch.uuid !== uuid || facetSearch.q !== q) return;
+    facetSearch.timedOut = true;
+    stopLiveSync();
+}
+
+/// 無限スクロールの続きが取れなかったときの文。混雑の断りはサーバの文を出す（どちらもタップで再試行できる）。
+export function nextPageErrorText(e) {
+    return isBusyError(e) ? e.message : t("読み込みに失敗しました。タップで再試行");
 }
 
 /// G76: 描き直しの前に、フォーカス中の検索欄の文字とキャレットを控える。
@@ -353,7 +379,7 @@ export function carrySearchInput(state, input) {
 /// ライブラリの画面への route（app.js の renderLib）。route がこの画面を解いた時点の hash と検索欄を
 /// **最初に**控える（スケルトンの描画・鍵の確かめ（per=1）の待ちより前。その待ちの間に打った文字を
 /// 「取得の間に打った」と数え、描き直しで消さないため。searchCarryPlan）。新しく入るときはスケルトンを出し、
-/// 403 は解錠（onLocked）、404 は配信停止（onUnshared）、ほかの失敗は投げる。
+/// 403 は解錠（onLocked）、404 は配信停止（onUnshared）、ほかの失敗はサーバの文を載せて投げる。
 /// deps: { doc, getHash, isFreshEntry, showSkeleton, probe, onLocked, onUnshared, renderBooks }。
 /// renderBooks(uuid, query, routeHash, searchStart) を呼ぶ。
 export async function openLibraryRoute(uuid, query, deps) {
@@ -363,7 +389,7 @@ export async function openLibraryRoute(uuid, query, deps) {
     const res = await deps.probe();
     if (res.status === 403) return deps.onLocked();
     if (res.status === 404) return deps.onUnshared();
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw await responseError(res);
     return deps.renderBooks(uuid, query, routeHash, searchStart);
 }
 
@@ -666,7 +692,7 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash,
     coverLoader.cancelAll();
     // G76: 検索の打ち切りのあとは、同じ重い検索を通知のたびにかけ直さないようライブ同期を止める。
     // 文字を直して検索し直すと、次の描画でまた始まる。
-    if (keepsLiveSync(searchErrorCode)) {
+    if (keepsLiveSync(searchErrorCode, enterFacetSearch(uuid, q))) {
         startLiveSync(uuid, {
             // G76 (smoke 4-3): 今の画面の検索欄が IME 変換中なら描き直さず、欄に保留の印を付ける。
             // 印はその欄の compositionend → デバウンスの後（settledSearchAction）で解く。
@@ -937,7 +963,7 @@ function setupInfiniteScroll(root, container, deps, state) {
         } catch (e) {
             // エラー時は停止し、タップで再試行できるようにする。
             removeSkeletonNodes(skeletonNodes);
-            status.textContent = t("読み込みに失敗しました。タップで再試行");
+            status.textContent = nextPageErrorText(e);
             status.classList.add("inf-error");
             status.onclick = () => { status.onclick = null; loadNext(); };
         } finally {
@@ -1120,6 +1146,7 @@ function buildFacetColumn(uuid, columnIdx, { sel, q, deps, onPick, searchError =
             }
         })
         .catch((e) => {
+            noteFacetFailure(uuid, q, e);
             // G76: 検索のエラーは、同じ文が検索欄の下に出ていれば列には出さない。一覧は取れて
             // 列だけ失敗した（上の列の選択だけで広く探して時間切れ等）ときは列にサーバの文を出す。
             showFacetError(loading, e, searchError);

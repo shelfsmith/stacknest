@@ -178,6 +178,8 @@ test("keepsLiveSync: 検索の打ち切りのときだけライブ同期を止�
     assert.equal(books.keepsLiveSync(null), true);
     assert.equal(books.keepsLiveSync("invalid_pattern"), true);
     assert.equal(books.keepsLiveSync("search_timed_out"), false);
+    assert.equal(books.keepsLiveSync(null, false), true);
+    assert.equal(books.keepsLiveSync(null, true), false);
 });
 
 // --- Codex review of 0.18.2 (P2): 履歴の移動（戻る）で、行き先の検索語を前の語で上書きしない ---
@@ -389,4 +391,38 @@ test("openLibraryRoute: 新しく入るときはスケルトンを出す・403 �
     assert.equal(unshared, 1);
     await assert.rejects(books.openLibraryRoute("U", {}, { ...base, showSkeleton: () => {},
         probe: async () => ({ ok: false, status: 500 }), onLocked: () => {}, onUnshared: () => {} }), /HTTP 500/);
+});
+
+// --- 混雑の断り（503 busy）はサーバの文をそのまま出す ---
+
+const BUSY_BODY = { error: { message: "サーバが混み合っています。", code: "busy" } };
+
+test("loadBooksPage: 混雑の断りはサーバの文と code を載せて投げる", async () => {
+    stubFetch(503, BUSY_BODY);
+    await assert.rejects(books.loadBooksPage("U", PARAMS), (e) =>
+        e.status === 503 && e.code === "busy" && e.message === "サーバが混み合っています。");
+});
+
+test("openLibraryRoute: 描く前の確かめが混雑で断られても、サーバの文を載せて投げる", async () => {
+    await assert.rejects(books.openLibraryRoute("U", {}, {
+        doc: screenWith(null), getHash: () => "#/lib/U", isFreshEntry: () => false, showSkeleton: () => {},
+        probe: async () => ({ ok: false, status: 503, json: async () => BUSY_BODY }),
+        onLocked: () => assert.fail("not locked"), onUnshared: () => assert.fail("not unshared"),
+        renderBooks: () => assert.fail("must not render"),
+    }), (e) => e.status === 503 && e.code === "busy" && e.message === "サーバが混み合っています。");
+});
+
+test("isBusyError: 503 かつ busy だけを混雑とみなす", () => {
+    const make = (status, code) => Object.assign(new Error("m"), { status, code });
+    assert.equal(api.isBusyError(make(503, "busy")), true);
+    assert.equal(api.isBusyError(make(503)), false);
+    assert.equal(api.isBusyError(make(400, "busy")), false);
+    assert.equal(api.isBusyError(null), false);
+});
+
+test("nextPageErrorText: 続きの取得は、混雑ならサーバの文・ほかは今までの文", async () => {
+    const { t } = await import("../Sources/LibraryServer/Resources/web/i18n.js");
+    const busy = Object.assign(new Error("混雑の文"), { status: 503, code: "busy" });
+    assert.equal(books.nextPageErrorText(busy), "混雑の文");
+    assert.equal(books.nextPageErrorText(new Error("HTTP 500")), t("読み込みに失敗しました。タップで再試行"));
 });
