@@ -224,25 +224,32 @@ struct CoverImageEndpointTests {
         #expect(try fixture.db.fetchBook(id: 1)?.coverImageName == before)
     }
 
-    /// 画素数は見出しだけで確かめる。多すぎる画像は並ばず・解かずに断り、表紙は変わらない。
-    @Test func tooManyPixelsAreRefusedFromTheHeader() async throws {
-        let fixture = try TestLibraryFixture(name: "CoverImgPixels", bookCount: 1)
-        defer { fixture.cleanup() }
-        let lib = fixture.servedLibrary()
-        let over = try CoverSpecimen.headerOnly(width: 10_001, height: 10_000)
+    /// 画像の枠は 1 つ、待ち時間は 0、画素数の上限は `coverPixels` の口。
+    private func makeApp(_ lib: ServedLibrary, coverPixels: Int) -> (some ApplicationProtocol, RequestLoadControl) {
         var limits = RequestLimits()
         limits.maxWait = .zero
         limits.imageWorkers = 1
+        limits.coverPixels = coverPixels
         let control = RequestLoadControl(limits: limits)
         let app = LibraryServerCore(config: .init(port: 0, token: "R", editToken: "W"),
                                     dataSource: StaticLibraryDataSource(libraries: [lib]),
                                     loadControl: control).buildApplication()
+        return (app, control)
+    }
+
+    /// 画素数は見出しだけで確かめる。多すぎる画像は並ばず・解かずに断り、表紙は変わらない。
+    @Test func tooManyPixelsAreRefusedBeforeDecoding() async throws {
+        let fixture = try TestLibraryFixture(name: "CoverImgPixels", bookCount: 1)
+        defer { fixture.cleanup() }
+        let lib = fixture.servedLibrary()
+        let image = try CoverSpecimen.jpeg(width: 16, height: 16)
+        let (app, control) = makeApp(lib, coverPixels: 255)
         let headers: HTTPFields = [.authorization: "Bearer W", .contentType: "image/jpeg", .acceptLanguage: "en"]
         try await app.test(.router) { client in
             // The only slot is taken, so nothing could be decoded here.
             try await control.images.withSlot(lane: "images", principal: "holder", deadline: .now) {
                 try await client.execute(uri: "/api/v1/libraries/\(lib.uuid)/books/1/cover-image", method: .put,
-                                         headers: headers, body: .init(bytes: over)) { response in
+                                         headers: headers, body: .init(bytes: image)) { response in
                     #expect(response.status == .contentTooLarge)
                     #expect(response.headers[.retryAfter] == nil)
                     let body = try JSONDecoder().decode(SearchQueryErrorBody.self, from: Data(buffer: response.body))
@@ -255,13 +262,44 @@ struct CoverImageEndpointTests {
         #expect(try fixture.db.fetchBook(id: 1)?.coverImageName == nil)
     }
 
-    /// ちょうど上限の画素数は、画素数では断らない。
-    @Test func pixelsAtTheLimitAreNotRefused() async throws {
+    /// ちょうど上限の画素数は通り、表紙が書かれる。
+    @Test func pixelsAtTheLimitAreAccepted() async throws {
         let fixture = try TestLibraryFixture(name: "CoverImgLimit", bookCount: 1)
         defer { fixture.cleanup() }
         let lib = fixture.servedLibrary()
-        let exact = try CoverSpecimen.headerOnly(width: 10_000, height: 10_000)
-        #expect(CoverJPEG.pixelCount(of: exact) == RequestLimits().coverPixels)
-        #expect(try await putCover(makeApp(lib), lib: lib, bookID: 1, body: exact) != .contentTooLarge)
+        let (app, _) = makeApp(lib, coverPixels: 256)
+        let status = try await putCover(app, lib: lib, bookID: 1, body: try CoverSpecimen.jpeg(width: 16, height: 16))
+        #expect(status == .ok)
+        #expect(Array(try storedCover(lib, bookID: 1).prefix(3)) == [0xFF, 0xD8, 0xFF])
+        #expect(try fixture.db.fetchBook(id: 1)?.coverImageName == "@external")
+    }
+
+    /// PDF は画素数を読めないので、描けるものでも、並ばず・解かずに 400 で断る。表紙も行も変わらない。
+    @Test func pdfIsRefusedBeforeDecoding() async throws {
+        let fixture = try TestLibraryFixture(name: "CoverImgPDF", bookCount: 1)
+        defer { fixture.cleanup() }
+        try fixture.addLargeCover(bookID: 1)
+        let lib = fixture.servedLibrary()
+        let cover = try storedCover(lib, bookID: 1)
+        let row = try fixture.db.fetchBook(id: 1)
+
+        let pdf = NSMutableData()
+        var page = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let consumer = try #require(CGDataConsumer(data: pdf))
+        let context = try #require(CGContext(consumer: consumer, mediaBox: &page, nil))
+        context.beginPDFPage(nil)
+        context.fill(CGRect(x: 10, y: 10, width: 50, height: 50))
+        context.endPDFPage()
+        context.closePDF()
+        #expect(CoverJPEG.fromImageData(pdf as Data, maxPixelSize: 100) != nil, "the page can be drawn")
+
+        let (app, control) = makeApp(lib, coverPixels: RequestLimits().coverPixels)
+        // The only slot is taken, so nothing could be decoded here.
+        let status = try await control.images.withSlot(lane: "images", principal: "holder", deadline: .now) {
+            try await putCover(app, lib: lib, bookID: 1, body: pdf as Data)
+        }
+        #expect(status == .badRequest)
+        #expect(try storedCover(lib, bookID: 1) == cover)
+        #expect(try fixture.db.fetchBook(id: 1) == row)
     }
 }

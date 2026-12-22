@@ -268,6 +268,56 @@ struct ImageQueueEndpointTests {
         }
     }
 
+    /// `call` を 1 本流し、本に触る所で止まるたびに枠が埋まっていることを確かめて、止まった所を順に返す。
+    private func stopsInsideTheSlot(_ name: String, _ call: (Int) -> Call) async throws -> [StoppingContent.Point] {
+        let fx = try TestLibraryFixture(name: name, bookCount: 0); defer { fx.cleanup() }
+        let id = try makeBook(fx)
+        let lib = fx.servedLibrary()
+        let control = makeControl(maxWait: .zero)
+        let (stops, reached) = AsyncStream.makeStream(of: StoppingContent.Stop.self)
+        var config = LibraryServerConfig(port: 0, token: "R", editToken: "W")
+        config.makeContent = { _, _ in StoppingContent(opening: reached) }
+        let core = LibraryServerCore(config: config, dataSource: StaticLibraryDataSource(libraries: [lib]), loadControl: control)
+        let request = call(id)
+        return try await core.buildApplication().test(.router) { client in
+            async let response = {
+                defer { reached.finish() }
+                return try await execute(client, lib, request)
+            }()
+            var points: [StoppingContent.Point] = []
+            for await stop in stops {
+                #expect(await control.images.lanes[Self.lane]?.running == 1, "\(stop.point)")
+                points.append(stop.point)
+                stop.resume()
+            }
+            let status = try await response.status
+            #expect(status == .ok)
+            return points
+        }
+    }
+
+    @Test func manifestReadsTheBookInsideTheSlot() async throws {
+        let points = try await stopsInsideTheSlot("IQ-STOP-MANIFEST") { Call(path: "books/\($0)/manifest?pageNames=1") }
+        #expect(points == [.open, .pageCount, .pageNames, .damageNote])
+    }
+
+    @Test func pageReadsTheBookInsideTheSlot() async throws {
+        let points = try await stopsInsideTheSlot("IQ-STOP-PAGE") { Call(path: "books/\($0)/pages/0") }
+        #expect(points == [.open, .imageData])
+    }
+
+    @Test func progressReadsTheBookInsideTheSlot() async throws {
+        let points = try await stopsInsideTheSlot("IQ-STOP-PROGRESS") { progress($0, 0) }
+        #expect(points == [.open, .damageNote])
+    }
+
+    @Test func pageLayoutReadsTheBookInsideTheSlot() async throws {
+        let points = try await stopsInsideTheSlot("IQ-STOP-LAYOUT") {
+            Call(path: "books/\($0)/page-layout", method: .post, token: "W", json: #"{"page": 1, "mode": 1}"#)
+        }
+        #expect(points == [.open, .pageCount])
+    }
+
     /// 上限で手放された本も、次のページを頼めば開き直す。
     @Test func releasedBookIsReopenedForTheNextPage() async throws {
         let fx = try TestLibraryFixture(name: "IQ-REOPEN", bookCount: 0); defer { fx.cleanup() }
@@ -413,6 +463,37 @@ struct ImageQueueEndpointTests {
     }
 }
 
+/// 開く所と読み出す所のそれぞれで止まり、試験が進めるまで待つ 3 ページの本。
+private struct StoppingContent: BookContent {
+    enum Point { case open, pageCount, pageNames, damageNote, imageData }
+
+    struct Stop: Sendable {
+        let point: Point
+        let resume: @Sendable () -> Void
+    }
+
+    private let reached: AsyncStream<Stop>.Continuation
+
+    /// 開く処理は同期なので、スレッドごと止める。
+    init(opening reached: AsyncStream<Stop>.Continuation) {
+        self.reached = reached
+        let opened = DispatchSemaphore(value: 0)
+        reached.yield(Stop(point: .open) { opened.signal() })
+        opened.wait()
+    }
+
+    private func stop(at point: Point) async {
+        await withCheckedContinuation { continuation in
+            reached.yield(Stop(point: point) { continuation.resume() })
+        }
+    }
+
+    var pageCount: Int { get async throws { await stop(at: .pageCount); return 3 } }
+    var pageNames: [String]? { get async { await stop(at: .pageNames); return ["1", "2", "3"] } }
+    var damageNote: String? { get async { await stop(at: .damageNote); return nil } }
+    func imageData(at page: Int) async throws -> Data { await stop(at: .imageData); return Data([0xFF, 0xD8]) }
+}
+
 /// 表紙の差し替えの試験に使う画像。
 enum CoverSpecimen {
     static func jpeg(width: Int, height: Int) throws -> Data {
@@ -424,22 +505,5 @@ enum CoverSpecimen {
         CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
         try #require(CGImageDestinationFinalize(destination))
         return out as Data
-    }
-
-    /// 見出しの幅と高さだけを書き換えた小さな JPEG。画素数の割に短すぎるデータは ImageIO が
-    /// 見出しも読まないので、後ろに 0 を足しておく。
-    static func headerOnly(width: Int, height: Int) throws -> Data {
-        var bytes = [UInt8](try jpeg(width: 16, height: 16))
-        var index = 2
-        // Walk the segments up to the frame header (SOF0 or SOF2).
-        while index + 9 < bytes.count, bytes[index + 1] != 0xC0, bytes[index + 1] != 0xC2 {
-            index += 2 + Int(bytes[index + 2]) << 8 + Int(bytes[index + 3])
-        }
-        try #require(index + 9 < bytes.count)
-        bytes[index + 5] = UInt8(height >> 8)
-        bytes[index + 6] = UInt8(height & 0xFF)
-        bytes[index + 7] = UInt8(width >> 8)
-        bytes[index + 8] = UInt8(width & 0xFF)
-        return Data(bytes) + Data(count: 1_024 * 1_024)
     }
 }

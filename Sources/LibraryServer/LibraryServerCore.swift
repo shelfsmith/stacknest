@@ -21,6 +21,10 @@ public struct LibraryServerConfig: Sendable {
     public var editToken: String?
     /// 画像縮小器（既定は縮小しない Passthrough）。App は ImageIOTranscoder を注入する。
     public var transcoder: any ImageTranscoding
+    /// 本を開く処理。試験が、途中で止まれる本に差し替える。
+    var makeContent: @Sendable (String, UserExtensionMap) throws -> any BookContent = {
+        try BookContentFactory.make(path: $0, userExtensions: $1)
+    }
     /// 本ごと pageDirection が未設定のときの既定方向（アプリ起動時にスナップショット）。
     /// manifest エンドポイントが null を返さずに実効方向を返すために使う（4.1c）。
     public var defaultPageDirection: PageDirection
@@ -417,7 +421,7 @@ public struct LibraryServerCore: Sendable {
         let loadControl = loadControl ?? RequestLoadControl()
         self.loadControl = loadControl
         self.contentCache = BookContentCache(ttlSeconds: 300, maxEntries: loadControl.limits.openBooks,
-                                             userExtensions: config.userExtensions)
+                                             userExtensions: config.userExtensions, makeContent: config.makeContent)
         // G23 (#15): 施錠庫の bookChanged は bookID を落として配信する（蔵書数の概算が漏れるため）。
         // G62（spec §6.2）: 施錠は DB から読む（スナップショットの isLocked に頼らない）。読めなければ施錠として扱う。
         // G62b: 配信していない書庫のイベントは送らない（`.unserved`）。判定は `LibraryResolver.resolve` と
