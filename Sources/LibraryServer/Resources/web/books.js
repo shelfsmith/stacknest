@@ -852,8 +852,9 @@ export async function renderBooks(uuid, query, deps, routeHash = location.hash,
             title: display,
         }, icon ? [icon] : [label]);
         btn.addEventListener("click", () => {
-            // 切り替えが断られて前の表示が残っている間は、元の表示に戻す操作も受ける。
-            if (mode === view && mode === getView()) return;
+            // 切り替えが断られて前の表示が残っている間だけは、元の表示に戻す操作も受ける。
+            const kept = shownScreen === screen && screen.requestedQ !== null;
+            if (mode === view && !(kept && mode !== getView())) return;
             setView(mode);
             // 表示モードを切り替えたら browse（ファセット）選択と step を破棄して
             // page 1 から開始する（カラムのドリルダウンを list/grid に持ち越さない）。

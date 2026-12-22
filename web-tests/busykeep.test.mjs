@@ -338,6 +338,38 @@ async function showColumns() {
     assert.ok(app().includes("genre-value"));
 }
 
+test("別のタブが表示を変えても、選ばれている表示のボタンは何もしない", async () => {
+    await showColumns();
+    await go("#/lib/U1?g=genre-value&page=2");
+    const before = screen();
+    localStorage.setItem("stacknest.books.view", "grid");
+    calls = [];
+    byId.app.all("seg-btn")[2].click();
+    await flush();
+    assert.equal(location.hash, "#/lib/U1?g=genre-value&page=2");
+    assert.ok(screen() === before);
+    assert.deepEqual(calls, []);
+    assert.equal(localStorage.getItem("stacknest.books.view"), "grid");
+});
+
+test("表示の切り替えが断られて残した画面では、元の表示のボタンで戻せる", async () => {
+    await showColumns();
+    const before = screen();
+    answer = { list: BUSY };
+    byId.app.all("seg-btn")[0].click();
+    await flush();
+    assert.ok(screen() === before);
+    assert.equal(localStorage.getItem("stacknest.books.view"), "grid");
+    assert.equal(toasts().length, 1);
+    answer = {};
+    byId.app.all("seg-btn")[2].click();
+    await flush();
+    assert.equal(localStorage.getItem("stacknest.books.view"), "column");
+    assert.ok(screen() !== before);
+    assert.ok(app().includes("genre-value"));
+    assert.equal(toasts().length, 0);
+});
+
 test("列: 描き直しが混雑で断られても、同じ条件の値が出ていれば残す（続けて断られても）", async () => {
     await showColumns();
     answer = { facet: () => BUSY };
