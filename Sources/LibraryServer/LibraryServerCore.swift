@@ -414,8 +414,10 @@ public struct LibraryServerCore: Sendable {
                      "viewerRelay requires viewerTokenIssuer == .localEndpoint")
         self.config = config
         self.dataSource = dataSource
-        self.loadControl = loadControl ?? RequestLoadControl()
-        self.contentCache = BookContentCache(ttlSeconds: 300, userExtensions: config.userExtensions)
+        let loadControl = loadControl ?? RequestLoadControl()
+        self.loadControl = loadControl
+        self.contentCache = BookContentCache(ttlSeconds: 300, maxEntries: loadControl.limits.openBooks,
+                                             userExtensions: config.userExtensions)
         // G23 (#15): 施錠庫の bookChanged は bookID を落として配信する（蔵書数の概算が漏れるため）。
         // G62（spec §6.2）: 施錠は DB から読む（スナップショットの isLocked に頼らない）。読めなければ施錠として扱う。
         // G62b: 配信していない書庫のイベントは送らない（`.unserved`）。判定は `LibraryResolver.resolve` と
