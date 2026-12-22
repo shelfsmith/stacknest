@@ -2,6 +2,7 @@
 import json
 import sys
 import os
+import re
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -753,6 +754,54 @@ def test_rate_limited_error_is_english(monkeypatch, line):
 def test_other_http_errors_are_not_rewritten_as_rate_limited():
     stderr = "エラー: サーバが HTTP 500 を返しました。\n"
     assert cli._english_rate_limited(stderr) == stderr
+
+
+# --- Requests refused by a server limit are rewritten to English, keeping the limit in the message ---
+
+_LIMIT_LINES = [
+    ("busy", "サーバが混み合っています。少し待ってからやり直してください。",
+     "The server is busy. Wait a moment and try again."),
+    ("too_many_values", "絞り込みの値が多すぎます。", "Too many filter values."),
+    ("too_many_conditions", "スマート棚の条件が多すぎます（上限 37）。",
+     "Too many smart shelf conditions (limit: 37)."),
+    ("value_too_long", "文字が長すぎます（上限 1234 字）。",
+     "The text is too long (limit: 1234 characters)."),
+    ("too_many_shelves", "棚が多すぎます（上限 205）。", "Too many shelves (limit: 205)."),
+    ("scan_in_progress", "このライブラリのスキャンがすでに進んでいます。",
+     "A scan of this library is already running."),
+    ("image_too_large", "画像の画素数が多すぎます。", "The image has too many pixels."),
+]
+
+
+@pytest.mark.parametrize("code, ja, en", _LIMIT_LINES)
+@pytest.mark.parametrize("lang", ["ja", "en"])
+def test_limit_refusal_is_english(monkeypatch, code, ja, en, lang):
+    line = f"エラー: {ja} [{code}]\n" if lang == "ja" else f"Error: {en} [{code}]\n"
+    _fake_failing_run(monkeypatch, line)
+    with pytest.raises(cli.StacknestError) as e:
+        cli.list_books("M", query="x")
+    assert e.value.stderr == f"{en} [{code}]"
+
+
+def test_limit_refusal_without_the_expected_number_is_unchanged():
+    line = "エラー: 棚が多すぎます。 [too_many_shelves]\n"
+    assert cli._english_search_error(line) == line
+
+
+@pytest.mark.parametrize("code, ja, en", _LIMIT_LINES)
+def test_limit_refusal_per_id_line_is_english(code, ja, en):
+    stderr = f"エラー (id=7): {ja} [{code}]\nエラー (id=8): x\n"
+    assert cli._english_search_error(stderr) == f"Error (id=7): {en} [{code}]\nエラー (id=8): x\n"
+
+
+def test_limit_codes_match_the_server_list():
+    path = os.path.join(os.path.dirname(__file__), "..", "..", "Sources", "LibraryServerAPI", "RequestLimitCode.swift")
+    with open(path, encoding="utf-8") as f:
+        cases = re.findall(r'^\s*case (\w+)(?: = "(\w+)")?\s*$', f.read(), re.MULTILINE)
+    codes = [raw or name for name, raw in cases]
+    assert len(codes) == len(set(codes)) and codes
+    assert set(cli._LIMIT_ERRORS) == set(codes)
+    assert {code for code, _, _ in _LIMIT_LINES} == set(codes)
 
 
 # --- Option values travel as single `--opt=value` arguments; positionals follow `--` ---

@@ -131,6 +131,7 @@ public struct RemoteLibraryClient: Sendable {
             if Self.exceedsGeneralLimit(declaredLength: -1, receivedCount: data.count) {
                 throw RemoteClientError.responseTooLarge
             }
+            if let e = Self.limitError(from: data, response: http) { throw e }
             switch http.statusCode {
             case 200...299:
                 return (data, http)
@@ -188,6 +189,24 @@ public struct RemoteLibraryClient: Sendable {
               !body.error.message.isEmpty
         else { return nil }
         return .searchQuery(code: body.error.code, message: body.error.message)
+    }
+
+    /// `Retry-After` として信じる秒数の上限。
+    static let maxRetryAfterSeconds = 3_600
+
+    /// 上限の断り（`RequestLimitCode.statuses` の状態で、本文の code が既知）を読む。違えば nil。
+    static func limitError(from data: Data, response: HTTPURLResponse) -> RemoteClientError? {
+        guard RequestLimitCode.statuses.contains(response.statusCode),
+              let body = try? JSONDecoder().decode(SearchQueryErrorBody.self, from: data),
+              RequestLimitCode(rawValue: body.error.code) != nil,
+              !body.error.message.isEmpty
+        else { return nil }
+        // 秒数の形だけを読む。日時の形・負の数・長すぎる待ち（そのまま待つと `Task.sleep` が落ちうる）は、
+        // 見出しが無いものとして扱う。
+        let seconds = response.value(forHTTPHeaderField: "Retry-After")
+            .flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+            .flatMap { (0...maxRetryAfterSeconds).contains($0) ? TimeInterval($0) : nil }
+        return .limited(code: body.error.code, message: body.error.message, retryAfter: seconds)
     }
 
     private static func errorMessage(from data: Data) -> String? {
@@ -383,7 +402,7 @@ public struct RemoteLibraryClient: Sendable {
                                 onProgress: (@Sendable (Double) -> Void)?,
                                 shouldCancel: (@Sendable () -> Bool)?) async throws -> URL {
         let url = makeURL("libraries/\(libraryUUID)/books/\(bookID)/file")
-        // サーバは全ファイルをメモリに読んでから応答するため最初のバイトまで 10s を超え得る（上の非進捗版と同様）。
+        // サーバは小分けに送るが、原本が眠っている NAS などにあると、送り始めや途中で 10s を超えて止まり得る。
         let req = request(url, libraryToken: libraryToken, timeout: 120)
         let (bytes, response) = try await session.bytes(for: req)
         // URLSession は 4xx/5xx で throw しない。ステータスを検証しないとエラー本文を

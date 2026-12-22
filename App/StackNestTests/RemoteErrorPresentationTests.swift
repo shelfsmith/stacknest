@@ -2,6 +2,9 @@
 import Testing
 import Foundation
 @testable import StackNest
+import AppCore
+import LibraryServerAPI
+import LibraryStore
 import RemoteClient  // RemoteClientError は public なので @testable 不要
 
 /// G25e: App 層（`RemoteLibraryState`）のユニットテスト。
@@ -114,5 +117,308 @@ struct RemoteErrorPresentationTests {
         #expect(limited != forbidden)
         #expect(RemoteLibraryState.lockChangeFailureMessage(for: RemoteClientError.server(500), fallback: fallback) == fallback)
         #expect(RemoteLibraryState.lockChangeFailureMessage(for: CancellationError(), fallback: fallback) == fallback)
+    }
+}
+
+/// 決めた応答を順に返す URLProtocol（`<METHOD> <パスの末尾>` ごと。最後の応答は繰り返す）。
+/// 決めていない `GET …/books` は空の一覧を返す（一覧の取り直しが通り、前の赤い帯を消すところまで本物と同じにする）。
+final class RemoteRefusalStub: URLProtocol, @unchecked Sendable {
+    struct Reply: Sendable {
+        var status = 200
+        var headers: [String: String] = [:]
+        var body = Data()
+
+        static func refused(_ status: Int, code: String?, message: String, retryAfter: String? = nil) -> Reply {
+            var inner = ["message": message]
+            if let code { inner["code"] = code }
+            return Reply(status: status, headers: retryAfter.map { ["Retry-After": $0] } ?? [:],
+                         body: try! JSONEncoder().encode(["error": inner]))
+        }
+        static func json(_ value: some Encodable) -> Reply {
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            return Reply(body: try! encoder.encode(value))
+        }
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var replies: [String: [Reply]] = [:]
+    nonisolated(unsafe) private static var received: [(key: String, body: Data?)] = []
+
+    static func reset(_ replies: [String: [Reply]]) {
+        lock.withLock { Self.replies = replies; received = [] }
+    }
+    static func count(_ key: String) -> Int { lock.withLock { received.filter { matches($0.key, key) }.count } }
+    static func lastBody(_ key: String) -> Data? { lock.withLock { received.last { matches($0.key, key) }?.body } }
+
+    /// `received` は "GET /api/v1/…/books"、`key` は "GET /books"（メソッドと、パスの末尾）。
+    private static func matches(_ received: String, _ key: String) -> Bool {
+        let a = received.split(separator: " "), b = key.split(separator: " ")
+        return a[0] == b[0] && a[1].hasSuffix(b[1])
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let key = "\(request.httpMethod ?? "GET") \(request.url!.path)"
+        let body = Self.readBody(request)
+        let reply = Self.lock.withLock { () -> Reply in
+            Self.received.append((key, body))
+            guard let match = Self.replies.keys.first(where: { Self.matches(key, $0) }), var queue = Self.replies[match] else {
+                return key.hasPrefix("GET ") && key.hasSuffix("/books")
+                    ? .json(BookPageDTO(items: [], total: 0, page: 1, perPage: 100)) : Reply(status: 404)
+            }
+            let next = queue.count > 1 ? queue.removeFirst() : queue[0]
+            Self.replies[match] = queue
+            return next
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1",
+                                       headerFields: reply.headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: reply.body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+
+    private static func readBody(_ request: URLRequest) -> Data? {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let n = stream.read(&buffer, maxLength: buffer.count)
+            guard n > 0 else { return data }
+            data.append(buffer, count: n)
+        }
+    }
+}
+
+/// サーバが上限で断ったとき（code の付いた 400・409・413・503）に、画面にサーバの文が出ること。
+@MainActor
+@Suite("リモートの上限の断りの表示", .serialized)
+final class RemoteLimitPresentationTests {
+    /// 表示の設定は使い捨ての領域に書く（アプリの設定の領域に残さない）。
+    private let prefs = TemporaryDefaults("RemoteLimitPresentation")
+    private let reason = "サーバが付けた理由の文"
+
+    deinit { prefs.remove() }
+
+    private func makeState(_ replies: [String: [RemoteRefusalStub.Reply]]) -> RemoteLibraryState {
+        RemoteRefusalStub.reset(replies)
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [RemoteRefusalStub.self]
+        let s = RemoteLibraryState(
+            client: RemoteLibraryClient(baseURL: URL(string: "http://127.0.0.1:1/")!, deviceToken: "device",
+                                        session: URLSession(configuration: cfg)),
+            serverID: UUID(), libraryUUID: "LIB-\(UUID().uuidString)", libraryName: "テスト", locked: false,
+            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil),
+            prefs: RemoteBrowsePreferences(defaults: prefs.defaults))
+        s.tier = .admin
+        return s
+    }
+
+    private func refused(_ status: Int, _ code: RequestLimitCode) -> RemoteRefusalStub.Reply {
+        .refused(status, code: code.rawValue, message: reason)
+    }
+
+    private func waitFor(_ condition: () -> Bool) async {
+        for _ in 0..<2000 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    private func detail(id: Int, previous: BookPatchDTO?) -> BookDetailDTO {
+        BookDetailDTO(id: id, title: "T", author: nil, genre: nil, path: nil, dateAdded: Date(timeIntervalSince1970: 0),
+                      playDate: nil, bookType: 0, fileType: 0, pages: nil, lastPage: nil, rating: 0, unseen: false,
+                      keywordA: nil, keywordB: nil, keywordC: nil, neta: nil, memo: nil, series: nil, volume: nil,
+                      coverImageName: nil, coverCropRectJSON: nil, pageDirection: nil, previous: previous)
+    }
+
+    // MARK: 一覧
+
+    @Test("一覧が混雑で断られたらサーバの文を出す")
+    func listShowsTheReason() async {
+        let s = makeState(["GET /books": [refused(503, .busy)]])
+        await s.reload()
+        #expect(s.errorText == reason)
+    }
+
+    // MARK: 編集
+
+    @Test("1 冊の編集")
+    func singleEditShowsTheReason() async {
+        let s = makeState(["PATCH /books/1": [refused(400, .valueTooLong)]])
+        await s.applyRemotePatch(bookID: 1, patch: BookPatch(memo: "x"))
+        #expect(s.errorText == reason)
+    }
+
+    @Test("複数の編集: 終わりの一覧の取り直しの後も文が残る")
+    func batchEditShowsTheReason() async {
+        let s = makeState(["PATCH /books/1": [refused(400, .valueTooLong)], "PATCH /books/2": [refused(400, .valueTooLong)]])
+        s.startBatchEdit(ids: [1, 2], patch: BookPatch(memo: "x"))
+        await waitFor { s.editSummary != nil }
+        #expect(RemoteRefusalStub.count("GET /books") == 1)
+        #expect(s.errorText == reason)
+    }
+
+    @Test("複数の編集: 理由の付かない失敗は今までどおり要約だけ")
+    func batchEditWithoutAReasonShowsOnlyTheSummary() async {
+        let s = makeState(["PATCH /books/1": [.init(status: 500)]])
+        s.startBatchEdit(ids: [1], patch: BookPatch(memo: "x"))
+        await waitFor { s.editSummary != nil }
+        #expect(s.errorText == nil)
+    }
+
+    @Test("取り消し・やり直しが断られたとき")
+    func undoAndRedoShowTheReason() async {
+        var previous = BookPatchDTO()
+        previous.memo = "old"
+        let ok = RemoteRefusalStub.Reply.json(detail(id: 1, previous: previous))
+        let s = makeState(["PATCH /books/1": [ok, refused(400, .valueTooLong), ok, refused(400, .valueTooLong)]])
+        await s.applyRemotePatch(bookID: 1, patch: BookPatch(memo: "x"))
+        #expect(s.errorText == nil)
+        await s.undo()
+        #expect(s.errorText == reason)
+        #expect(s.canUndo)
+
+        await s.undo()
+        #expect(s.errorText == nil)
+        #expect(s.canRedo)
+        await s.redo()
+        #expect(s.errorText == reason)
+        #expect(s.canRedo)
+    }
+
+    // MARK: スタンプ・棚・走査
+
+    @Test("スタンプの適用と消去: 一覧の取り直しの後も文が残る")
+    func stampShowsTheReason() async {
+        let field = StampField.allCases[0]
+        for clear in [false, true] {
+            let s = makeState(["POST /books/stamp": [refused(400, .valueTooLong)]])
+            s.multiSelection = [1, 2]
+            if clear { s.clearStamp(field: field) } else { s.applyStamp(field: field, value: "x") }
+            await waitFor { s.errorText != nil }
+            #expect(RemoteRefusalStub.count("GET /books") == 1)
+            #expect(s.errorText == reason)
+        }
+    }
+
+    @Test("棚への追加・除外")
+    func shelfChangesShowTheReason() async {
+        let s = makeState(["POST /shelves/9/books": [refused(503, .busy)], "DELETE /shelves/9/books": [refused(503, .busy)]])
+        await s.addSelectionToShelf(9, ids: [1])
+        #expect(s.errorText == reason)
+        s.errorText = nil
+        await s.removeSelectionFromShelf(9, ids: [1])
+        #expect(s.errorText == reason)
+    }
+
+    @Test("重複の走査: すでに進んでいればサーバの文、ほかの失敗は今までの文")
+    func duplicateScanShowsTheReason() async {
+        let s = makeState(["POST /duplicates/scan": [refused(409, .scanInProgress), .init(status: 500)]])
+        #expect(await s.scanDuplicatesNow() == nil)
+        #expect(s.errorText == reason)
+        #expect(await s.scanDuplicatesNow() == nil)
+        #expect(s.errorText == String(localized: "重複スキャンに失敗しました"))
+    }
+
+    // MARK: 表紙
+
+    @Test("表紙: 画素数の 413 はサーバの文、code の無い 413 は 30MB の文")
+    func coverShowsTheReason() async {
+        let image = Data("image bytes".utf8)
+        let s = makeState(["PUT /books/1/cover-image": [refused(413, .imageTooLarge), .init(status: 413)]])
+        await s.setRemoteExternalCover(bookID: 1, imageData: image, cropJSON: nil)
+        #expect(s.errorText == reason)
+        await s.setRemoteExternalCover(bookID: 1, imageData: image, cropJSON: nil)
+        #expect(s.errorText == String(localized: "画像が大きすぎます（30MB まで）"))
+        #expect(RemoteRefusalStub.lastBody("PUT /books/1/cover-image") == image)
+    }
+
+    /// 送った中身だけを見る。成功させると共有の表紙キャッシュに触るので、応答は失敗にしておく。
+    @Test("表紙に PDF を渡すと、1 ページ目の画像を送る")
+    func pdfCoverIsSentAsAnImage() async throws {
+        let s = makeState(["PUT /books/1/cover-image": [.init(status: 500)]])
+        let pdf = SamplePDF.make()
+        await s.setRemoteExternalCover(bookID: 1, imageData: pdf, cropJSON: nil)
+        let sent = try #require(RemoteRefusalStub.lastBody("PUT /books/1/cover-image"))
+        #expect(sent != pdf)
+        #expect(CoverJPEG.pixelCount(of: sent) != nil)
+    }
+
+    @Test("描けない PDF は送らず、今までの失敗の文を出す")
+    func undrawablePDFCoverIsNotSent() async {
+        let s = makeState([:])
+        await s.setRemoteExternalCover(bookID: 1, imageData: SamplePDF.locked(), cropJSON: nil)
+        #expect(RemoteRefusalStub.count("PUT /books/1/cover-image") == 0)
+        #expect(s.errorText == String(localized: "表紙の更新に失敗しました"))
+    }
+
+    // MARK: 列（ブラウザ区画）
+
+    /// 差し込む待ち。頼まれた秒数を覚え、実時間では待たない。
+    private final class Waits: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [TimeInterval] = []
+        var seconds: [TimeInterval] { lock.withLock { stored } }
+        func add(_ s: TimeInterval) { lock.withLock { stored.append(s) } }
+    }
+
+    private func facetState(_ replies: [RemoteRefusalStub.Reply]) -> (RemoteLibraryState, Waits) {
+        let s = makeState(["GET /facets/author": replies])
+        let waits = Waits()
+        s.facetRetrySleep = { waits.add($0) }
+        return (s, waits)
+    }
+
+    private func busy(_ retryAfter: String?) -> RemoteRefusalStub.Reply {
+        .refused(503, code: "busy", message: reason, retryAfter: retryAfter)
+    }
+
+    @Test("列は混雑のとき、伝えられた秒数の後に 1 回だけ取り直す")
+    func facetsRetryOnceWhenBusy() async {
+        let (s, waits) = facetState([busy("7"), .json(["a", "b"])])
+        #expect(await s.facetValues("author", []) == ["a", "b"])
+        #expect(waits.seconds == [7])
+        #expect(RemoteRefusalStub.count("GET /facets/author") == 2)
+        #expect(s.errorText == nil)
+    }
+
+    @Test("見出しが無ければ既定の秒数")
+    func facetsUseTheDefaultWait() async {
+        let (s, waits) = facetState([busy(nil), .json(["a"])])
+        #expect(await s.facetValues("author", []) == ["a"])
+        #expect(waits.seconds == [TimeInterval(RequestLimitCode.defaultRetryAfterSeconds)])
+    }
+
+    @Test("2 回とも混雑なら空で、3 回目は出さない")
+    func facetsGiveUpAfterTheSecondBusy() async {
+        let (s, waits) = facetState([busy("7")])
+        #expect(await s.facetValues("author", []) == [])
+        #expect(waits.seconds == [7])
+        #expect(RemoteRefusalStub.count("GET /facets/author") == 2)
+    }
+
+    @Test("混雑のほかの失敗では取り直さない")
+    func facetsDoNotRetryOtherFailures() async {
+        for reply in [refused(400, .tooManyValues), .init(status: 503)] {
+            let (s, waits) = facetState([reply])
+            #expect(await s.facetValues("author", []) == [])
+            #expect(waits.seconds.isEmpty)
+            #expect(RemoteRefusalStub.count("GET /facets/author") == 1)
+        }
+    }
+
+    @Test("待つ間に取り消されたら取り直さない（待ちが投げても、投げずに戻っても）", arguments: [true, false])
+    func facetsDoNotRetryAfterCancellation(_ sleepThrows: Bool) async {
+        let (s, _) = facetState([busy("7"), .json(["a"])])
+        s.facetRetrySleep = { _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+            if sleepThrows { throw CancellationError() }
+        }
+        let values = await Task { await s.facetValues("author", []) }.value
+        #expect(values == [])
+        #expect(RemoteRefusalStub.count("GET /facets/author") == 1)
     }
 }

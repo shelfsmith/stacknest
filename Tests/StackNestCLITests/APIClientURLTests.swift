@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import Testing
 import Foundation
+import ArgumentParser
 import LibraryServerAPI
 import StackNestL10n
 @testable import StackNestCLI
@@ -117,6 +118,46 @@ struct APIClientURLTests {
         }
         #expect(c == code)
         #expect(message == "Refused")
+    }
+
+    // MARK: - Limit refusals
+
+    /// 上限で断った応答（400・409・413・503）は、code が知っているものなら `.refused`（サーバの文と code を出す）。
+    @Test(arguments: [400, 409, 413, 503], RequestLimitCode.allCases)
+    func limitRefusalIsReadFromTheBody(_ status: Int, _ limit: RequestLimitCode) throws {
+        let body = try JSONEncoder().encode(SearchQueryErrorBody(message: "Refused for a reason", code: limit.rawValue))
+        guard case .refused(let code, let message) = APIClient.apiError(status: status, body: body) else {
+            Issue.record("expected .refused for \(status) \(limit.rawValue)"); return
+        }
+        #expect(code == limit.rawValue)
+        #expect(message == "Refused for a reason")
+    }
+
+    /// 知らない code・code の無い本文・上限の応答でない状態は、今までどおり状態だけ。
+    @Test func otherRefusalsStayPlainHTTPErrors() throws {
+        let unknown = try JSONEncoder().encode(SearchQueryErrorBody(message: "x", code: "something_else"))
+        let busy = try JSONEncoder().encode(SearchQueryErrorBody(message: "x", code: "busy"))
+        let blank = try JSONEncoder().encode(SearchQueryErrorBody(message: "", code: "busy"))
+        let cases: [(Int, Data?)] = [
+            (503, unknown), (503, nil), (503, blank), (409, unknown), (409, Data()), (413, Data()),
+            (429, busy), (500, busy),
+        ]
+        for (status, body) in cases {
+            guard case .http(let got) = APIClient.apiError(status: status, body: body), got == status else {
+                Issue.record("expected .http(\(status))"); continue
+            }
+        }
+    }
+
+    /// 断りは終了コード 2 で終わる（錠の失効の 3 と分ける）。
+    @Test func limitRefusalExitsWithTwo() {
+        do {
+            try Me().mappingAPIErrors { throw APIError.refused(code: "busy", message: "The server is busy.") }
+            Issue.record("expected an exit code")
+        } catch {
+            #expect((error as? ExitCode)?.rawValue == 2)
+        }
+        #expect(searchQueryErrorLine(code: "busy", message: "M").hasSuffix("M [busy]\n"))
     }
 
     // MARK: - Path segments

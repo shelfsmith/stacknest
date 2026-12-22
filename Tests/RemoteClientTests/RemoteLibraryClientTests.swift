@@ -63,6 +63,44 @@ struct StubBackedRemoteClientTests {
         }
         private func enc() -> JSONEncoder { let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601; return e }
 
+        private func refusal(_ status: Int, code: String?, message: String = "Refused for a reason",
+                             headers: [String: String] = [:]) async -> RemoteClientError? {
+            var inner = ["message": message]
+            if let code { inner["code"] = code }
+            StubURLProtocol.stub = .init(status: status, headers: headers,
+                                         body: try! JSONEncoder().encode(["error": inner]))
+            do {
+                _ = try await makeClient().listLibraries()
+                return nil
+            } catch { return error as? RemoteClientError }
+        }
+
+        @Test(arguments: [400, 409, 413, 503], RequestLimitCode.allCases)
+        func limitRefusalCarriesTheServerMessage(_ status: Int, _ code: RequestLimitCode) async {
+            #expect(await refusal(status, code: code.rawValue)
+                    == .limited(code: code.rawValue, message: "Refused for a reason", retryAfter: nil))
+        }
+
+        @Test func limitRefusalReadsRetryAfter() async {
+            for (value, expected) in [("7", 7.0), (" 3 ", 3.0), ("0", 0.0), ("-1", nil), ("nan", nil), ("inf", nil),
+                                      ("abc", nil), ("3600", 3600.0), ("3601", nil),
+                                      ("9223372036854775807", nil), ("99999999999999999999", nil)] as [(String, TimeInterval?)] {
+                #expect(await refusal(503, code: "busy", headers: ["Retry-After": value])
+                        == .limited(code: "busy", message: "Refused for a reason", retryAfter: expected), "\(value)")
+            }
+        }
+
+        /// 知らない code・code の無い本文・上限の応答でない状態は、今までどおり。
+        @Test func otherRefusalsKeepTheirCases() async {
+            #expect(await refusal(503, code: "something_else") == .server(503))
+            #expect(await refusal(503, code: nil) == .server(503))
+            #expect(await refusal(503, code: "busy", message: "") == .server(503))
+            #expect(await refusal(409, code: nil) == .server(409))
+            #expect(await refusal(413, code: nil) == .server(413))
+            #expect(await refusal(429, code: "busy") == .server(429))
+            #expect(await refusal(400, code: nil) == .badRequest("Refused for a reason"))
+        }
+
         @Test func listLibrariesDecodesAndSendsBearer() async throws {
             let libs = [LibraryDTO(id: "u1", name: "L1", locked: false, bookCount: 3)]
             StubURLProtocol.stub = .init(status: 200, headers: ["Content-Type": "application/json"], body: try enc().encode(libs))

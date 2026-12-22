@@ -31,6 +31,18 @@ _SEARCH_QUERY_ERRORS = {
     "path_not_acceptable": "A book can't be relinked to this location.",
     "trash_not_acceptable": "This book's file can't be moved to the Trash.",
 }
+# Requests refused by a server limit. The keys match RequestLimitCode in Sources/LibraryServerAPI; `{limit}` is
+# the number in the server's message.
+_LIMIT_ERRORS = {
+    "busy": "The server is busy. Wait a moment and try again.",
+    "too_many_values": "Too many filter values.",
+    "too_many_conditions": "Too many smart shelf conditions (limit: {limit}).",
+    "value_too_long": "The text is too long (limit: {limit} characters).",
+    "too_many_shelves": "Too many shelves (limit: {limit}).",
+    "scan_in_progress": "A scan of this library is already running.",
+    "image_too_large": "The image has too many pixels.",
+}
+_LIMIT_NUMBER = re.compile(r"\d+")
 # The trailing code is read from the end of stderr, not from the last line: an invalid pattern can contain a
 # newline, which the CLI prints verbatim, so the error can span several lines.
 _SEARCH_ERROR_TAIL = re.compile(r" \[(?P<code>[a-z_]+)\]\s*\Z")
@@ -41,7 +53,16 @@ _SEARCH_ERROR_PREFIX = re.compile(r"^(?:エラー|Error): ", re.MULTILINE)  # l1
 
 # `rm` prints one line per id it couldn't remove (`L10n.format("エラー (id=%lld): %@", …)`), so a single call can
 # report several ids; each line is rewritten on its own and the other lines are kept as they are.
-_PER_ID_ERROR_LINE = re.compile(r"^(?:エラー|Error) \(id=(?P<id>\d+)\): .* \[(?P<code>[a-z_]+)\]$", re.MULTILINE)  # l10n:ignore parses the CLI's Japanese error prefix; never shown
+_PER_ID_ERROR_LINE = re.compile(r"^(?:エラー|Error) \(id=(?P<id>\d+)\): (?P<message>.*) \[(?P<code>[a-z_]+)\]$", re.MULTILINE)  # l10n:ignore parses the CLI's Japanese error prefix; never shown
+
+
+def _limit_text(code: str, message: str) -> str | None:
+    """The English text for a limit refusal, or None when the message lacks the number the text needs."""
+    text = _LIMIT_ERRORS[code]
+    if "{limit}" not in text:
+        return text
+    number = _LIMIT_NUMBER.search(message)
+    return text.format(limit=number.group()) if number else None
 
 
 def _per_id_text(m: re.Match) -> str | None:
@@ -49,6 +70,8 @@ def _per_id_text(m: re.Match) -> str | None:
     code = m.group("code")
     if code in ("invalid_pattern", "unknown_field"):
         return None
+    if code in _LIMIT_ERRORS:
+        return _limit_text(code, m.group("message"))
     return _SEARCH_QUERY_ERRORS.get(code)
 
 
@@ -67,12 +90,15 @@ def _english_search_error(stderr: str) -> str:
     if any(_per_id_text(m) is not None for m in _PER_ID_ERROR_LINE.finditer(stderr)):
         return _PER_ID_ERROR_LINE.sub(_english_per_id_line, stderr)
     tail = _SEARCH_ERROR_TAIL.search(stderr)
-    if not tail or tail.group("code") not in _SEARCH_QUERY_ERRORS:
+    if not tail or (tail.group("code") not in _SEARCH_QUERY_ERRORS and tail.group("code") not in _LIMIT_ERRORS):
         return stderr
     head = _SEARCH_ERROR_PREFIX.search(stderr, 0, tail.start())
     if not head:
         return stderr
     code = tail.group("code")
+    if code in _LIMIT_ERRORS:
+        text = _limit_text(code, stderr[head.end():tail.start()])
+        return stderr if text is None else f"{text} [{code}]"
     text = _SEARCH_QUERY_ERRORS[code]
     if code in ("invalid_pattern", "unknown_field"):
         # the server message is "<sentence>: <what the user wrote>" in either language

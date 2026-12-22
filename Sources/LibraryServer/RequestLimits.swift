@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Foundation
+import LibraryServerAPI
 
 /// サーバが 1 つの要求・主体・接続に許す量。上限の数はここにだけ書く。
 public struct RequestLimits: Sendable {
@@ -14,7 +15,7 @@ public struct RequestLimits: Sendable {
     /// 同時に走らせる画像の処理の数（Mac 全体）。
     public var imageWorkers = max(2, ProcessInfo.processInfo.activeProcessorCount / 2)
     /// 混雑で断るときに `Retry-After` で伝える秒数。
-    public var retryAfterSeconds = 2
+    public var retryAfterSeconds = RequestLimitCode.defaultRetryAfterSeconds
 
     // MARK: 要求の中の数と長さ
 

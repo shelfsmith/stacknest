@@ -12,7 +12,7 @@ enum APIError: Error, CustomStringConvertible {
     case decode(Error)
     /// G76: 400 の本文に正規表現の検索の code があった（message はサーバの文・Accept-Language の言語）。
     case searchQuery(code: String, message: String)
-    /// 403 の本文に、この接続で許されていない操作を示す code があった（message はサーバの文）。
+    /// サーバが理由の code を付けて断った（403 の許されていない操作、または上限の応答）。message はサーバの文。
     case refused(code: String, message: String)
     /// URL のパスの 1 区切りに入れられない値（空・`.`・`..`）。要求は出していない。
     case invalidPathSegment
@@ -133,12 +133,18 @@ struct APIClient {
 
     /// 2xx 以外の応答を `APIError` に写す（副作用なし・テスト可能）。
     /// 400 の本文が `SearchQueryErrorBody` で code が既知なら `.searchQuery`、
-    /// 403 の本文の code が `APIError.refusedCodes` のどれかなら `.refused`、それ以外は従来どおり。
+    /// 403 の本文の code が `APIError.refusedCodes` のどれか、または上限の応答の code が `RequestLimitCode` に
+    /// あれば `.refused`、それ以外は従来どおり。
     static func apiError(status: Int, body: Data?) -> APIError {
         if status == 404 { return .notFound }
         if status == 403, let body,
            let decoded = try? JSONDecoder().decode(SearchQueryErrorBody.self, from: body),
            APIError.refusedCodes.contains(decoded.error.code), !decoded.error.message.isEmpty {
+            return .refused(code: decoded.error.code, message: decoded.error.message)
+        }
+        if RequestLimitCode.statuses.contains(status), let body,
+           let decoded = try? JSONDecoder().decode(SearchQueryErrorBody.self, from: body),
+           RequestLimitCode(rawValue: decoded.error.code) != nil, !decoded.error.message.isEmpty {
             return .refused(code: decoded.error.code, message: decoded.error.message)
         }
         if status == 400, let body,
@@ -352,7 +358,7 @@ struct APIClient {
 
     /// POST /api/v1/libraries/{uuid}/integrity/scan → JSON Data（IntegrityScanReply）
     /// 実測 65 候補 ≈ 4 分（1 冊 ≈ 3.46s）。URLSession の既定 60s では確実にタイムアウトし、
-    /// クライアント側が諦めてもサーバ側の走査は続くため、リトライで二重走査が起きる。
+    /// クライアント側が諦めてもサーバ側の走査は続き、終わるまでの再実行は 409 `scan_in_progress` で断られる。
     /// この呼び出しだけ長いタイムアウトを与える（他のリクエストの既定は変えない）。
     /// 同期 1 リクエストで待つ形自体は既知の制約 — 非同期ジョブ化＋ポーリングは Phase G27b で検討する。
     func integrityScan(uuid: String) throws -> Data {

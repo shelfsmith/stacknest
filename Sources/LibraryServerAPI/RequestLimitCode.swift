@@ -9,4 +9,10 @@ public enum RequestLimitCode: String, CaseIterable, Sendable {
     case tooManyShelves = "too_many_shelves"
     case scanInProgress = "scan_in_progress"
     case imageTooLarge = "image_too_large"
+
+    /// これらの code が付く応答の状態。クライアントは、この状態の本文だけを読む。
+    public static let statuses: Set<Int> = [400, 409, 413, 503]
+
+    /// `busy` の `Retry-After` の秒数。サーバの既定で、見出しが無いときにクライアントが待つ長さでもある。
+    public static let defaultRetryAfterSeconds = 2
 }

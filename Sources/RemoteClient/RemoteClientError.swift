@@ -29,6 +29,9 @@ public enum RemoteClientError: Error, Equatable, Sendable {
     /// ファイルの場所を指定する操作が許されていない）。`message` はサーバが Accept-Language で訳した文。
     /// 本文に code の無い 403 は今までどおり `forbidden`。
     case forbiddenWithReason(code: String, message: String)
+    /// サーバが上限で断った（400・409・413・503 の本文の `code` が `RequestLimitCode` のどれか）。`message` は
+    /// サーバが Accept-Language で訳した文で、そのまま画面に出す。`retryAfter` は `Retry-After` の秒数（無い・読めないなら nil）。
+    case limited(code: String, message: String, retryAfter: TimeInterval?)
 }
 
 extension RemoteClientError {

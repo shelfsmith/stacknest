@@ -38,6 +38,7 @@ final class RemoteLibraryState {
             // G76: 文は利用者のパターンを含みうるので出さない（code だけ）。
             if case .searchQuery(let code, _) = e { return "searchQuery(\(code))" }
             if case .forbiddenWithReason(let code, _) = e { return "forbiddenWithReason(\(code))" }
+            if case .limited(let code, _, _) = e { return "limited(\(code))" }
             return String(describing: e)
         }
         let ns = error as NSError
@@ -959,7 +960,7 @@ final class RemoteLibraryState {
             await liveReload()         // 一覧行も位置保持で更新
         } catch {
             if case RemoteClientError.forbidden = error { errorText = String(localized: "編集権限がありません") }
-            else { errorText = String(localized: "編集に失敗しました") }
+            else { errorText = Self.limitMessage(for: error) ?? String(localized: "編集に失敗しました") }
         }
     }
 
@@ -1067,6 +1068,7 @@ final class RemoteLibraryState {
         case .rePatch(let items):
             var redoItems: [(bookID: Int, patch: BookPatchDTO)] = []
             var anySucceeded = false
+            var refusal: String?
             for (id, inv) in items {
                 // G16 A2: フォールバック用に呼び出し前のキャッシュ値も保持しておく（旧サーバのみ使用）。
                 let cacheOld = books.first(where: { $0.id == id })
@@ -1082,11 +1084,12 @@ final class RemoteLibraryState {
                     if let redoPatch { redoItems.append((id, redoPatch)) }
                 } catch {
                     // この本の取り消しは失敗。redo 対象に含めず、他の本の取り消しは続行する。
+                    refusal = refusal ?? Self.limitMessage(for: error)
                 }
             }
             guard anySucceeded else {
                 undoStack.append(op)
-                errorText = String(localized: "取り消しに失敗しました")
+                errorText = refusal ?? String(localized: "取り消しに失敗しました")
                 return
             }
             redoStack.append(.rePatch(redoItems))
@@ -1125,6 +1128,7 @@ final class RemoteLibraryState {
         case .rePatch(let items):
             var undoItems: [(bookID: Int, patch: BookPatchDTO)] = []
             var anySucceeded = false
+            var refusal: String?
             for (id, p) in items {
                 // G16 A2: フォールバック用に呼び出し前のキャッシュ値も保持しておく（旧サーバのみ使用）。
                 let cacheOld = books.first(where: { $0.id == id })
@@ -1140,11 +1144,12 @@ final class RemoteLibraryState {
                     if let undoPatch { undoItems.append((id, undoPatch)) }
                 } catch {
                     // この本のやり直しは失敗。undo 対象に含めず、他の本のやり直しは続行する。
+                    refusal = refusal ?? Self.limitMessage(for: error)
                 }
             }
             guard anySucceeded else {
                 redoStack.append(op)
-                errorText = String(localized: "やり直しに失敗しました")
+                errorText = refusal ?? String(localized: "やり直しに失敗しました")
                 return
             }
             undoStack.append(.rePatch(undoItems))
@@ -1291,6 +1296,7 @@ final class RemoteLibraryState {
         })
         errorText = nil
         var ok = 0, fail = 0, cancelled = false
+        var refusal: String?
         var appliedInverses: [(bookID: Int, patch: BookPatchDTO)] = []
         // Fix 1 (Codex High): editProgress は編集/削除で共有される。所有時のみ書く（下記末尾も同様）。
         if editCancel === cancel { editProgress = (0, list.count) }
@@ -1315,6 +1321,7 @@ final class RemoteLibraryState {
                 // (mirrors the loop-top `if cancel.isCancelled { cancelled = true; break }` guard).
                 if cancel.isCancelled || Task.isCancelled { cancelled = true; break }
                 fail += 1
+                refusal = refusal ?? Self.limitMessage(for: error)
             }
             if editCancel === cancel { editProgress = (i + 1, list.count) }
         }
@@ -1344,6 +1351,8 @@ final class RemoteLibraryState {
         }
         // editSummary も共有 UI 状態なので所有時のみ出す（超越された旧タスクが旧要約を出さない）。
         guard editCancel === cancel else { return }
+        // 上の取り直しは成功すると errorText を消すので、断られた理由はその後に出す。
+        if let refusal { errorText = refusal }
         var parts = [String(localized: "\(ok) 件更新")]
         if fail > 0 { parts.append(String(localized: "\(fail) 件失敗")) }
         if cancelled { parts.append(String(localized: "\(max(0, list.count - ok - fail)) 件中断")) }
@@ -1661,7 +1670,7 @@ final class RemoteLibraryState {
             try await client.addBooksToShelf(shelfID: shelfID, bookIDs: Array(ids), libraryUUID: libraryUUID, libraryToken: libraryToken)
             showEditSummary(String(localized: "\(ids.count) 件をシェルフに追加"), kind: .success)
         } catch {
-            errorText = String(localized: "シェルフへの追加に失敗しました")
+            errorText = Self.limitMessage(for: error) ?? String(localized: "シェルフへの追加に失敗しました")
         }
     }
 
@@ -1673,7 +1682,7 @@ final class RemoteLibraryState {
             await reload(clearFirst: false)
             showEditSummary(String(localized: "\(ids.count) 件をシェルフから除外"), kind: .success)
         } catch {
-            errorText = String(localized: "シェルフからの除外に失敗しました")
+            errorText = Self.limitMessage(for: error) ?? String(localized: "シェルフからの除外に失敗しました")
         }
     }
 
@@ -1701,7 +1710,7 @@ final class RemoteLibraryState {
         do {
             return try await client.scanDuplicates(libraryUUID: libraryUUID, libraryToken: libraryToken)
         } catch {
-            errorText = String(localized: "重複スキャンに失敗しました")
+            errorText = Self.limitMessage(for: error) ?? String(localized: "重複スキャンに失敗しました")
             return nil
         }
     }
@@ -1812,25 +1821,29 @@ final class RemoteLibraryState {
 
     /// 選択本へスタンプ値を append 適用（サーバ一括 API・単一リクエスト）。
     func applyStamp(field: StampField, value: String) {
-        guard canEdit, !multiSelection.isEmpty else { return }
-        let ids = Array(multiSelection)
-        Task {
-            _ = try? await client.applyStamp(libraryUUID: libraryUUID, field: field.dbColumn,
-                                             value: value, clear: false, bookIDs: ids, libraryToken: libraryToken)
-            await reload(clearFirst: false)
-            if let id = selection { await selectBook(id) }
-        }
+        sendStamp(field: field, value: value, clear: false)
     }
 
     /// 選択本の当該スタンプフィールドを消去（サーバ一括 API）。
     func clearStamp(field: StampField) {
+        sendStamp(field: field, value: nil, clear: true)
+    }
+
+    private func sendStamp(field: StampField, value: String?, clear: Bool) {
         guard canEdit, !multiSelection.isEmpty else { return }
         let ids = Array(multiSelection)
         Task {
-            _ = try? await client.applyStamp(libraryUUID: libraryUUID, field: field.dbColumn,
-                                             value: nil, clear: true, bookIDs: ids, libraryToken: libraryToken)
+            var refusal: String?
+            do {
+                _ = try await client.applyStamp(libraryUUID: libraryUUID, field: field.dbColumn,
+                                                value: value, clear: clear, bookIDs: ids, libraryToken: libraryToken)
+            } catch {
+                refusal = Self.limitMessage(for: error)
+            }
             await reload(clearFirst: false)
             if let id = selection { await selectBook(id) }
+            // 取り直しは成功すると errorText を消すので、断られた理由はその後に出す。
+            if let refusal { errorText = refusal }
         }
     }
 
@@ -1930,11 +1943,13 @@ final class RemoteLibraryState {
     }
 
     /// G4b: 外部画像を表紙にアップロード（リモート・RW）。成功で表紙キャッシュ無効化＋リロード。
+    /// PDF は 1 ページ目を画像にして送る（`RemoteCoverPayload`）。描けなければ送らずに失敗の文を出す。
     func setRemoteExternalCover(bookID: Int, imageData: Data, cropJSON: String?) async {
         do {
+            let payload = try await RemoteCoverPayload.bytesToSend(for: imageData)
             _ = try await client.setCoverImage(
                 libraryUUID: libraryUUID, bookID: bookID,
-                imageData: imageData, cropJSON: cropJSON, libraryToken: libraryToken)
+                imageData: payload, cropJSON: cropJSON, libraryToken: libraryToken)
             await coverCache.invalidate(libraryUUID: libraryUUID, bookID: bookID)
             await RemotePageCache.shared.deleteCovers(serverID: serverID, libraryUUID: libraryUUID, bookID: bookID)
             // G4c: reload 完了後に bump する（L1 が版付きキーのため、reload の suspend 中に旧
@@ -1946,7 +1961,7 @@ final class RemoteLibraryState {
         } catch {
             if case RemoteClientError.forbidden = error { errorText = String(localized: "編集権限がありません") }
             else if case RemoteClientError.server(413) = error { errorText = String(localized: "画像が大きすぎます（30MB まで）") }
-            else { errorText = String(localized: "表紙の更新に失敗しました") }
+            else { errorText = Self.limitMessage(for: error) ?? String(localized: "表紙の更新に失敗しました") }
         }
     }
 
@@ -1965,14 +1980,37 @@ final class RemoteLibraryState {
         }
     }
 
-    /// 共有ファセット pane の facetValues クロージャ用。
+    /// 列の取り直しの前の待ち（秒）。試験で差し替える。
+    @ObservationIgnored var facetRetrySleep: @Sendable (TimeInterval) async throws -> Void = {
+        try await Task.sleep(for: .seconds($0))
+    }
+
+    /// 共有ファセット pane の facetValues クロージャ用。サーバが混み合っていたら、伝えられた秒数の後に 1 回だけ
+    /// 取り直す。それでも取れない・ほかの失敗・待つ間の取り消しは空。
     func facetValues(_ columnSQL: String, _ upper: [(String, String)]) async -> [String] {
         let (scope, scopeId, recentDays) = scopeParams()
-        return (try? await client.facetValues(
-            libraryUUID: libraryUUID, field: columnSQL, scope: scope, scopeId: scopeId, recentDays: recentDays,
-            filter: filterState, browse: upper.map { BrowseConstraint(column: $0.0, value: $0.1) },
-            // G76（spec §4.7）: ブラウザ区画も一覧と同じく最後に通った検索語で読む（打ちかけ・壊れた語で空にしない）。
-            q: acceptedSearchQuery.isEmpty ? nil : acceptedSearchQuery, libraryToken: libraryToken)) ?? []
+        let filter = filterState
+        // G76（spec §4.7）: ブラウザ区画も一覧と同じく最後に通った検索語で読む（打ちかけ・壊れた語で空にしない）。
+        let query = acceptedSearchQuery.isEmpty ? nil : acceptedSearchQuery
+        func fetch() async throws -> [String] {
+            try await client.facetValues(
+                libraryUUID: libraryUUID, field: columnSQL, scope: scope, scopeId: scopeId, recentDays: recentDays,
+                filter: filter, browse: upper.map { BrowseConstraint(column: $0.0, value: $0.1) },
+                q: query, libraryToken: libraryToken)
+        }
+        do {
+            return try await fetch()
+        } catch RemoteClientError.limited(RequestLimitCode.busy.rawValue, _, let retryAfter) {
+            do {
+                try await facetRetrySleep(retryAfter ?? TimeInterval(RequestLimitCode.defaultRetryAfterSeconds))
+                try Task.checkCancellation()
+                return try await fetch()
+            } catch {
+                return []
+            }
+        } catch {
+            return []
+        }
     }
 
     /// 共有ファセット pane の refreshKey。
@@ -3262,6 +3300,12 @@ final class RemoteLibraryState {
 
     // MARK: - Error messages
 
+    /// サーバが上限で断ったときの、サーバの文。ほかの失敗は nil（呼び手が自分の文を出す）。
+    static func limitMessage(for error: any Error) -> String? {
+        if case RemoteClientError.limited(_, let message, _) = error { return message }
+        return nil
+    }
+
     static func message(for error: RemoteClientError) -> String {
         switch error {
         case .offline: return String(localized: "サーバに接続できません（ネットワーク/アドレスを確認）")
@@ -3282,6 +3326,7 @@ final class RemoteLibraryState {
         case .responseTooLarge: return String(localized: "サーバの応答が大きすぎるため中断しました")
         // G76: サーバが訳した文をそのまま（通常は searchError に出し、ここは通らない）。
         case .searchQuery(_, let message): return message
+        case .limited(_, let message, _): return message   // サーバが Accept-Language で訳した文
         }
     }
 }
