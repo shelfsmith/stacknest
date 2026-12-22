@@ -179,6 +179,95 @@ struct SearchQueueEndpointTests {
         }
     }
 
+    /// 枠が埋まっている間に 3 つの検索を並べ、待つ間に `change` を起こしてから枠を放したときの応答。
+    private func responsesAfterWaiting(_ core: LibraryServerCore, _ control: RequestLoadControl, lane: String,
+                                       change: @Sendable () throws -> Void) async throws -> [TestResponse] {
+        try await core.buildApplication().test(.router) { client in
+            try await holdingSlot(control, lane: lane) { release in
+                try await withThrowingTaskGroup(of: TestResponse.self) { group in
+                    let uris = searchURIs(lane)
+                    for uri in uris {
+                        group.addTask {
+                            try await client.execute(uri: uri, method: .get, headers: Self.readHeaders) { $0 }
+                        }
+                    }
+                    try await waitForWaiters(uris.count, control, lane: lane)
+                    try change()
+                    await release()
+                    return try await group.reduce(into: []) { $0.append($1) }
+                }
+            }
+        }
+    }
+
+    @Test func libraryClosedWhileWaitingAnswers503() async throws {
+        let fx = try TestLibraryFixture(name: "SQ-CLOSED", bookCount: 1); defer { fx.cleanup() }
+        let lib = fx.servedLibrary()
+        let control = makeLoadControl(maxWait: .seconds(3600))
+        let responses = try await responsesAfterWaiting(makeCore([lib], loadControl: control), control, lane: lib.uuid) {
+            fx.db.close()
+        }
+        #expect(responses.map(\.status) == Array(repeating: .serviceUnavailable, count: 3))
+        // The library is gone, not busy: no code and no Retry-After.
+        #expect(responses.allSatisfy { $0.headers[.retryAfter] == nil && $0.body.readableBytes == 0 })
+    }
+
+    @Test func libraryLockedWhileWaitingAnswers403() async throws {
+        let fx = try TestLibraryFixture(name: "SQ-LOCKED", bookCount: 1); defer { fx.cleanup() }
+        let lib = fx.servedLibrary()
+        let control = makeLoadControl(maxWait: .seconds(3600))
+        let responses = try await responsesAfterWaiting(makeCore([lib], loadControl: control), control, lane: lib.uuid) {
+            try fx.db.setLibrarySetting(key: "lock_password_hash", value: "locked-while-waiting")
+        }
+        #expect(responses.map(\.status) == Array(repeating: .forbidden, count: 3))
+        #expect(responses.allSatisfy { $0.headers[.init("X-Library-Locked")!] == "1" })
+    }
+
+    @Test func libraryUnservedWhileWaitingAnswers404() async throws {
+        struct Source: LibraryServerDataSource {
+            let libraries: LockedValue<[ServedLibrary]>
+            func servedLibraries() async -> [ServedLibrary] { libraries.value }
+        }
+        let fx = try TestLibraryFixture(name: "SQ-UNSERVED", bookCount: 1); defer { fx.cleanup() }
+        let lib = fx.servedLibrary()
+        let served = LockedValue([lib])
+        let control = makeLoadControl(maxWait: .seconds(3600))
+        let core = LibraryServerCore(config: .init(port: 0, token: "R"), dataSource: Source(libraries: served),
+                                     loadControl: control)
+        let responses = try await responsesAfterWaiting(core, control, lane: lib.uuid) { served.set([]) }
+        #expect(responses.map(\.status) == Array(repeating: .notFound, count: 3))
+    }
+
+    /// 通れない要求は、枠が埋まっていても並ばずに断る（並べば `maxWait` 0 なので 503 になる）。
+    @Test func accessIsCheckedBeforeQueueing() async throws {
+        let fx = try TestLibraryFixture(name: "SQ-ACCESS", bookCount: 1, locked: true, password: "pw")
+        defer { fx.cleanup() }
+        let lib = fx.servedLibrary()
+        let grants = [
+            Grant(id: "all", label: "all", token: "ALL", tier: .read, scope: .all, createdAt: .now),
+            Grant(id: "other", label: "other", token: "OTHER", tier: .read, scope: .libraries(["other"]), createdAt: .now),
+        ]
+        let control = makeLoadControl(maxWait: .zero)
+        let core = LibraryServerCore(config: .init(port: 0, token: "R", grantsProvider: { grants }),
+                                     dataSource: StaticLibraryDataSource(libraries: [lib]), loadControl: control)
+        let cases: [(headers: HTTPFields, status: HTTPResponse.Status)] = [
+            ([:], .unauthorized),
+            ([.authorization: "Bearer ALL"], .forbidden),
+            ([.authorization: "Bearer OTHER"], .notFound),
+        ]
+        try await core.buildApplication().test(.router) { client in
+            try await holdingSlot(control, lane: lib.uuid) { _ in
+                for uri in searchURIs(lib.uuid) {
+                    for (headers, status) in cases {
+                        try await client.execute(uri: uri, method: .get, headers: headers) { response in
+                            #expect(response.status == status, "\(uri)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @Test func viewerCredentialsCountAsTheirIssuer() async throws {
         let temp = TemporaryDefaults("search-queue-issuer"); defer { temp.remove() }
         let store = ViewerTokenStore(defaults: temp.defaults)

@@ -49,6 +49,24 @@ final class ServerController {
     /// 重い要求の順番待ち。もう一方の口と同じものを注入する（`SharedRequestLoad` を参照）。
     var loadControl: RequestLoadControl { SharedRequestLoad.shared }
 
+    /// 共有サーバの core を組む（口は開かない。試験は共有するもののつなぎを確かめる）。
+    func makeCore(config: LibraryServerConfig) -> LibraryServerCore {
+        // Codex 事前レビュー Blocker2: `maintenanceRegistry` を明示的に注入しないと
+        // `LibraryServerCore` が自前で別インスタンスを作ってしまい、`LocalControlController`
+        // （CLI/MCP・GUI 整合性チェックウィンドウ）と busy 判定が割れる ―― 同じライブラリに
+        // 対して共有サーバ経由とローカル経由の 2 本のフルスキャンが並走できてしまい、
+        // 一方が確定させた `damaged` を他方の遅れた `ok` が上書きしうる（詳細は
+        // `SharedMaintenanceRegistry` のコメント参照）。
+        // Codex 2nd review Fix3: `maintenanceEventFanout` も併せて注入する ―― これが無いと
+        // このコア（ネットワーク共有。`/events` は他機の `RemoteLibraryState` が実際に購読する）
+        // の eventHub へ進捗/完了 SSE が一切配信されない回帰になる。
+        // G62: データソースは ServedLibraryPublisher.directory（プロセスで 1 つ）を読むだけ。
+        LibraryServerCore(config: config, dataSource: AppStateLibraryDataSource(),
+                          maintenanceRegistry: maintenanceRegistry,
+                          maintenanceEventFanout: maintenanceEventFanout,
+                          loadControl: loadControl)
+    }
+
     func start() {
         guard !isRunning else { return }
         lastError = nil
@@ -67,20 +85,7 @@ final class ServerController {
         // この Mac の名前（共有の口が受ける Host）の引き直しを始める。止めるのは `stop()`。
         LocalHostNames.shared.startUpdating()
         let config = Self.makeConfig()
-        // Codex 事前レビュー Blocker2: `maintenanceRegistry` を明示的に注入しないと
-        // `LibraryServerCore` が自前で別インスタンスを作ってしまい、`LocalControlController`
-        // （CLI/MCP・GUI 整合性チェックウィンドウ）と busy 判定が割れる ―― 同じライブラリに
-        // 対して共有サーバ経由とローカル経由の 2 本のフルスキャンが並走できてしまい、
-        // 一方が確定させた `damaged` を他方の遅れた `ok` が上書きしうる（詳細は
-        // `SharedMaintenanceRegistry` のコメント参照）。
-        // Codex 2nd review Fix3: `maintenanceEventFanout` も併せて注入する ―― これが無いと
-        // このコア（ネットワーク共有。`/events` は他機の `RemoteLibraryState` が実際に購読する）
-        // の eventHub へ進捗/完了 SSE が一切配信されない回帰になる。
-        // G62: データソースは ServedLibraryPublisher.directory（プロセスで 1 つ）を読むだけ。
-        let core = LibraryServerCore(config: config, dataSource: AppStateLibraryDataSource(),
-                                     maintenanceRegistry: maintenanceRegistry,
-                                     maintenanceEventFanout: maintenanceEventFanout,
-                                     loadControl: loadControl)
+        let core = makeCore(config: config)
         self.runningCore = core
         let app = core.buildApplication()
         isRunning = true

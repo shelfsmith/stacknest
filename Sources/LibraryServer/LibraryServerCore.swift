@@ -562,6 +562,17 @@ public struct LibraryServerCore: Sendable {
         }
     }
 
+    /// 書庫の検索を順番待ちに通し、枠を取った後に書庫を解決し直して `body` に渡す。
+    /// 待つ間に閉じた（503）・配信をやめた（404）・施錠した（403）書庫を、空の成功や古い許可で返さないため。
+    /// 通れない要求を並ばせないよう、呼ぶ側でも先に解決しておく（その書庫を `lib` に渡す）。
+    private func queuedSearch<T: Sendable>(_ lib: ServedLibrary, _ resolver: LibraryResolver, _ request: Request,
+                                           _ context: LibraryRequestContext,
+                                           _ body: (ServedLibrary) throws -> T) async throws -> T {
+        try await queued(loadControl.searches, lane: lib.uuid, context) {
+            try body(try await resolver.resolveLibrary(request, context))
+        }
+    }
+
     public func buildApplication() -> some ApplicationProtocol {
         // G21 #6-2: 強制終了で残った実行時 temp を起動時に掃除する（24h TTL・best-effort）。
         // `buildApplication()` はテストからも ~90 箇所直接呼ばれるため、実サーバ起動経路が
@@ -816,7 +827,7 @@ public struct LibraryServerCore: Sendable {
                 try Database.validateSearchQuery(query.q ?? "", allowsPathSearch: query.allowsPathSearch)
             }
             // 引数はここまでに確かめ終える（断る要求を並ばせない）。DB を読む部分だけを順番待ちに通す。
-            return try await queued(loadControl.searches, lane: lib.uuid, context) {
+            return try await queuedSearch(lib, resolver, request, context) { lib in
                 try mappingSearchQueryErrors { try query.run(on: lib) }
             }
         }
@@ -824,7 +835,7 @@ public struct LibraryServerCore: Sendable {
         api.get("libraries/:lib/shelves") { [self] request, context in
             let lib = try await resolver.resolveLibrary(request, context)
             // 件数はスマート棚の条件の評価を含むので、棚ごとではなく全体を 1 件として順番待ちに通す。
-            return try await queued(loadControl.searches, lane: lib.uuid, context) {
+            return try await queuedSearch(lib, resolver, request, context) { lib in
                 let rows = try lib.db.fetchAllShelves()
                 // G13/F1: リモートサイドバー件数。手動棚/お気に入り=playlist 所属数、スマート棚=条件評価数。
                 // ローカル AppState:549 (smartShelfBookCount) / SidebarView:129 (fetchPlaylistBookCount) と同型。
@@ -950,7 +961,7 @@ public struct LibraryServerCore: Sendable {
             try mappingSearchQueryErrors {
                 try Database.validateSearchQuery(query, allowsPathSearch: allowsPathSearch)
             }
-            return try await queued(loadControl.searches, lane: lib.uuid, context) {
+            return try await queuedSearch(lib, resolver, request, context) { lib in
                 try mappingSearchQueryErrors {
                     try lib.db.distinctValues(
                         forColumn: field,

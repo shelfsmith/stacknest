@@ -109,9 +109,9 @@ final class LocalControlController {
         if let runner = serverRunnerOverride {
             run = { try await runner(usedPort, mode) }
         } else {
-            run = Self.makeServer(port: usedPort, mode: mode, maintenanceRegistry: maintenanceRegistry,
-                                  maintenanceEventFanout: maintenanceEventFanout, loadControl: loadControl,
-                                  viewerRelay: viewerRelay)
+            let app = makeCore(config: Self.makeConfig(port: usedPort, mode: mode, viewerRelay: viewerRelay))
+                .buildApplication()
+            run = { try await app.runService() }
         }
         isRunning = true
         serverTask = Task {
@@ -149,7 +149,7 @@ final class LocalControlController {
         }
     }
 
-    /// 手元の口の `LibraryServerConfig` を組む（`makeServer` が使う。試験は受け口のつなぎを確かめる）。
+    /// 手元の口の `LibraryServerConfig` を組む（`startIfEnabled()` が使う。試験は受け口のつなぎを確かめる）。
     static func makeConfig(port usedPort: Int, mode: LocalEndpointMode,
                            viewerRelay: ViewerRelayConfig) -> LibraryServerConfig {
         let allowsPathOperations = mode.enablesLocalLibraryControl
@@ -233,13 +233,8 @@ final class LocalControlController {
         )
     }
 
-    /// 本物のローカル制御サーバを組み、走らせる処理を返す。
-    private static func makeServer(port usedPort: Int, mode: LocalEndpointMode,
-                                   maintenanceRegistry: MaintenanceJobRegistry,
-                                   maintenanceEventFanout: MaintenanceEventFanout,
-                                   loadControl: RequestLoadControl,
-                                   viewerRelay: ViewerRelayConfig) -> () async throws -> Void {
-        let config = makeConfig(port: usedPort, mode: mode, viewerRelay: viewerRelay)
+    /// 本物のローカル制御サーバの core を組む（口は開かない。試験は共有するもののつなぎを確かめる）。
+    func makeCore(config: LibraryServerConfig) -> LibraryServerCore {
         // 外部レビュー Low 指摘の是正: `SharedMaintenanceRegistry` のコメントは以前から
         // 「`ServerController`／`LocalControlController` はどちらも `maintenanceRegistry:` と
         // `maintenanceEventFanout:` の両方を注入する」と書いていたが、実際に両方注入していたのは
@@ -257,12 +252,10 @@ final class LocalControlController {
         // `maintenanceEventFanout` を注入しても、このコアの eventHub 経由でイベントが漏れる・
         // 蓄積する副作用は生じない。
         // G62: データソースは ServedLibraryPublisher.directory（プロセスで 1 つ）を読むだけ。
-        let core = LibraryServerCore(config: config, dataSource: AllOpenLibrariesDataSource(),
-                                     maintenanceRegistry: maintenanceRegistry,
-                                     maintenanceEventFanout: maintenanceEventFanout,
-                                     loadControl: loadControl)
-        let app = core.buildApplication()
-        return { try await app.runService() }
+        LibraryServerCore(config: config, dataSource: AllOpenLibrariesDataSource(),
+                          maintenanceRegistry: maintenanceRegistry,
+                          maintenanceEventFanout: maintenanceEventFanout,
+                          loadControl: loadControl)
     }
 
     func stop() {
