@@ -258,9 +258,67 @@ final class RemoteLimitPresentationTests {
 
     @Test("一覧が混雑で断られたらサーバの文を出す")
     func listShowsTheReason() async {
-        let s = makeState(["GET /books": [refused(503, .busy)]])
+        let (s, waits) = listState([busy("7")])
         await s.reload()
         #expect(s.errorText == reason)
+        #expect(waits.seconds == [7])
+        #expect(RemoteRefusalStub.count("GET /books") == 2)
+    }
+
+    private func listState(_ replies: [RemoteRefusalStub.Reply]) -> (RemoteLibraryState, Waits) {
+        let s = makeState(["GET /books": replies])
+        let waits = Waits()
+        s.busyRetrySleep = { waits.add($0) }
+        return (s, waits)
+    }
+
+    private func list(_ ids: Int...) -> RemoteRefusalStub.Reply {
+        .json(BookPageDTO(items: ids.map {
+            BookListItemDTO(id: $0, title: "本 \($0)", author: nil, series: nil, volume: nil, rating: 0, unseen: false,
+                            bookType: 0, pages: nil, lastPage: nil, lastReadAt: nil,
+                            dateAdded: Date(timeIntervalSince1970: 0), hasCover: false, coverVersion: nil)
+        }, total: ids.count, page: 1, perPage: 100))
+    }
+
+    @Test("一覧は混雑のとき、伝えられた秒数の後に 1 回だけ取り直す")
+    func listRetriesOnceWhenBusy() async {
+        let (s, waits) = listState([busy("7"), list(1, 2)])
+        await s.reload()
+        #expect(s.books.map(\.id) == [1, 2])
+        #expect(s.total == 2)
+        #expect(s.errorText == nil)
+        #expect(waits.seconds == [7])
+        #expect(RemoteRefusalStub.count("GET /books") == 2)
+    }
+
+    @Test("待つ間に新しい読み込みが一覧を入れたら、古い方の結果も失敗も一覧と文を変えない",
+          arguments: ["success", "busy", "failure"])
+    func newerListLoadWins(_ older: String) async {
+        let late = switch older {
+        case "success": list(9)
+        case "busy": busy("7")
+        default: RemoteRefusalStub.Reply(status: 500)
+        }
+        let (s, _) = listState([busy("7"), list(1, 2), late])
+        s.busyRetrySleep = { [weak s] _ in await s?.reload() }
+        await s.reload()
+        #expect(s.books.map(\.id) == [1, 2])
+        #expect(s.total == 2)
+        #expect(s.errorText == nil)
+        #expect(RemoteRefusalStub.count("GET /books") == 3)
+    }
+
+    @Test("一覧の取り直しを待つ間に取り消されたら、取り直さず文も出さない", arguments: [true, false])
+    func cancelledListRetryShowsNothing(_ sleepThrows: Bool) async {
+        let (s, _) = listState([busy("7"), list(1)])
+        s.busyRetrySleep = { _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+            if sleepThrows { throw CancellationError() }
+        }
+        await Task { await s.reload() }.value
+        #expect(s.books.isEmpty)
+        #expect(s.errorText == nil)
+        #expect(RemoteRefusalStub.count("GET /books") == 1)
     }
 
     // MARK: 編集

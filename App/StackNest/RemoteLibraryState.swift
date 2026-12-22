@@ -442,7 +442,8 @@ final class RemoteLibraryState {
             listScrollResetVersion += 1
         }
         do {
-            let result = try await fetchChunk(page: 1, size: fetchSize)
+            // 先に一覧を空にしているので、混雑で断られたまま止まらないよう 1 回だけ取り直す。
+            let result = try await retryingOnceWhenBusy { try await fetchChunk(page: 1, size: fetchSize) }
             // G76: より新しい読み込みが走った（検索欄・棚が変わった）→ 古い応答で一覧・件数を置き換えない
             // （今の検索のエラーと、最後に通った語の一覧が食い違う）。一覧は新しい読み込みが反映する。
             // tier の確認と resume 意図の消費は一覧と無関係なので、古い応答でも続ける。
