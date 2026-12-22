@@ -162,18 +162,19 @@ struct DuplicateScanEndpointTests {
         }
     }
 
-    /// 走査の途中（配信中の書庫を聞きに来たとき）で止まるデータソース。印が立っている最初の 1 回だけ止める。
+    /// 配信中の書庫を `pauseAt` 回目に聞きに来たときだけ止まるデータソース。後から届く通知が聞きに来ても止まらない。
     private struct PausingSource: LibraryServerDataSource {
         let library: ServedLibrary
-        let control: RequestLoadControl
+        let pauseAt: Int
+        let calls = LockedValue(0)
         let paused = LockedValue(false)
         let entered = AsyncGate()
         let released = AsyncGate()
 
         func servedLibraries() async -> [ServedLibrary] {
-            if await control.scans.begin(library.uuid) {
-                await control.scans.end(library.uuid)
-            } else if !paused.value {
+            var call = 0
+            calls.mutate { $0 += 1; call = $0 }
+            if call == pauseAt {
                 paused.set(true)
                 await entered.open()
                 await released.wait()
@@ -188,7 +189,8 @@ struct DuplicateScanEndpointTests {
         let fixture = try TestLibraryFixture(name: "ScanRunning", bookCount: 1); defer { fixture.cleanup() }
         let lib = fixture.servedLibrary()
         let control = RequestLoadControl()
-        let source = PausingSource(library: lib, control: control)
+        // The first look finds the library for the request; the second is made by the scan itself.
+        let source = PausingSource(library: lib, pauseAt: 2)
         let first = LibraryServerCore(config: .init(port: 0, token: "R", editToken: "W"),
                                       dataSource: source, loadControl: control)
         let second = makeCore([lib], control)
@@ -204,7 +206,7 @@ struct DuplicateScanEndpointTests {
                 }
             }()
             await source.entered.wait()
-            #expect(source.paused.value, "the scan ran without holding the flag")
+            #expect(source.paused.value, "the scan did not stop halfway")
             let refused: [TestResponse]
             do {
                 refused = try await second.buildApplication().test(.router) { other in

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import Darwin
 import Foundation
 import HTTPTypes
 import Hummingbird
@@ -168,11 +169,11 @@ struct ConnectionLimitTests {
     /// 位置ごとに違う中身。区切りの抜け・重なり・入れ替わりが見える。
     private static let largeData = (0..<UInt64(4 * 1_024 * 1_024)).map { $0 }.withUnsafeBytes { Data($0) }
 
-    /// 縮めない表紙は、読んだものがそのまま 1 つの本体になる。大きいものを置き、その道を返す。
-    private func largeCover(_ lib: ServedLibrary) throws -> String {
+    /// 縮めない表紙は、読んだものがそのまま 1 つの本体になる。`data`（既定は大きいもの）を置き、その道を返す。
+    private func placeCover(_ lib: ServedLibrary, _ data: Data = Self.largeData) throws -> String {
         let url = coverURL(bundleURL: lib.bundleURL, bookID: 1)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Self.largeData.write(to: url)
+        try data.write(to: url)
         return "/api/v1/libraries/\(lib.uuid)/books/1/cover"
     }
 
@@ -186,7 +187,7 @@ struct ConnectionLimitTests {
 
     @Test func unreadResponseIsClosed() async throws {
         let fx = try TestLibraryFixture(name: "CL-UNREAD", bookCount: 1); defer { fx.cleanup() }
-        let lib = fx.servedLibrary(), cover = try largeCover(lib)
+        let lib = fx.servedLibrary(), cover = try placeCover(lib)
         try await serving(makeCore(lib, stallLimits(.milliseconds(300)))) { port in
             let client = try RawClient(port: port)
             defer { client.close() }
@@ -202,19 +203,23 @@ struct ConnectionLimitTests {
     @Test func pipelinedRequestBehindAnUnreadResponseIsClosed() async throws {
         let fx = try TestLibraryFixture(name: "CL-PIPE", bookCount: 1); defer { fx.cleanup() }
         let url = fx.outsideDirectory.appendingPathComponent("small.mp4")
-        try Data(count: 100 * 1_024).write(to: url)
+        let size = 100 * 1_024
+        try Data(count: size).write(to: url)
         let id = try fx.db.insertBookReturningID(BookRecord(id: 0, title: "small", path: url.path, dateAdded: Date()))
         let lib = fx.servedLibrary()
-        let cover = try largeCover(lib)
         // Written at once, so the next request starts while this response is still waiting to be sent.
-        try Data(count: 100 * 1_024).write(to: coverURL(bundleURL: lib.bundleURL, bookID: 1))
+        let cover = try placeCover(lib, Data(count: size))
         let identity = try FileIdentity(url)
-        try await serving(makeCore(lib, stallLimits(.seconds(6)))) { port in
+        // More than the sending and the receiving socket can hold together, at the largest size the system allows.
+        let fileCount = 3 * (try largestSocketBuffer()) / size
+        var limits = stallLimits(.seconds(6))
+        limits.maxConnections = 1
+        try await serving(makeCore(lib, limits)) { port in
             let client = try RawClient(port: port)
             defer { client.close() }
-            // More than the system buffers hold: at some point a file, already open, waits behind unsent bytes.
+            // At some point a file, already open, waits behind unsent bytes.
             try await client.send(cover)
-            for _ in 0..<80 {
+            for _ in 0..<fileCount {
                 try await client.send("/api/v1/libraries/\(lib.uuid)/books/\(id)/file")
             }
             // Files that still get through are open only for a moment, so look for one that stays open.
@@ -223,6 +228,12 @@ struct ConnectionLimitTests {
                 seen = OpenDescriptors.count(for: identity) == 1 ? seen + 1 : 0
                 return seen == 10
             })
+            // Reading from the client would let the server go on, so watch for the close from outside:
+            // another connection is served only once this one is gone.
+            let next = try RawClient(port: port)
+            defer { next.close() }
+            try await next.send(Self.info)
+            #expect(try await eventually(within: .seconds(60)) { try await !next.staysSilent(milliseconds: 100) })
             #expect(try await OpenDescriptors.areGone(for: identity))
             #expect(try await client.drain().closed)
         }
@@ -232,7 +243,7 @@ struct ConnectionLimitTests {
     /// 受け取り終えて静かになれば、無通信の時間で閉じる。
     @Test func slowReceiverOfALargeResponseIsNotClosed() async throws {
         let fx = try TestLibraryFixture(name: "CL-SLOW", bookCount: 1); defer { fx.cleanup() }
-        let lib = fx.servedLibrary(), cover = try largeCover(lib)
+        let lib = fx.servedLibrary(), cover = try placeCover(lib)
         var limits = stallLimits(.seconds(3))
         limits.idleTimeout = .seconds(2)
         try await serving(makeCore(lib, limits)) { port in
@@ -281,7 +292,7 @@ struct ConnectionLimitTests {
     /// 大きい本体は区切って書き、見出しは変えない。小さい本体はそのまま 1 回で書く。
     @Test func largeBodiesAreWrittenInChunks() async throws {
         let fx = try TestLibraryFixture(name: "CL-CHUNK", bookCount: 1); defer { fx.cleanup() }
-        let lib = fx.servedLibrary(), cover = try largeCover(lib)
+        let lib = fx.servedLibrary(), cover = try placeCover(lib)
         var limits = RequestLimits()
         limits.fileChunkBytes = 1_000
         let core = makeCore(lib, limits)
@@ -356,6 +367,10 @@ struct ConnectionLimitTests {
         var core = makeCore(lib, limits)
         core.eventHeartbeat = cause == "heartbeat" ? .milliseconds(20) : .seconds(600)
         let writer = HeldWriter()
+        // The writer holds the first one. Of the rest, one buffer fits behind the writer, one in the subscription,
+        // and one can be on its way between them, so the last one never fits, however the tasks take turns.
+        let published = [LiveEvent.settingsChanged(library: lib.uuid)]
+            + (1...(2 * limits.eventBuffer + 2)).map { .bookChanged(library: lib.uuid, bookID: $0) }
         do {
             let response = try await openEvents(core)
             #expect(try await openEvents(core).status == .serviceUnavailable)
@@ -364,14 +379,9 @@ struct ConnectionLimitTests {
             let watchdog = Task { try await Task.sleep(for: .seconds(20)); body.cancel() }
             defer { watchdog.cancel() }
             if cause == "event" {
-                // The writer holds the first frame; the rest fill the buffer, and the last one does not fit.
-                await core.eventHub.publish(.settingsChanged(library: lib.uuid))
+                await core.eventHub.publish(published[0])
                 #expect(try await eventually { writer.isHolding })
-                for id in 1...(limits.eventBuffer + 1) {
-                    await core.eventHub.publish(id % 2 == 0 ? .settingsChanged(library: lib.uuid)
-                                                            : .bookChanged(library: lib.uuid, bookID: id))
-                    try await Task.sleep(for: .milliseconds(2))
-                }
+                for event in published.dropFirst() { await core.eventHub.publish(event) }
             } else {
                 #expect(try await eventually { writer.isHolding })
                 try await Task.sleep(for: .seconds(3))
@@ -382,10 +392,13 @@ struct ConnectionLimitTests {
         }
         let (chunks, finished) = writer.log.withLock { $0 }
         #expect(finished)
-        #expect(chunks.count == 1 + limits.eventBuffer)
         if cause == "event" {
-            #expect(chunks.last?.contains("settingsChanged") == true)
-            #expect(chunks.dropLast().last?.contains("bookChanged") == true)
+            // How many get through depends on which buffer overflowed first, but nothing before the end is missing.
+            #expect(chunks.count >= 1 + limits.eventBuffer)
+            #expect(chunks.count < published.count)
+            #expect(chunks == published.prefix(chunks.count).map { $0.sseFrame() })
+        } else {
+            #expect(chunks.count == 1 + limits.eventBuffer)
         }
         #expect(try await eventually { try await openEvents(core).status == .ok })
     }
@@ -409,9 +422,20 @@ struct ConnectionLimitTests {
             .respond(to: Request(head: head, body: .init(buffer: ByteBuffer())), context: context)
     }
 
+    /// ソケットの送り・受けのバッファ 1 つに、システムが許す最大の大きさ。
+    private func largestSocketBuffer() throws -> Int {
+        var value: Int32 = 0
+        var length = MemoryLayout<Int32>.size
+        guard sysctlbyname("kern.ipc.maxsockbuf", &value, &length, nil, 0) == 0 else {
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
+        return Int(value)
+    }
+
     /// 期限までに `condition` が成り立てば true。
-    private func eventually(_ condition: () async throws -> Bool) async throws -> Bool {
-        let deadline = ContinuousClock.now + .seconds(20)
+    private func eventually(within limit: Duration = .seconds(20),
+                            _ condition: () async throws -> Bool) async throws -> Bool {
+        let deadline = ContinuousClock.now + limit
         while ContinuousClock.now < deadline {
             if try await condition() { return true }
             try await Task.sleep(for: .milliseconds(20))
