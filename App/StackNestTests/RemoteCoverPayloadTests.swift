@@ -108,11 +108,47 @@ struct RemoteCoverPayloadTests {
 
     @Test("ページの大きさが極端でも画素数は決まった範囲に収まる", arguments: [
         "/MediaBox[0 0 2000000 2000000]", "/MediaBox[0 0 0.5 0.5]", "/MediaBox[0 0 1000000 1]", "/MediaBox[0 0 1 1000000]",
+        "/MediaBox[0 0 0.0000000000000000000000000000001 0.0000000000000000000000000000001]",
     ])
     func extremePagesStayBounded(_ page: String) async throws {
         let sent = try await RemoteCoverPayload.bytesToSend(for: SamplePDF.make(page: page))
         let pixels = try #require(CoverJPEG.pixelCount(of: sent))
         #expect(pixels <= RemoteCoverPayload.longSidePixels * RemoteCoverPayload.longSidePixels)
+    }
+
+    @Test("どんな辺の長さでも、画素数は上限の内か、描けない扱いになる")
+    func pixelSizeIsBoundedOrRefused() {
+        let sides: [CGFloat] = [0, -1, .leastNonzeroMagnitude, .leastNormalMagnitude / 100, 1e-305, 1e-200, 0.5, 200,
+                                1e30, 1e300, .greatestFiniteMagnitude, .infinity, -.infinity, .nan]
+        let limit = RemoteCoverPayload.longSidePixels
+        for width in sides {
+            for height in sides {
+                guard let size = RemoteCoverPayload.pixelSize(for: CGSize(width: width, height: height)) else { continue }
+                #expect((1...limit).contains(size.width) && (1...limit).contains(size.height), "\(width) x \(height)")
+                // 描くときに掛ける倍率も有限。
+                #expect((CGFloat(size.width) / width).isFinite && (CGFloat(size.height) / height).isFinite,
+                        "\(width) x \(height)")
+            }
+        }
+        let refused: [CGFloat] = [0, -1, .leastNonzeroMagnitude, .leastNormalMagnitude / 100, .infinity, -.infinity, .nan]
+        for side in refused {
+            #expect(RemoteCoverPayload.pixelSize(for: CGSize(width: side, height: 200)) == nil, "\(side)")
+            #expect(RemoteCoverPayload.pixelSize(for: CGSize(width: 200, height: side)) == nil, "\(side)")
+        }
+        for side in refused + [1e-305] {
+            #expect(RemoteCoverPayload.pixelSize(for: CGSize(width: side, height: side)) == nil, "\(side)")
+        }
+        #expect(RemoteCoverPayload.pixelSize(for: CGSize(width: 200, height: 100))! == (limit, limit / 2))
+        #expect(RemoteCoverPayload.pixelSize(for: CGSize(width: 1e30, height: 1e30))! == (limit, limit))
+    }
+
+    /// 小さすぎる辺は、PDF を読むときに 0 になる。
+    @Test("ページの辺がほとんど 0 の PDF は投げる")
+    func vanishingPagesThrow() async {
+        let side = "0." + String(repeating: "0", count: 200) + "1"
+        await #expect(throws: RemoteCoverPayload.UndrawablePDF.self) {
+            try await RemoteCoverPayload.bytesToSend(for: SamplePDF.make(page: "/MediaBox[0 0 \(side) \(side)]"))
+        }
     }
 
     @Test("画像のファイルは元のバイトのまま", arguments: [UTType.png, .jpeg, .tiff])

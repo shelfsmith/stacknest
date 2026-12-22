@@ -2018,12 +2018,17 @@ final class RemoteLibraryState {
         try await Task.sleep(for: .seconds($0))
     }
 
-    /// サーバが混み合っていたら、伝えられた秒数の後に 1 回だけ取り直す。待つ間に取り消されたら取り直さずに投げる。
+    /// 混雑の後の取り直しの前に待つ、最長の秒数。サーバがもっと長く伝えても、画面をそれ以上待たせない。
+    private static let maxBusyRetryWait: TimeInterval = 10
+
+    /// サーバが混み合っていたら、伝えられた秒数（最長 `maxBusyRetryWait`）の後に 1 回だけ取り直す。
+    /// 待つ間に取り消されたら取り直さずに投げる。
     private func retryingOnceWhenBusy<T>(_ fetch: () async throws -> T) async throws -> T {
         do {
             return try await fetch()
         } catch RemoteClientError.limited(RequestLimitCode.busy.rawValue, _, let retryAfter) {
-            try await busyRetrySleep(retryAfter ?? TimeInterval(RequestLimitCode.defaultRetryAfterSeconds))
+            let wait = retryAfter ?? TimeInterval(RequestLimitCode.defaultRetryAfterSeconds)
+            try await busyRetrySleep(min(wait, Self.maxBusyRetryWait))
             try Task.checkCancellation()
             return try await fetch()
         }

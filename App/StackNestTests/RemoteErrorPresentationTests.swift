@@ -405,6 +405,17 @@ final class RemoteLimitPresentationTests {
         #expect(s.errorText == nil)
     }
 
+    @Test("伝えられた秒数が大きくても、待つのは 10 秒まで（列と棚）", arguments: ["10", "11", "3600"])
+    func busyWaitIsBounded(_ retryAfter: String) async {
+        let (facets, facetWaits) = facetState([busy(retryAfter), .json(["a"])])
+        #expect(await facets.facetValues("author", []) == ["a"])
+        #expect(facetWaits.seconds == [10])
+        let (shelves, shelfWaits) = shelfState([busy(retryAfter), .json([favorites])])
+        await shelves.loadShelves()
+        #expect(shelves.shelves.map(\.id) == [1])
+        #expect(shelfWaits.seconds == [10])
+    }
+
     @Test("見出しが無ければ既定の秒数")
     func facetsUseTheDefaultWait() async {
         let (s, waits) = facetState([busy(nil), .json(["a"])])

@@ -31,6 +31,19 @@ enum RemoteCoverPayload {
         return type as String == UTType.pdf.identifier
     }
 
+    /// `page` の大きさのページを描く画素数。長辺は `longSidePixels`、短辺は 1 以上。
+    /// 辺が 0 以下・有限でない・倍率が有限にならないほど小さいときは nil（描けない）。
+    static func pixelSize(for page: CGSize) -> (width: Int, height: Int)? {
+        guard page.width.isFinite, page.height.isFinite, page.width > 0, page.height > 0 else { return nil }
+        let scale = CGFloat(longSidePixels) / max(page.width, page.height)
+        guard scale.isFinite else { return nil }
+        let width = max(1, Int((page.width * scale).rounded()))
+        let height = max(1, Int((page.height * scale).rounded()))
+        // A side drawn as one pixel is scaled more than the page as a whole.
+        guard (CGFloat(width) / page.width).isFinite, (CGFloat(height) / page.height).isFinite else { return nil }
+        return (width, height)
+    }
+
     /// 1 ページ目を白地の JPEG に描く。範囲（CropBox）と向きは、切り抜きのシートが見せる `NSImage` と同じ。
     /// 切り抜きは割合で送るので、範囲が違うとずれる。
     private static func firstPageImage(of data: Data) -> Data? {
@@ -40,12 +53,8 @@ enum RemoteCoverPayload {
         let box = page.getBoxRect(.cropBox)
         let sideways = page.rotationAngle % 180 != 0
         let shown = sideways ? CGSize(width: box.height, height: box.width) : box.size
-        guard shown.width.isFinite, shown.height.isFinite, shown.width > 0, shown.height > 0 else { return nil }
-
-        let scale = CGFloat(longSidePixels) / max(shown.width, shown.height)
-        let width = max(1, Int((shown.width * scale).rounded()))
-        let height = max(1, Int((shown.height * scale).rounded()))
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+        guard let (width, height) = pixelSize(for: shown),
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
         context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
