@@ -119,4 +119,83 @@ struct StampEndpointsTests {
         let row = try fixture.db.fetchBook(id: 1)
         #expect(row?.genre == "少年")
     }
+
+    // MARK: - 文字の長さの上限
+
+    private func expectStamp(_ status: HTTPResponse.Status, _ client: some TestClientProtocol, _ uuid: String,
+                             value: String? = nil, clear: Bool = false, bookIDs: [Int],
+                             sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        let request = StampApplyRequest(field: "genre", value: value, clear: clear, bookIDs: bookIDs)
+        try await client.execute(
+            uri: "/api/v1/libraries/\(uuid)/books/stamp", method: .post,
+            headers: [.authorization: "Bearer W", .contentType: "application/json", .acceptLanguage: "en"],
+            body: .init(bytes: Array(try JSONEncoder().encode(request)))
+        ) { response in
+            #expect(response.status == status, sourceLocation: sourceLocation)
+            if status == .ok {
+                let reply = try? decodeReply(response.body)
+                #expect(reply?.updated == bookIDs.count, sourceLocation: sourceLocation)
+            } else {
+                let refusal = try? JSONDecoder().decode(SearchQueryErrorBody.self, from: Data(buffer: response.body))
+                #expect(refusal == SearchQueryErrorBody(
+                    message: "The text is too long (limit: 1000 characters).", code: "value_too_long"),
+                    sourceLocation: sourceLocation)
+            }
+        }
+    }
+
+    private func setGenre(_ fixture: TestLibraryFixture, _ values: [Int: String]) throws {
+        try fixture.db.updateBookColumn("genre", values: values)
+    }
+
+    private func genres(_ fixture: TestLibraryFixture) throws -> [String?] {
+        try (1...3).map { try fixture.db.fetchBook(id: $0)?.genre }
+    }
+
+    /// 1 冊でも上限を超えるなら、先に並んだ本も含めて何も書かない。
+    @Test func stampRefusedForOneBookChangesNone() async throws {
+        let fixture = try TestLibraryFixture(name: "StampLimit", bookCount: 3)
+        defer { fixture.cleanup() }
+        let uuid = fixture.servedLibrary().uuid
+        let nearlyFull = String(repeating: "あ", count: 996)
+        try setGenre(fixture, [1: "A", 2: "B", 3: nearlyFull])
+        try await makeApp(fixture.servedLibrary()).test(.router) { client in
+            try await expectStamp(.badRequest, client, uuid, value: "かきく", bookIDs: [1, 2, 3])
+            #expect(try genres(fixture) == ["A", "B", nearlyFull])
+            // 996 + 2 + 2 is exactly the limit.
+            try await expectStamp(.ok, client, uuid, value: "かき", bookIDs: [1, 2, 3])
+            #expect(try genres(fixture) == ["A, かき", "B, かき", "\(nearlyFull), かき"])
+        }
+    }
+
+    @Test func stampValueLimit() async throws {
+        let fixture = try TestLibraryFixture(name: "StampValue", bookCount: 3)
+        defer { fixture.cleanup() }
+        let uuid = fixture.servedLibrary().uuid
+        let long = String(repeating: "あ", count: 1_001)
+        try setGenre(fixture, [1: long, 2: "\(long), B", 3: "C"])
+        try await makeApp(fixture.servedLibrary()).test(.router) { client in
+            try await expectStamp(.badRequest, client, uuid, value: long, bookIDs: [1, 2, 3])
+            #expect(try genres(fixture) == [long, "\(long), B", "C"])
+            // Every book already has the value, so nothing changes.
+            try await expectStamp(.ok, client, uuid, value: long, bookIDs: [1, 2])
+            #expect(try genres(fixture) == [long, "\(long), B", "C"])
+        }
+    }
+
+    /// 上限より長い値を持つ本も、既にある値のスタンプとクリアは通る。
+    @Test func longExistingValueAllowsNoOpAndClear() async throws {
+        let fixture = try TestLibraryFixture(name: "StampLong", bookCount: 3)
+        defer { fixture.cleanup() }
+        let uuid = fixture.servedLibrary().uuid
+        let long = "SF, " + String(repeating: "あ", count: 1_200)
+        try setGenre(fixture, [1: long, 2: "B", 3: "C"])
+        try await makeApp(fixture.servedLibrary()).test(.router) { client in
+            try await expectStamp(.ok, client, uuid, value: "SF", bookIDs: [1, 2])
+            #expect(try genres(fixture) == [long, "B, SF", "C"])
+            try await expectStamp(.badRequest, client, uuid, value: "か", bookIDs: [1])
+            try await expectStamp(.ok, client, uuid, clear: true, bookIDs: [1, 2])
+            #expect(try genres(fixture) == [nil, nil, "C"])
+        }
+    }
 }

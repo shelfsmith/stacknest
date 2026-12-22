@@ -136,7 +136,7 @@ components:
           description: 人の読む文（`Accept-Language` の言語）。
         code:
           type: string
-          enum: [invalid_pattern, unknown_field, empty_pattern, pattern_too_long, search_timed_out, path_not_allowed, path_operations_disabled, path_not_acceptable, trash_not_acceptable, busy, too_many_values, too_many_conditions, too_many_shelves]
+          enum: [invalid_pattern, unknown_field, empty_pattern, pattern_too_long, search_timed_out, path_not_allowed, path_operations_disabled, path_not_acceptable, trash_not_acceptable, busy, too_many_values, too_many_conditions, value_too_long, too_many_shelves]
           description: |
             機械向けの種類。invalid_pattern（壊れたパターン）・unknown_field（知らない列名）・
             empty_pattern（`//`）・pattern_too_long（1 項 256 文字・全体 1,024 文字を超えた）・
@@ -146,7 +146,8 @@ components:
             path_not_acceptable は本の付け直し（再リンク）の新しいパスを受け入れないときの 403、
             trash_not_acceptable は本のファイルをゴミ箱へ送る対象として受け入れないときの 403 の本文で使う（同じ形）。
             busy はサーバが混み合っているときの 503 の本文で使う（同じ形）。
-            too_many_values（絞り込みの値が多すぎる）・too_many_conditions（スマートシェルフの条件が多すぎる）は 400、
+            too_many_values（絞り込みの値が多すぎる）・too_many_conditions（スマートシェルフの条件が多すぎる）・
+            value_too_long（文字が長すぎる）は 400、
             too_many_shelves（書庫の棚が多すぎる）は 409 の本文で使う（同じ形）。
     ServerCapabilities:
       type: object
@@ -2130,6 +2131,7 @@ paths:
         手動の棚（`isSmart: false`）かスマートシェルフ（`isSmart: true`・`conditions` が要る）を作る。
         スマートシェルフで `conditions` が無ければ 400、手動の棚に `conditions` を付けたら 409。
         1 つの棚の条件の数には上限があり、超えると 400 `too_many_conditions`。
+        名前の長さ（Unicode スカラー）にも上限があり、超えると 400 `value_too_long`。
         1 つの書庫の棚の数にも上限があり（取り込んだ棚とお気に入りも数える）、超えると 409 `too_many_shelves`。
         応答の `bookCount` は 0（数えるのは一覧だけ）。`settingsChanged` イベントを出す。
         **edit 以上の tier が必要。** 施錠した書庫では書庫の鍵（`X-Library-Token`）が要る。
@@ -2162,7 +2164,8 @@ paths:
                 $ref: '#/components/schemas/ShelfDTO'
         '400':
           description: |
-            本文が読めない・スマートシェルフに conditions が無い・条件が多すぎる（`error.code` が `too_many_conditions`）。
+            本文が読めない・スマートシェルフに conditions が無い・条件が多すぎる（`error.code` が `too_many_conditions`）・
+            名前が長すぎる（同じく `value_too_long`）。
             それ以外では `code` が無い。
           content:
             application/json:
@@ -2208,7 +2211,8 @@ paths:
       summary: シェルフの名前・条件の変更（edit 以上）
       description: |
         シェルフの名前を変える。スマートシェルフなら条件（`conditions`）も変えられる（どちらも省けば何もしない）。
-        お気に入りの棚の名前を変えようとした・手動の棚に条件を付けたら 409、条件の数が上限を超えたら 400 `too_many_conditions`
+        お気に入りの棚の名前を変えようとした・手動の棚に条件を付けたら 409、条件の数が上限を超えたら 400 `too_many_conditions`、
+        名前の長さ（Unicode スカラー）が上限を超えたら 400 `value_too_long`
         （どれかが当たれば何も変えない）。
         応答の `bookCount` は 0。変えたときは `settingsChanged` イベントを出す。
         **edit 以上の tier が必要。** 施錠した書庫では書庫の鍵（`X-Library-Token`）が要る。
@@ -2248,7 +2252,8 @@ paths:
                 $ref: '#/components/schemas/ShelfDTO'
         '400':
           description: |
-            本文が読めない・条件が多すぎる（`error.code` が `too_many_conditions`）。
+            本文が読めない・条件が多すぎる（`error.code` が `too_many_conditions`）・
+            名前が長すぎる（同じく `value_too_long`）。
             それ以外では `code` が無い。
           content:
             application/json:
@@ -2667,6 +2672,8 @@ paths:
       description: |
         書籍のメタデータを部分更新する。null フィールドは変更しない。
         `clear*` フラグが true のフィールドは NULL 化する。
+        文字の項目の長さ（保存する形にそろえた後の Unicode スカラー。`memo` はほかより長い）には上限があり、
+        超えると 400 `value_too_long` で何も変えない。上限を超えていても、今の値より長くならなければ通す。
         **edit 以上の tier が必要。**
         更新したら `bookChanged` イベントを出す。
       tags: [Books]
@@ -2701,6 +2708,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BookDetailDTO'
+        '400':
+          description: |
+            本文が読めない・文字が長すぎる（`error.code` が `value_too_long`）。
+            それ以外では `code` が無い。
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SearchQueryErrorBody'
+                  - type: object
+                    description: ほかの 400（`code` なし。本文が空のこともある）
+                    properties:
+                      error:
+                        type: object
+                        properties:
+                          message:
+                            type: string
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -2940,6 +2964,8 @@ paths:
       summary: 一括スタンプ適用（edit 以上）
       description: |
         指定書籍 ID リストに対して、指定フィールドへ値を append またはクリアする。
+        足した後の項目の長さ（Unicode スカラー）には上限があり、超える本が 1 冊でもあれば、どの本も変えずに 400 `value_too_long`。
+        値を既に持つ本とクリアには掛からない。
         **edit 以上の tier が必要。**
         本文の `bookIDs` の 1 冊ごとに `bookChanged` イベントを出す。
       tags: [Stamps]
@@ -2969,7 +2995,22 @@ paths:
               schema:
                 $ref: '#/components/schemas/StampApplyReply'
         '400':
-          description: 不正なフィールド名
+          description: |
+            本文が読めない・不正なフィールド名・文字が長すぎる（`error.code` が `value_too_long`）。
+            それ以外では `code` が無い。
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SearchQueryErrorBody'
+                  - type: object
+                    description: ほかの 400（`code` なし。本文が空のこともある）
+                    properties:
+                      error:
+                        type: object
+                        properties:
+                          message:
+                            type: string
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':

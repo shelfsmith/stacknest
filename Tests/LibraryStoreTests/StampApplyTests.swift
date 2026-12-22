@@ -50,4 +50,16 @@ struct StampApplyTests {
             try applyStampToBooks(db: db, field: "title", value: "x", clear: false, bookIDs: [])
         }
     }
+
+    /// 上限を渡さなければ、長さは見ない。渡せば、超える本が 1 冊でもあると何も書かない。
+    @Test func maxLengthIsOptional() throws {
+        let (db, id) = try makeDBWithBook(genre: "少年")
+        let long = String(repeating: "あ", count: 2_000)
+        #expect(throws: StampApplyError.valueTooLong(limit: 1_999)) {
+            try applyStampToBooks(db: db, field: "genre", value: long, clear: false, bookIDs: [id], maxLength: 1_999)
+        }
+        #expect(try db.fetchBook(id: id)?.genre == "少年")
+        #expect(try applyStampToBooks(db: db, field: "genre", value: long, clear: false, bookIDs: [id]) == 1)
+        #expect(try db.fetchBook(id: id)?.genre == "少年, \(long)")
+    }
 }

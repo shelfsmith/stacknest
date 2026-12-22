@@ -834,23 +834,37 @@ public final class Database: @unchecked Sendable {
     public func addToBookField(id: Int, column: String, value: String) throws -> Bool {
         try Self.validateMultiValueColumn(column)
         guard let q = queue else { return false }
-        return try q.write { db in
-            let current = try String.fetchOne(db, sql: "SELECT \(column) FROM book WHERE id = ?", arguments: [id])
-            let (updated, didAdd) = MultiValueParser.append(to: current, value: TextNormalize.nfc(value))
-            if didAdd {
-                try db.execute(sql: "UPDATE book SET \(column) = ? WHERE id = ?", arguments: [updated, id])
+        return try q.write { try Self.addToBookField($0, id: id, column: column, value: value) }
+    }
+
+    /// `addToBookField(id:column:value:)` の中身。開いている書き込みトランザクションの中から呼ぶ。
+    /// `maxLength` を渡すと、足した後の値がそれより長くなるときに `StampApplyError.valueTooLong` を投げる
+    /// （既にある値は足さないので、何も起きない）。
+    static func addToBookField(_ db: GRDB.Database, id: Int, column: String, value: String,
+                               maxLength: Int? = nil) throws -> Bool {
+        try validateMultiValueColumn(column)
+        let current = try String.fetchOne(db, sql: "SELECT \(column) FROM book WHERE id = ?", arguments: [id])
+        let (updated, didAdd) = MultiValueParser.append(to: current, value: TextNormalize.nfc(value))
+        if didAdd {
+            if let maxLength, updated.unicodeScalars.count > maxLength {
+                throw StampApplyError.valueTooLong(limit: maxLength)
             }
-            return didAdd
+            try db.execute(sql: "UPDATE book SET \(column) = ? WHERE id = ?", arguments: [updated, id])
         }
+        return didAdd
     }
 
     /// マルチ値 field を NULL にクリア。
     public func clearBookField(id: Int, column: String) throws {
         try Self.validateMultiValueColumn(column)
         guard let q = queue else { return }
-        try q.write { db in
-            try db.execute(sql: "UPDATE book SET \(column) = NULL WHERE id = ?", arguments: [id])
-        }
+        try q.write { try Self.clearBookField($0, id: id, column: column) }
+    }
+
+    /// `clearBookField(id:column:)` の中身。開いている書き込みトランザクションの中から呼ぶ。
+    static func clearBookField(_ db: GRDB.Database, id: Int, column: String) throws {
+        try validateMultiValueColumn(column)
+        try db.execute(sql: "UPDATE book SET \(column) = NULL WHERE id = ?", arguments: [id])
     }
 
     /// whitelist バリデーション。multiValueColumns を共用する。
@@ -2073,6 +2087,16 @@ public final class Database: @unchecked Sendable {
         return parts.isEmpty ? raw : MultiValueParser.join(parts)
     }
 
+    /// 書名を保存する形にそろえる。
+    private static func normalizedTitle(_ raw: String) -> String {
+        TextNormalize.nfc(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// 多値の項目を保存する形にそろえる。
+    private static func normalizedList(_ raw: String?) -> String? {
+        normalizeMultiValue(raw).map { TextNormalize.nfc($0) }
+    }
+
     /// Validates a patch and produces the SQL bindings.
     /// Title is trimmed and rejected if empty. Rating/bookType are clamped to 0...5.
     /// Multi-value text fields (author/genre/keywordA/B/C/neta) are normalized via
@@ -2080,22 +2104,22 @@ public final class Database: @unchecked Sendable {
     private func validatedBindings(for patch: BookPatch) throws -> PatchBindings {
         let trimmedTitle: String?
         if let t = patch.title {
-            let trimmed = t.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
+            let normalized = Self.normalizedTitle(t)
+            if normalized.isEmpty {
                 throw BookPatchError.emptyTitle
             }
-            trimmedTitle = TextNormalize.nfc(trimmed)
+            trimmedTitle = normalized
         } else {
             trimmedTitle = nil
         }
         return PatchBindings(
             trimmedTitle: trimmedTitle,
-            author: Self.normalizeMultiValue(patch.author).map { TextNormalize.nfc($0) },
-            keywordA: Self.normalizeMultiValue(patch.keywordA).map { TextNormalize.nfc($0) },
-            keywordB: Self.normalizeMultiValue(patch.keywordB).map { TextNormalize.nfc($0) },
-            keywordC: Self.normalizeMultiValue(patch.keywordC).map { TextNormalize.nfc($0) },
-            genre: Self.normalizeMultiValue(patch.genre).map { TextNormalize.nfc($0) },
-            neta: Self.normalizeMultiValue(patch.neta).map { TextNormalize.nfc($0) },
+            author: Self.normalizedList(patch.author),
+            keywordA: Self.normalizedList(patch.keywordA),
+            keywordB: Self.normalizedList(patch.keywordB),
+            keywordC: Self.normalizedList(patch.keywordC),
+            genre: Self.normalizedList(patch.genre),
+            neta: Self.normalizedList(patch.neta),
             memo: TextNormalize.nfc(patch.memo),
             clampedRating: patch.rating.map { max(0, min(5, $0)) },
             unseenInt: patch.unseen.map { $0 ? 1 : 0 },
@@ -2109,6 +2133,30 @@ public final class Database: @unchecked Sendable {
             pageDirection: patch.pageDirection,
             clearPageDirection: patch.clearPageDirection
         )
+    }
+
+    /// `patch` を書くと `limits` を超える項目があれば、その項目の上限を返す（書き込みはしない）。
+    ///
+    /// 数えるのは保存する形にそろえた後の Unicode スカラー。上限を超えていても、`current` の値（同じ形に
+    /// そろえて数える）より長くならなければ通す。既に長い本の、ほかの項目の編集や短縮を妨げないため。
+    public func exceededTextLimit(for patch: BookPatch, current: BookRow, limits: BookTextLimits) throws -> Int? {
+        let new = try validatedBindings(for: patch)
+        func exceeds(_ value: String?, _ stored: @autoclosure () -> String?, _ limit: Int) -> Bool {
+            guard let count = value?.unicodeScalars.count, count > limit else { return false }
+            return count > (stored()?.unicodeScalars.count ?? 0)
+        }
+        if exceeds(new.trimmedTitle, Self.normalizedTitle(current.title), limits.short)
+            || exceeds(new.author, Self.normalizedList(current.author), limits.short)
+            || exceeds(new.genre, Self.normalizedList(current.genre), limits.short)
+            || exceeds(new.neta, Self.normalizedList(current.neta), limits.short)
+            || exceeds(new.keywordA, Self.normalizedList(current.keywordA), limits.short)
+            || exceeds(new.keywordB, Self.normalizedList(current.keywordB), limits.short)
+            || exceeds(new.keywordC, Self.normalizedList(current.keywordC), limits.short)
+            // clearSeries wins over the value, so the value is never stored.
+            || (!new.clearSeries && exceeds(new.series, TextNormalize.nfc(current.series), limits.short)) {
+            return limits.short
+        }
+        return exceeds(new.memo, TextNormalize.nfc(current.memo), limits.memo) ? limits.memo : nil
     }
 
     /// Builds the StatementArguments array for updateBookSQL given pre-validated bindings + book id.

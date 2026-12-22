@@ -4,6 +4,7 @@ import Foundation
 import Hummingbird
 import HummingbirdTesting
 import LibraryServerAPI
+import LibraryStore
 @testable import LibraryServer
 
 @Suite("PATCH /books/:id endpoint")
@@ -258,5 +259,155 @@ struct PatchBookEndpointTests {
         // 最終値は両方の更新のうちどちらか（両方の PATCH が実際に適用されている）。
         let finalTitle = try fixture.db.fetchBook(id: 1)?.title
         #expect(finalTitle == "A" || finalTitle == "B")
+    }
+
+    // MARK: - 文字の長さの上限
+
+    private static let shortColumns = [
+        "title", "author", "genre", "series", "neta", "keywordA", "keywordB", "keywordC",
+    ]
+
+    private func value(of field: String, in row: BookRow) -> String? {
+        switch field {
+        case "title": row.title
+        case "author": row.author
+        case "genre": row.genre
+        case "series": row.series
+        case "neta": row.neta
+        case "keywordA": row.keywordA
+        case "keywordB": row.keywordB
+        case "keywordC": row.keywordC
+        default: row.memo
+        }
+    }
+
+    /// `fields` だけを送る PATCH の状態を確かめる。400 なら code と文も確かめる。
+    private func expectPatch(_ status: HTTPResponse.Status, _ client: some TestClientProtocol, _ uuid: String,
+                             _ fields: [String: Any], limit: Int = 1_000,
+                             sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        var body = fields
+        for flag in ["clearSeries", "clearVolume", "clearPageDirection"] where body[flag] == nil { body[flag] = false }
+        try await client.execute(
+            uri: "/api/v1/libraries/\(uuid)/books/1", method: .patch,
+            headers: [.authorization: "Bearer W", .contentType: "application/json", .acceptLanguage: "en"],
+            body: .init(bytes: Array(try JSONSerialization.data(withJSONObject: body)))
+        ) { response in
+            #expect(response.status == status, sourceLocation: sourceLocation)
+            guard status == .badRequest else { return }
+            let refusal = try? JSONDecoder().decode(SearchQueryErrorBody.self, from: Data(buffer: response.body))
+            #expect(refusal == SearchQueryErrorBody(
+                message: "The text is too long (limit: \(limit) characters).", code: "value_too_long"),
+                sourceLocation: sourceLocation)
+        }
+    }
+
+    @Test(arguments: shortColumns) func shortFieldLimit(field: String) async throws {
+        let fixture = try TestLibraryFixture(name: "ShortText", bookCount: 1)
+        defer { fixture.cleanup() }
+        let uuid = fixture.servedLibrary().uuid
+        let before = try #require(try fixture.db.fetchBook(id: 1))
+        try await makeApp(fixture: fixture).test(.router) { client in
+            // The other field in the same request is not written either.
+            let tooLong: [String: Any] = [field: String(repeating: "あ", count: 1_001), "rating": 5]
+            try await expectPatch(.badRequest, client, uuid, tooLong)
+            let refused = try #require(try fixture.db.fetchBook(id: 1))
+            #expect(value(of: field, in: refused) == value(of: field, in: before))
+            #expect(refused.rating == before.rating)
+
+            let longest = String(repeating: "あ", count: 1_000)
+            try await expectPatch(.ok, client, uuid, [field: longest])
+            let accepted = try #require(try fixture.db.fetchBook(id: 1))
+            #expect(value(of: field, in: accepted) == longest)
+        }
+    }
+
+    @Test func memoLimit() async throws {
+        let fixture = try TestLibraryFixture(name: "MemoText", bookCount: 1)
+        defer { fixture.cleanup() }
+        let uuid = fixture.servedLibrary().uuid
+        let before = try fixture.db.fetchBook(id: 1)?.memo
+        try await makeApp(fixture: fixture).test(.router) { client in
+            let tooLong = String(repeating: "あ", count: 10_001)
+            try await expectPatch(.badRequest, client, uuid, ["memo": tooLong], limit: 10_000)
+            #expect(try fixture.db.fetchBook(id: 1)?.memo == before)
+            let longest = String(repeating: "あ", count: 10_000)
+            try await expectPatch(.ok, client, uuid, ["memo": longest])
+            #expect(try fixture.db.fetchBook(id: 1)?.memo == longest)
+        }
+    }
+
+    /// 数えるのは、保存する形にそろえた後の Unicode スカラー。
+    @Test func countsUnicodeScalars() async throws {
+        let fixture = try TestLibraryFixture(name: "Scalars", bookCount: 1)
+        defer { fixture.cleanup() }
+        let uuid = fixture.servedLibrary().uuid
+        let decomposed = String(repeating: "か\u{3099}", count: 1_000)
+        #expect(decomposed.unicodeScalars.count == 2_000)
+        #expect(decomposed.precomposedStringWithCanonicalMapping.unicodeScalars.count == 1_000)
+        let combining = "x" + String(repeating: "\u{0301}", count: 1_000)
+        #expect(combining.count == 1)
+        #expect(combining.precomposedStringWithCanonicalMapping.unicodeScalars.count == 1_001)
+        let longest = String(repeating: "あ", count: 1_000)
+        let half = String(repeating: "あ", count: 499)
+
+        try await makeApp(fixture: fixture).test(.router) { client in
+            try await expectPatch(.ok, client, uuid, ["title": decomposed])
+            try await expectPatch(.badRequest, client, uuid, ["author": combining])
+            // The title is stored without surrounding spaces; the series and the memo keep them.
+            try await expectPatch(.ok, client, uuid, ["title": "  \(longest)  "])
+            try await expectPatch(.badRequest, client, uuid, ["series": "\(longest) "])
+            try await expectPatch(.badRequest, client, uuid, ["memo": String(repeating: "あ", count: 10_000) + " "],
+                                  limit: 10_000)
+            // A list is counted with its separators in the stored form: 499 + 2 + 499, then 499 + 2 + 500.
+            try await expectPatch(.ok, client, uuid, ["genre": "\(half)  ,   \(half) , "])
+            #expect(try fixture.db.fetchBook(id: 1)?.genre == "\(half), \(half)")
+            try await expectPatch(.badRequest, client, uuid, ["neta": "\(half),\(half)あ"])
+        }
+    }
+
+    @Test func existingLongMemoStaysEditable() async throws {
+        let fixture = try TestLibraryFixture(name: "LongMemo", bookCount: 1)
+        defer { fixture.cleanup() }
+        let uuid = fixture.servedLibrary().uuid
+        @Sendable func memo(_ count: Int) -> String { String(repeating: "あ", count: count) }
+        try fixture.db.write { try $0.execute(sql: "UPDATE book SET memo = ? WHERE id = 1", arguments: [memo(12_000)]) }
+
+        try await makeApp(fixture: fixture).test(.router) { client in
+            try await expectPatch(.ok, client, uuid, ["rating": 4])
+            try await expectPatch(.badRequest, client, uuid, ["memo": memo(12_001)], limit: 10_000)
+            try await expectPatch(.ok, client, uuid, ["memo": memo(12_000)])
+            #expect(try fixture.db.fetchBook(id: 1)?.memo == memo(12_000))
+            try await expectPatch(.ok, client, uuid, ["memo": memo(11_000)])
+            // The shorter text is now the one to compare with.
+            try await expectPatch(.badRequest, client, uuid, ["memo": memo(12_000)], limit: 10_000)
+        }
+        let row = try #require(try fixture.db.fetchBook(id: 1))
+        #expect(row.memo == memo(11_000))
+        #expect(row.rating == 4)
+    }
+
+    /// 区切りのそろっていない長い値を同じまま送り直しても、そろえた分だけ伸びたとは見ない。
+    @Test func existingLongListCanBeSentBack() async throws {
+        let fixture = try TestLibraryFixture(name: "LongList", bookCount: 1)
+        defer { fixture.cleanup() }
+        let uuid = fixture.servedLibrary().uuid
+        let stored = (0..<400).map { "作者\($0)" }.joined(separator: ",")
+        try fixture.db.write { try $0.execute(sql: "UPDATE book SET author = ? WHERE id = 1", arguments: [stored]) }
+        try await makeApp(fixture: fixture).test(.router) { client in
+            try await expectPatch(.ok, client, uuid, ["author": stored])
+            try await expectPatch(.badRequest, client, uuid, ["author": stored + "あ"])
+        }
+    }
+
+    /// 消す指定のあるシリーズは、一緒に送られた値を保存しないので数えない。
+    @Test func clearedSeriesIsNotCounted() async throws {
+        let fixture = try TestLibraryFixture(name: "ClearSeries", bookCount: 1)
+        defer { fixture.cleanup() }
+        let uuid = fixture.servedLibrary().uuid
+        try await makeApp(fixture: fixture).test(.router) { client in
+            let fields: [String: Any] = ["series": String(repeating: "あ", count: 1_001), "clearSeries": true]
+            try await expectPatch(.ok, client, uuid, fields)
+        }
+        #expect(try fixture.db.fetchBook(id: 1)?.series == nil)
     }
 }

@@ -932,4 +932,31 @@ struct BookRestoreEndpointTests {
         #expect(original != nil)
         #expect(dto.path == original)
     }
+
+    // MARK: - 上限より長いメモ
+
+    /// 消した本を失わないよう、上限より長いメモの本もそのまま戻す。
+    @Test func restoreKeepsLongMemo() async throws {
+        let fx = try TestLibraryFixture(name: "RestoreLongMemo", bookCount: 1)
+        defer { fx.cleanup() }
+        let lib = fx.servedLibrary()
+        let memo = String(repeating: "あ", count: 12_000)
+        try fx.db.updateBook(id: 1, patch: BookPatch(memo: memo))
+        try await makeApp(fixture: fx, adminTier: true).test(.router) { client in
+            let deleted = try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/books/1", method: .delete,
+                headers: [.authorization: "Bearer W"]
+            ) { response in
+                #expect(response.status == .ok)
+                return try JSONDecoder().decode(BookRestoreDTO.self, from: Data(buffer: response.body))
+            }
+            #expect(try fx.db.fetchBook(id: 1) == nil)
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/books/restore", method: .post,
+                headers: [.authorization: "Bearer W", .contentType: "application/json"],
+                body: .init(bytes: Array(try JSONEncoder().encode([deleted])))
+            ) { #expect($0.status == .ok) }
+        }
+        #expect(try fx.db.fetchBook(id: 1)?.memo == memo)
+    }
 }

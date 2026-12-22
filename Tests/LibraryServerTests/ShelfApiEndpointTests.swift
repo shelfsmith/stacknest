@@ -626,4 +626,70 @@ struct ShelfApiEndpointTests {
             }
         }
     }
+
+    // MARK: - ⑨ 題名の長さの上限
+
+    private func title(_ count: Int) -> String { String(repeating: "あ", count: count) }
+
+    @Test func shelfTitleLimit() async throws {
+        let fixture = try TestLibraryFixture(name: "ShelfTitle", bookCount: 0)
+        defer { fixture.cleanup() }
+        let base = "/api/v1/libraries/\(fixture.servedLibrary().uuid)/shelves"
+        let original = conditions(1)
+        let shelfID = try fixture.db.createSmartShelf(title: "Before", conditions: original)
+        let message = "The text is too long (limit: 1000 characters)."
+
+        try await makeApp(fixture: fixture).test(.router) { client in
+            for request in [ShelfCreateRequest(title: title(1_001), isSmart: false),
+                            ShelfCreateRequest(title: title(1_001), isSmart: true, conditions: conditions(1))] {
+                try await client.execute(uri: base, method: .post, headers: Self.editHeaders, body: try jsonBody(request)) {
+                    expectRefusal($0, .badRequest, code: "value_too_long", message: message)
+                }
+            }
+            // The conditions in the same request are not written either.
+            try await client.execute(
+                uri: "\(base)/\(shelfID)", method: .patch, headers: Self.editHeaders,
+                body: try jsonBody(ShelfUpdateRequest(title: title(1_001), conditions: conditions(2)))
+            ) { expectRefusal($0, .badRequest, code: "value_too_long", message: message) }
+            #expect(try fixture.db.fetchAllShelves().map(\.title) == ["Before"])
+            #expect(try fixture.db.fetchSmartShelfConditions(id: shelfID) == original)
+
+            try await client.execute(uri: base, method: .post, headers: Self.editHeaders,
+                                     body: try jsonBody(ShelfCreateRequest(title: title(1_000), isSmart: false))) {
+                #expect($0.status == .ok)
+            }
+            try await client.execute(uri: "\(base)/\(shelfID)", method: .patch, headers: Self.editHeaders,
+                                     body: try jsonBody(ShelfUpdateRequest(title: title(1_000)))) {
+                #expect($0.status == .ok)
+            }
+            #expect(try fixture.db.fetchAllShelves().map(\.title) == [title(1_000), title(1_000)])
+        }
+    }
+
+    /// 上限より長い題名を既に持つ棚は、条件だけなら変えられる。改名は上限までを求める。
+    @Test func shelfWithLongTitleStaysEditable() async throws {
+        let fixture = try TestLibraryFixture(name: "LongShelfTitle", bookCount: 0)
+        defer { fixture.cleanup() }
+        let base = "/api/v1/libraries/\(fixture.servedLibrary().uuid)/shelves"
+        let shelfID = try fixture.db.createSmartShelf(title: title(1_200), conditions: conditions(1))
+        let updated = conditions(2)
+        try await makeApp(fixture: fixture).test(.router) { client in
+            try await client.execute(uri: "\(base)/\(shelfID)", method: .patch, headers: Self.editHeaders,
+                                     body: try jsonBody(ShelfUpdateRequest(conditions: updated))) {
+                #expect($0.status == .ok)
+            }
+            #expect(try fixture.db.fetchSmartShelfConditions(id: shelfID) == updated)
+            try await client.execute(uri: "\(base)/\(shelfID)", method: .patch, headers: Self.editHeaders,
+                                     body: try jsonBody(ShelfUpdateRequest(title: title(1_001)))) {
+                expectRefusal($0, .badRequest, code: "value_too_long",
+                              message: "The text is too long (limit: 1000 characters).")
+            }
+            #expect(try fixture.db.fetchAllShelves().map(\.title) == [title(1_200)])
+            try await client.execute(uri: "\(base)/\(shelfID)", method: .patch, headers: Self.editHeaders,
+                                     body: try jsonBody(ShelfUpdateRequest(title: title(1_000)))) {
+                #expect($0.status == .ok)
+            }
+        }
+        #expect(try fixture.db.fetchAllShelves().map(\.title) == [title(1_000)])
+    }
 }

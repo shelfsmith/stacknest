@@ -579,6 +579,12 @@ public struct LibraryServerCore: Sendable {
         if conditions.rules.count > limit { throw limitError(.tooManyConditions, limit: limit) }
     }
 
+    /// 受け取った棚の題名が長すぎれば 400 `value_too_long`。
+    private func requireAcceptableShelfTitle(_ title: String) throws {
+        let limit = loadControl.limits.shortText
+        if title.unicodeScalars.count > limit { throw limitError(.valueTooLong, limit: limit) }
+    }
+
     public func buildApplication() -> some ApplicationProtocol {
         // G21 #6-2: 強制終了で残った実行時 temp を起動時に掃除する（24h TTL・best-effort）。
         // `buildApplication()` はテストからも ~90 箇所直接呼ばれるため、実サーバ起動経路が
@@ -858,6 +864,7 @@ public struct LibraryServerCore: Sendable {
             try context.requireEdit()
             let lib = try await resolver.resolveLibrary(request, context)
             let body = try await request.decode(as: ShelfCreateRequest.self, context: context)
+            try requireAcceptableShelfTitle(body.title)
             let maxShelves = loadControl.limits.shelvesPerLibrary
             let newID: Int64
             do {
@@ -888,6 +895,7 @@ public struct LibraryServerCore: Sendable {
             if body.conditions != nil, !row.isSmart { throw HTTPError(.conflict) }
             if body.title != nil, row.kind == "favorites" { throw HTTPError(.conflict) }
             if let conditions = body.conditions { try requireAcceptableConditionCount(conditions) }
+            if let title = body.title { try requireAcceptableShelfTitle(title) }
             var changed = false
             if let conditions = body.conditions {
                 try lib.db.updateSmartShelfConditions(id: shelfID, conditions: conditions)
@@ -1147,6 +1155,11 @@ public struct LibraryServerCore: Sendable {
             // PATCH は並行のまま）。
             return try await self.withBookPatchLock(uuid: lib.uuid, bookID: row0.id) {
                 guard let row = try lib.db.fetchBook(id: row0.id) else { throw HTTPError(.notFound) }
+                let limits = loadControl.limits
+                if let limit = try lib.db.exceededTextLimit(
+                    for: patch, current: row, limits: BookTextLimits(short: limits.shortText, memo: limits.memoText)) {
+                    throw limitError(.valueTooLong, limit: limit)
+                }
                 // G16 A2: DB 更新前に、今回リクエストで変更対象になったフィールドだけを
                 // pre-image として集める。クライアントはこれで undo の逆パッチを
                 // キャッシュ非依存に組み立てられる。
@@ -1203,7 +1216,10 @@ public struct LibraryServerCore: Sendable {
             let updated: Int
             do {
                 updated = try applyStampToBooks(db: lib.db, field: body.field, value: body.value,
-                                                clear: body.clear ?? false, bookIDs: body.bookIDs)
+                                                clear: body.clear ?? false, bookIDs: body.bookIDs,
+                                                maxLength: loadControl.limits.shortText)
+            } catch StampApplyError.valueTooLong(let limit) {
+                throw limitError(.valueTooLong, limit: limit)
             } catch is StampApplyError {
                 throw HTTPError(.badRequest)
             }
