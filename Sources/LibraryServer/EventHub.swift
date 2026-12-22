@@ -18,6 +18,8 @@ public enum LiveEventLibraryState: Sendable, Equatable {
 public actor EventHub {
     private struct Subscriber {
         let scope: GrantScope
+        /// 数の上限を数える主体。数えない購読では nil。
+        let principal: String?
         let continuation: AsyncStream<LiveEvent>.Continuation
     }
     private var subscribers: [UUID: Subscriber] = [:]
@@ -27,26 +29,46 @@ public actor EventHub {
     private let libraryState: @Sendable (String) async -> LiveEventLibraryState
     /// 施錠庫の保守のイベントの数（`done`・`total`・`count`）を 0 にするか（`LibraryServerConfig.hidesLockedLibraryCounts`）。
     private let hidesLockedCounts: Bool
+    /// 主体ごとの購読の数と、送り待ちの数。
+    private let limits: RequestLimits
 
     /// 既定は「すべて配信中・無施錠」（データソースを持たない単体テスト用）。
     /// `hidesLockedCounts` が true なら、施錠庫の保守のイベントの数を 0 にして種類だけ流す。
+    /// `limits` からは、主体ごとの購読の数と送り待ちの数を読む。
     public init(libraryState: @escaping @Sendable (String) async -> LiveEventLibraryState = { _ in .unlocked },
-                hidesLockedCounts: Bool = true) {
+                hidesLockedCounts: Bool = true, limits: RequestLimits = RequestLimits()) {
         self.libraryState = libraryState
         self.hidesLockedCounts = hidesLockedCounts
+        self.limits = limits
     }
 
     /// G23 の形（施錠だけを問う）。すべての書庫を配信中として扱う（単体テスト用）。
     public init(isLibraryLocked: @escaping @Sendable (String) async -> Bool) {
         self.libraryState = { await isLibraryLocked($0) ? .locked : .unlocked }
         self.hidesLockedCounts = true
+        self.limits = RequestLimits()
     }
 
+    /// 数の上限を見ずに購読する。
     public func subscribe(scope: GrantScope) -> (id: UUID, stream: AsyncStream<LiveEvent>) {
-        let id = UUID()
-        let stream = AsyncStream<LiveEvent> { continuation in
-            subscribers[id] = Subscriber(scope: scope, continuation: continuation)
+        addSubscriber(scope: scope, principal: nil)
+    }
+
+    /// `principal` の購読が上限に達していれば nil。`unsubscribe` するまで 1 本に数える。
+    public func subscribe(scope: GrantScope, principal: String) -> (id: UUID, stream: AsyncStream<LiveEvent>)? {
+        // Counting the live entries keeps the number right however often a stream is unsubscribed.
+        guard subscribers.values.count(where: { $0.principal == principal }) < limits.eventStreamsPerPrincipal else {
+            return nil
         }
+        return addSubscriber(scope: scope, principal: principal)
+    }
+
+    /// 送り待ちは新しいものだけを残す。クライアントは通知を合図に読み直すので、古い通知が落ちても最後の状態は同じになる。
+    private func addSubscriber(scope: GrantScope, principal: String?) -> (id: UUID, stream: AsyncStream<LiveEvent>) {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<LiveEvent>.makeStream(
+            bufferingPolicy: .bufferingNewest(limits.eventBuffer))
+        subscribers[id] = Subscriber(scope: scope, principal: principal, continuation: continuation)
         return (id, stream)
     }
 
@@ -99,4 +121,22 @@ public actor EventHub {
     public func unsubscribe(_ id: UUID) {
         subscribers.removeValue(forKey: id)?.continuation.finish()
     }
+}
+
+/// `GET /events` の 1 本の購読。最後の参照が消えたときに解除する。
+/// 応答の本体に持たせると、本体が終わっても、途中で失敗しても、始まらずに捨てられても、購読と数が残らない。
+final class EventSubscription: Sendable {
+    let events: AsyncStream<LiveEvent>
+    private let hub: EventHub
+    private let id: UUID
+
+    /// 主体の購読が上限に達していれば nil。
+    init?(hub: EventHub, scope: GrantScope, principal: String) async {
+        guard let (id, stream) = await hub.subscribe(scope: scope, principal: principal) else { return nil }
+        events = stream
+        self.hub = hub
+        self.id = id
+    }
+
+    deinit { Task { [hub, id] in await hub.unsubscribe(id) } }
 }

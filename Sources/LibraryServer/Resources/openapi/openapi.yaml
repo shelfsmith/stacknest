@@ -5083,6 +5083,8 @@ paths:
         - `maintenanceProgress` `{"library": "<UUID>", "job": "full-scan", "done": 10, "total": 100}`: 保守のジョブ（complete-metadata・compress-covers・full-scan）の進み
         - `maintenanceFinished` `{"library": "<UUID>", "job": "full-scan", "outcome": "done", "count": 100}`: 保守のジョブの終わり（outcome は done・cancelled・failed）
         読書位置の書き込み（progress・epub-progress）はイベントを出さない。
+        1 つの鍵（グラント）が口ごとに同時に開ける流れの数には上限があり、超えると 503 `busy`。どれかを閉じれば、また開ける（サーバが切断に気づくまで数秒かかることがある）。
+        受け取りが遅れると、送り待ちの古いイベントから捨てる。イベントは差分ではなく、読み直す合図として使う。
       tags: [Events]
       operationId: streamEvents
       x-stacknest-tier: read
@@ -5106,6 +5108,18 @@ paths:
                 description: SSE のフレーム（`event:` の行・`data:` の行・空行）と心拍のコメント行
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '503':
+          description: |
+            1 つの鍵が開いている流れが多すぎる（`error.code` が `busy`）。待つ秒数をヘッダ `Retry-After` で返す。
+          headers:
+            Retry-After:
+              description: 再試行までの秒数
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchQueryErrorBody'
 
   /local/libraries/open:
     servers:

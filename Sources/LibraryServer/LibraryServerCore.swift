@@ -4,6 +4,7 @@ import AppCore
 import LibraryStore
 import ArchiveAdapter
 import Hummingbird
+import HummingbirdCore
 import NIOCore
 import LibraryServerAPI
 import StackroomFormat
@@ -433,7 +434,7 @@ public struct LibraryServerCore: Sendable {
         self.eventHub = EventHub(libraryState: { [dataSource] uuid in
             guard let lib = await dataSource.servedLibraries().first(where: { $0.uuid == uuid }) else { return .unserved }
             do { return try lib.readLockCredential() != nil ? .locked : .unlocked } catch { return .locked }
-        }, hidesLockedCounts: config.hidesLockedLibraryCounts)
+        }, hidesLockedCounts: config.hidesLockedLibraryCounts, limits: loadControl.limits)
         if let maintenanceRegistry {
             self.maintenanceRegistry = maintenanceRegistry
             if let maintenanceEventFanout {
@@ -616,9 +617,14 @@ public struct LibraryServerCore: Sendable {
         if config.sweepRuntimeTempOnStartup {
             TempSweeper.sweepRuntimeTemp()
         }
+        let limits = loadControl.limits
         return Application(
             router: buildRouter(),
-            configuration: .init(address: .hostname(config.host, port: config.port))
+            // 応答中の接続（ライブ同期・長いダウンロード）は、無通信の時間に数えられない。
+            server: .http1(configuration: .init(idleTimeout: TimeAmount(limits.idleTimeout))),
+            // 総数が満ちると、新しい接続は空くまで待つ。
+            configuration: .init(address: .hostname(config.host, port: config.port),
+                                 availableConnectionsDelegate: MaximumAvailableConnections(limits.maxConnections))
         )
     }
 
@@ -2617,11 +2623,13 @@ public struct LibraryServerCore: Sendable {
             })
         }
         // G8a: ライブ同期 SSE。接続トークンの scope で絞ったイベントをストリームする。
-        // イベント本流とハートビートを 1 本の AsyncStream<ByteBuffer> に合流させ、
-        // 切断（body 終了 = onTermination）で forward/heartbeat を cancel し EventHub から unsubscribe する。
-        api.get("events") { [eventHub, grantsProvider = effectiveGrantsProvider] _, context in
-            let (subID, events) = await eventHub.subscribe(scope: context.scope)
-            let (frames, cont) = AsyncStream<ByteBuffer>.makeStream()
+        // イベント本流とハートビートを 1 本の AsyncStream<ByteBuffer> に合流させる。購読は応答の本体が持ち、
+        // 本体が終わる・失敗する・始まらずに捨てられると解除される（`EventSubscription`）。
+        api.get("events") { [eventHub, limits = loadControl.limits, grantsProvider = effectiveGrantsProvider] _, context in
+            guard let subscription = await EventSubscription(hub: eventHub, scope: context.scope,
+                                                             principal: context.loadPrincipal) else {
+                throw limitError(.busy, retryAfter: limits.retryAfterSeconds)
+            }
             // 接続時に認証された principal（grant id）と scope を保持し、ハートビート毎に再検証する
             // （C-③a・長寿命接続の即時失効反映）。
             //
@@ -2635,40 +2643,45 @@ public struct LibraryServerCore: Sendable {
             // 前者だと `grantRepository` 単独構成で grant 失効が既存 SSE に反映されない（同 High #1）。
             let subscribedGrantID = context.grantID
             let subscribedScope = context.scope
-            // イベント → SSE フレーム
-            let forward = Task {
-                for await ev in events { cont.yield(ByteBuffer(string: ev.sseFrame())) }
-                cont.finish()
-            }
-            // ~5s ハートビート（プロキシ/中間機器によるアイドル切断を防ぐ）。
-            // G14 reconnect fix: 5s ハートビートでクライアントの有限アイドルタイムアウト(12s)未満に保ち、
-            // 生存中の接続を維持しつつ、死んだ/到達不能サーバは早期にタイムアウト検知される。
-            // グラントモードでは同時に grant の現存/scope を再検証し、失効・scope 変更を検知したら
-            // ストリームを終了する（client は再接続時に BearerAuthMiddleware で 401 を受け取り停止する）。
-            let heartbeat = Task {
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(5))
-                    if let grantsProvider {
-                        if !liveConnectionStillAuthorized(grantID: subscribedGrantID,
-                                                          subscribedScope: subscribedScope,
-                                                          grants: grantsProvider()) {
-                            cont.finish()
-                            break
-                        }
-                    }
-                    cont.yield(ByteBuffer(string: ": ping\n\n"))
-                }
-            }
-            cont.onTermination = { _ in
-                forward.cancel()
-                heartbeat.cancel()
-                Task { await eventHub.unsubscribe(subID) }
-            }
             var headers = HTTPFields()
             headers[.contentType] = "text/event-stream"
             headers[.cacheControl] = "no-cache"
             headers[.connection] = "keep-alive"
-            return Response(status: .ok, headers: headers, body: .init(asyncSequence: frames))
+            // 2 つの Task は本体の中で始める。本体が始まる前の通知は、購読の送り待ちに残っている。
+            return Response(status: .ok, headers: headers, body: ResponseBody { writer in
+                let (frames, cont) = AsyncStream<ByteBuffer>.makeStream(
+                    bufferingPolicy: .bufferingNewest(limits.eventBuffer))
+                // The group ends only after both tasks have ended, whether the body finishes or throws.
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    defer { group.cancelAll() }
+                    // イベント → SSE フレーム
+                    group.addTask {
+                        for await ev in subscription.events { cont.yield(ByteBuffer(string: ev.sseFrame())) }
+                        cont.finish()
+                    }
+                    // ~5s ハートビート（プロキシ/中間機器によるアイドル切断を防ぐ）。
+                    // G14 reconnect fix: 5s ハートビートでクライアントの有限アイドルタイムアウト(12s)未満に保ち、
+                    // 生存中の接続を維持しつつ、死んだ/到達不能サーバは早期にタイムアウト検知される。
+                    // グラントモードでは同時に grant の現存/scope を再検証し、失効・scope 変更を検知したら
+                    // ストリームを終了する（client は再接続時に BearerAuthMiddleware で 401 を受け取り停止する）。
+                    group.addTask {
+                        while !Task.isCancelled {
+                            try? await Task.sleep(for: .seconds(5))
+                            if let grantsProvider {
+                                if !liveConnectionStillAuthorized(grantID: subscribedGrantID,
+                                                                  subscribedScope: subscribedScope,
+                                                                  grants: grantsProvider()) {
+                                    cont.finish()
+                                    break
+                                }
+                            }
+                            cont.yield(ByteBuffer(string: ": ping\n\n"))
+                        }
+                    }
+                    try await writer.write(frames)
+                    try await writer.finish(nil)
+                }
+            })
         }
         // G27b Task7: ローカル制御専用のライブラリ開閉（127.0.0.1 限定・共有サーバには絶対に出さない）。
         //

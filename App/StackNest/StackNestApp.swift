@@ -79,6 +79,8 @@ struct StackNestApp: App {
         // G55: AppCore など Sources 側の文言（L10n）を、App の表示言語に揃える。
         // EPUBAdapter 登録より前に行う（起動直後の文言参照から一致させるため）。
         Self.bootstrapLanguage(preferredLocalizations: Bundle.main.preferredLocalizations)
+        // サーバの 2 つの口の接続と本のファイルで既定の上限に届かないよう、何かを開く前に上げる。
+        FileDescriptorLimit.raise()
         // G48: EPUB の読み手を登録する。リポジトリでここだけが WashiEPUBAdapter を知る。
         // 差し替えはこの 1 行と実装ターゲットの入れ替えで閉じる。
         EPUBAdapter.reader = WashiEPUBReader()

@@ -136,4 +136,39 @@ struct EventHubTests {
         #expect(await it.next() == .maintenanceFinished(library: "open", job: "full-scan", outcome: "done", count: 8))
         await hub.unsubscribe(s.id)
     }
+
+    // MARK: - 数と送り待ちの上限
+
+    private func hub(streams: Int) -> EventHub {
+        var limits = RequestLimits()
+        limits.eventStreamsPerPrincipal = streams
+        return EventHub(limits: limits)
+    }
+
+    @Test func refusesStreamsBeyondTheLimitOfThePrincipal() async throws {
+        let hub = hub(streams: 2)
+        let first = try #require(await hub.subscribe(scope: .all, principal: "a"))
+        let second = try #require(await hub.subscribe(scope: .all, principal: "a"))
+        #expect(await hub.subscribe(scope: .all, principal: "a") == nil)
+        let other = await hub.subscribe(scope: .all, principal: "b")
+        #expect(other != nil)
+        // Ending one stream twice frees one place, not two.
+        await hub.unsubscribe(first.id)
+        await hub.unsubscribe(first.id)
+        let third = await hub.subscribe(scope: .all, principal: "a")
+        #expect(third != nil)
+        #expect(await hub.subscribe(scope: .all, principal: "a") == nil)
+        withExtendedLifetime(second) {}
+    }
+
+    @Test func slowSubscriberKeepsTheNewest() async throws {
+        let hub = EventHub()
+        let buffer = RequestLimits().eventBuffer
+        let slow = try #require(await hub.subscribe(scope: .all, principal: "a"))
+        for id in 0...buffer { await hub.publish(.bookChanged(library: "u1", bookID: id)) }
+        await hub.unsubscribe(slow.id)
+        var received: [LiveEvent] = []
+        for await event in slow.stream { received.append(event) }
+        #expect(received == (1...buffer).map { .bookChanged(library: "u1", bookID: $0) })
+    }
 }
