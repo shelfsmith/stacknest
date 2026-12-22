@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import AppCore
 import Darwin
 import Foundation
 import HTTPTypes
@@ -11,6 +12,7 @@ import NIOCore
 import NIOEmbedded
 import StackroomFormat
 import StackNestTestSupport
+import Synchronization
 import Testing
 @testable import LibraryServer
 
@@ -161,6 +163,40 @@ struct ConnectionLimitTests {
                 #expect(chunks.first?.contains("settingsChanged") == true)
             }
         }
+        #expect(try await eventually { try await openEvents(core).status == .ok })
+    }
+
+    /// 鍵を取り消すと、開いているライブ同期が終わり、数が戻る。取り消すまでは終わらない。
+    @Test func revokedGrantEndsTheStream() async throws {
+        let fx = try TestLibraryFixture(name: "CL-REVOKE", bookCount: 0); defer { fx.cleanup() }
+        let grant = Grant(id: "g", label: "g", token: "tk", tier: .read, scope: .all,
+                          createdAt: Date(timeIntervalSince1970: 0))
+        let grants = GrantList([grant])
+        var limits = RequestLimits()
+        limits.eventStreamsPerPrincipal = 1
+        var core = LibraryServerCore(config: .init(port: 0, token: "unused", grantsProvider: { grants.current }),
+                                     dataSource: StaticLibraryDataSource(libraries: [fx.servedLibrary()]),
+                                     loadControl: RequestLoadControl(limits: limits))
+        core.eventHeartbeat = .milliseconds(20)
+        do {
+            let response = try await openEvents(core)
+            #expect(response.status == .ok)
+            #expect(try await openEvents(core).status == .serviceUnavailable)
+            let writer = CollectingWriter()
+            let body = Task { try await response.body.write(writer) }
+            // A stream that does not end would hang the test, so stop it at the latest here.
+            let watchdog = Task { try await Task.sleep(for: .seconds(60)); body.cancel() }
+            defer { watchdog.cancel() }
+            // Each heartbeat checks the grant before it writes, so a few of them mean a valid grant keeps the stream.
+            #expect(try await eventually { writer.log.withLock { $0.chunks.count } >= 3 })
+            #expect(writer.log.withLock { !$0.finished })
+            grants.current = []
+            try await body.value
+            #expect(!body.isCancelled)
+            #expect(writer.log.withLock { $0.finished })
+        }
+        // The same grant again, so that it is counted as the same principal.
+        grants.current = [grant]
         #expect(try await eventually { try await openEvents(core).status == .ok })
     }
 
@@ -440,6 +476,18 @@ struct ConnectionLimitTests {
             try await Task.sleep(for: .milliseconds(20))
         }
         return false
+    }
+}
+
+/// 動いている間に入れ替えられる鍵の一覧。
+private final class GrantList: Sendable {
+    private let grants: Mutex<[Grant]>
+
+    init(_ grants: [Grant]) { self.grants = Mutex(grants) }
+
+    var current: [Grant] {
+        get { grants.withLock { $0 } }
+        set { grants.withLock { $0 = newValue } }
     }
 }
 
