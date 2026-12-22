@@ -1165,10 +1165,20 @@ public final class Database: @unchecked Sendable {
         }
     }
 
+    /// 棚がもう `maxShelves` 個あれば `ShelfLimitError.tooMany`。取り込んだ棚とお気に入りも数える。
+    /// 数えた後に別の作成が入らないよう、作るのと同じ書き込みの中で呼ぶ。
+    private static func requireRoomForShelf(_ db: GRDB.Database, maxShelves: Int?) throws {
+        guard let maxShelves else { return }
+        let count = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM playlist") ?? 0
+        if count >= maxShelves { throw ShelfLimitError.tooMany }
+    }
+
     /// Create a new user-kind shelf with the given title. Returns the new id.
-    public func createUserShelf(title: String) throws -> Int64 {
+    /// `maxShelves` を渡すと、棚がもうその数あるときは作らずに `ShelfLimitError.tooMany` を投げる。
+    public func createUserShelf(title: String, maxShelves: Int? = nil) throws -> Int64 {
         guard let q = queue else { throw ImportError.databaseNotOpen }
         return try q.write { db in
+            try Self.requireRoomForShelf(db, maxShelves: maxShelves)
             try db.execute(
                 sql: """
                 INSERT INTO playlist (title, type, icon, item_view, tool_tab, conditions, kind)
@@ -1181,10 +1191,12 @@ public final class Database: @unchecked Sendable {
     }
 
     /// スマートシェルフを新規作成（kind='user', conditions=JSON）。type は 0 固定（判定に不使用）。
-    public func createSmartShelf(title: String, conditions: SmartShelfConditions) throws -> Int64 {
+    /// `maxShelves` は `createUserShelf` と同じ。
+    public func createSmartShelf(title: String, conditions: SmartShelfConditions, maxShelves: Int? = nil) throws -> Int64 {
         guard let q = queue else { throw ImportError.databaseNotOpen }
         let blob = try JSONEncoder().encode(conditions)
         return try q.write { db in
+            try Self.requireRoomForShelf(db, maxShelves: maxShelves)
             try db.execute(
                 sql: """
                 INSERT INTO playlist (title, type, icon, item_view, tool_tab, conditions, kind)
@@ -1792,6 +1804,26 @@ public final class Database: @unchecked Sendable {
                 try Row.fetchAll(db, sql: sql, arguments: StatementArguments(scoped.args))
             }
             return rows.map { Self.bookRow(from: $0) }
+        }
+    }
+
+    /// `searchBooks(query: "", sidebarScope:)` が返す行の数。行を読まずに数える。
+    /// 手動の棚も `book` と結び付けて数えるので、本の無い所属の行は入らない（`fetchPlaylistBookCount` は入れる）。
+    public func countBooks(sidebarScope: SidebarScope) throws -> Int {
+        guard let q = queue else { return 0 }
+        let scoped = Self.scopedQuery(
+            path: .all,
+            scope: sidebarScope,
+            smart: smartClauseForScope(sidebarScope),
+            filterClause: ("", []),
+            browserClause: ("", [])
+        )
+        return try q.read { db in
+            try Int.fetchOne(db, sql: """
+                SELECT COUNT(*)
+                FROM book b\(scoped.joins)
+                WHERE \(scoped.whereSQL)
+                """, arguments: StatementArguments(scoped.args)) ?? 0
         }
     }
 

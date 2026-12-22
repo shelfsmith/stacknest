@@ -492,4 +492,138 @@ struct ShelfApiEndpointTests {
             }
         }
     }
+
+    // MARK: - ⑧ 条件の数と棚の数の上限
+
+    private static let editHeaders: HTTPFields = [
+        .authorization: "Bearer W", .contentType: "application/json", .acceptLanguage: "en",
+    ]
+
+    /// どれかの本の評価に合う条件を `count` 個持つ（評価は 0〜5 なので、どの本も最初の 1 つに合う）。
+    private func conditions(_ count: Int) -> SmartShelfConditions {
+        SmartShelfConditions(version: 1, match: .any, rules: (0..<count).map {
+            SmartShelfRule(id: UUID(), field: .rating, op: .gte, value: .int($0))
+        })
+    }
+
+    private func expectRefusal(_ response: TestResponse, _ status: HTTPResponse.Status, code: String, message: String,
+                               sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(response.status == status, sourceLocation: sourceLocation)
+        let body = try? JSONDecoder().decode(SearchQueryErrorBody.self, from: Data(buffer: response.body))
+        #expect(body == SearchQueryErrorBody(message: message, code: code), sourceLocation: sourceLocation)
+    }
+
+    @Test func smartShelfConditionLimit() async throws {
+        let fixture = try TestLibraryFixture(name: "ConditionLimit", bookCount: 0)
+        defer { fixture.cleanup() }
+        let base = "/api/v1/libraries/\(fixture.servedLibrary().uuid)/shelves"
+        let original = conditions(1)
+        let shelfID = try fixture.db.createSmartShelf(title: "Before", conditions: original)
+        let message = "Too many smart shelf conditions (limit: 50)."
+
+        try await makeApp(fixture: fixture).test(.router) { client in
+            // One condition too many is refused on every route, and nothing is written.
+            try await client.execute(
+                uri: base, method: .post, headers: Self.editHeaders,
+                body: try jsonBody(ShelfCreateRequest(title: "New", isSmart: true, conditions: conditions(51)))
+            ) { expectRefusal($0, .badRequest, code: "too_many_conditions", message: message) }
+            try await client.execute(
+                uri: "\(base)/\(shelfID)/conditions", method: .put, headers: Self.editHeaders,
+                body: try jsonBody(conditions(51))
+            ) { expectRefusal($0, .badRequest, code: "too_many_conditions", message: message) }
+            try await client.execute(
+                uri: "\(base)/\(shelfID)", method: .patch, headers: Self.editHeaders,
+                body: try jsonBody(ShelfUpdateRequest(title: "After", conditions: conditions(51)))
+            ) { expectRefusal($0, .badRequest, code: "too_many_conditions", message: message) }
+            #expect(try fixture.db.fetchAllShelves().map(\.title) == ["Before"])
+            #expect(try fixture.db.fetchSmartShelfConditions(id: shelfID) == original)
+
+            // The limit itself is accepted on every route.
+            try await client.execute(
+                uri: base, method: .post, headers: Self.editHeaders,
+                body: try jsonBody(ShelfCreateRequest(title: "New", isSmart: true, conditions: conditions(50)))
+            ) { #expect($0.status == .ok) }
+            let viaPut = conditions(50)
+            try await client.execute(
+                uri: "\(base)/\(shelfID)/conditions", method: .put, headers: Self.editHeaders,
+                body: try jsonBody(viaPut)
+            ) { #expect($0.status == .ok) }
+            #expect(try fixture.db.fetchSmartShelfConditions(id: shelfID) == viaPut)
+            let viaPatch = conditions(50)
+            try await client.execute(
+                uri: "\(base)/\(shelfID)", method: .patch, headers: Self.editHeaders,
+                body: try jsonBody(ShelfUpdateRequest(title: "After", conditions: viaPatch))
+            ) { #expect($0.status == .ok) }
+            #expect(try fixture.db.fetchSmartShelfConditions(id: shelfID) == viaPatch)
+        }
+    }
+
+    /// 上限より多い条件を既に持つ棚は、数えることも改名もできる。条件の書き直しは上限までを求める。
+    @Test func oversizedExistingShelfStillEvaluatesAndRenames() async throws {
+        let fixture = try TestLibraryFixture(name: "OversizedShelf", bookCount: 3)
+        defer { fixture.cleanup() }
+        let base = "/api/v1/libraries/\(fixture.servedLibrary().uuid)/shelves"
+        let stored = conditions(60)
+        let shelfID = try fixture.db.createSmartShelf(title: "Before", conditions: stored)
+
+        try await makeApp(fixture: fixture).test(.router) { client in
+            try await client.execute(uri: base, method: .get, headers: Self.editHeaders) { response in
+                #expect(response.status == .ok)
+                let shelves = try decodeShelves(response.body)
+                #expect(shelves.map(\.bookCount) == [3])
+            }
+            try await client.execute(
+                uri: "\(base)/\(shelfID)", method: .patch, headers: Self.editHeaders,
+                body: try jsonBody(ShelfUpdateRequest(title: "After"))
+            ) { response in
+                #expect(response.status == .ok)
+                let shelf = try decodeShelf(response.body)
+                #expect(shelf.title == "After")
+            }
+            try await client.execute(
+                uri: "\(base)/\(shelfID)/conditions", method: .put, headers: Self.editHeaders,
+                body: try jsonBody(conditions(55))
+            ) {
+                expectRefusal($0, .badRequest, code: "too_many_conditions",
+                              message: "Too many smart shelf conditions (limit: 50).")
+            }
+        }
+        #expect(try fixture.db.fetchSmartShelfConditions(id: shelfID) == stored)
+    }
+
+    @Test func shelfCountLimit() async throws {
+        let fixture = try TestLibraryFixture(name: "ShelfLimit", bookCount: 0)
+        defer { fixture.cleanup() }
+        let base = "/api/v1/libraries/\(fixture.servedLibrary().uuid)/shelves"
+        // Imported shelves count too.
+        try fixture.db.insertPlaylist(PlaylistRecord(title: "Imported", type: 0, items: [], conditions: nil))
+        for i in 2...199 { _ = try fixture.db.createUserShelf(title: "Shelf \(i)") }
+        let manual = try jsonBody(ShelfCreateRequest(title: "New", isSmart: false))
+        let smart = try jsonBody(ShelfCreateRequest(title: "New", isSmart: true, conditions: conditions(1)))
+
+        try await makeApp(fixture: fixture).test(.router) { client in
+            let lastID = try await client.execute(uri: base, method: .post, headers: Self.editHeaders, body: manual) {
+                #expect($0.status == .ok)
+                return try decodeShelf($0.body).id
+            }
+            for body in [manual, smart] {
+                try await client.execute(uri: base, method: .post, headers: Self.editHeaders, body: body) {
+                    expectRefusal($0, .conflict, code: "too_many_shelves", message: "Too many shelves (limit: 200).")
+                }
+            }
+            #expect(try fixture.db.fetchPlaylistCount() == 200)
+
+            try await client.execute(uri: "\(base)/\(lastID)", method: .patch, headers: Self.editHeaders,
+                                     body: try jsonBody(ShelfUpdateRequest(title: "Renamed"))) {
+                #expect($0.status == .ok)
+            }
+            try await client.execute(uri: "\(base)/\(lastID)", method: .delete, headers: Self.editHeaders) {
+                #expect($0.status == .noContent)
+            }
+            // Deleting one makes room for another.
+            try await client.execute(uri: base, method: .post, headers: Self.editHeaders, body: smart) {
+                #expect($0.status == .ok)
+            }
+        }
+    }
 }

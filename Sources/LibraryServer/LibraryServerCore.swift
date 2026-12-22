@@ -573,6 +573,12 @@ public struct LibraryServerCore: Sendable {
         }
     }
 
+    /// 受け取ったスマート棚の条件が多すぎれば 400 `too_many_conditions`。保存済みの条件には使わない。
+    private func requireAcceptableConditionCount(_ conditions: SmartShelfConditions) throws {
+        let limit = loadControl.limits.smartShelfRules
+        if conditions.rules.count > limit { throw limitError(.tooManyConditions, limit: limit) }
+    }
+
     public func buildApplication() -> some ApplicationProtocol {
         // G21 #6-2: 強制終了で残った実行時 temp を起動時に掃除する（24h TTL・best-effort）。
         // `buildApplication()` はテストからも ~90 箇所直接呼ばれるため、実サーバ起動経路が
@@ -801,9 +807,9 @@ public struct LibraryServerCore: Sendable {
                 order = sort.defaultOrder
             }
             // ?filter=<URL-encoded JSON FilterState> — decode or use empty default.
-            let filter = try decodeFilterState(from: qp.get("filter"))
+            let filter = try decodeFilterState(from: qp.get("filter"), limits: loadControl.limits)
             // ?browse=<URL-encoded JSON [[column,value]]> — 不正列名は 400（SQL injection 防御）。
-            let browse = try decodeBrowseConstraintsValidated(from: qp.get("browse"))
+            let browse = try decodeBrowseConstraintsValidated(from: qp.get("browse"), limits: loadControl.limits)
             // ?fields=genre,neta,... — 応答に追加する任意フィールド（許可外は無視）。
             let allowedFields: Set<String> = ["genre", "neta", "keywordA", "keywordB", "keywordC", "memo"]
             let extraFields = Set((qp.get("fields") ?? "")
@@ -837,13 +843,12 @@ public struct LibraryServerCore: Sendable {
             // 件数はスマート棚の条件の評価を含むので、棚ごとではなく全体を 1 件として順番待ちに通す。
             return try await queuedSearch(lib, resolver, request, context) { lib in
                 let rows = try lib.db.fetchAllShelves()
-                // G13/F1: リモートサイドバー件数。手動棚/お気に入り=playlist 所属数、スマート棚=条件評価数。
-                // ローカル AppState:549 (smartShelfBookCount) / SidebarView:129 (fetchPlaylistBookCount) と同型。
+                // G13/F1: リモートサイドバー件数。その棚を開いたときの一覧の冊数を、行を読まずに数える。
                 return rows.map { row in
                     let scope: SidebarScope = row.isSmart
                         ? .smartShelf(playlistID: row.id)
                         : (row.kind == "favorites" ? .favorites(playlistID: row.id) : .shelf(playlistID: row.id))
-                    let count = (try? lib.db.searchBooks(query: "", sidebarScope: scope).count) ?? 0
+                    let count = (try? lib.db.countBooks(sidebarScope: scope)) ?? 0
                     return ShelfDTO(id: row.id, title: row.title, kind: row.kind, isSmart: row.isSmart, bookCount: count)
                 }
             }
@@ -853,13 +858,19 @@ public struct LibraryServerCore: Sendable {
             try context.requireEdit()
             let lib = try await resolver.resolveLibrary(request, context)
             let body = try await request.decode(as: ShelfCreateRequest.self, context: context)
+            let maxShelves = loadControl.limits.shelvesPerLibrary
             let newID: Int64
-            if body.isSmart {
-                guard let conditions = body.conditions else { throw HTTPError(.badRequest) }
-                newID = try lib.db.createSmartShelf(title: body.title, conditions: conditions)
-            } else {
-                if body.conditions != nil { throw HTTPError(.conflict) }
-                newID = try lib.db.createUserShelf(title: body.title)
+            do {
+                if body.isSmart {
+                    guard let conditions = body.conditions else { throw HTTPError(.badRequest) }
+                    try requireAcceptableConditionCount(conditions)
+                    newID = try lib.db.createSmartShelf(title: body.title, conditions: conditions, maxShelves: maxShelves)
+                } else {
+                    if body.conditions != nil { throw HTTPError(.conflict) }
+                    newID = try lib.db.createUserShelf(title: body.title, maxShelves: maxShelves)
+                }
+            } catch ShelfLimitError.tooMany {
+                throw limitError(.tooManyShelves, limit: maxShelves)
             }
             self.notifySettingsChanged(lib.uuid)
             let row = try lib.db.fetchAllShelves().first(where: { $0.id == newID })
@@ -876,6 +887,7 @@ public struct LibraryServerCore: Sendable {
             // 先に全ガードを検証（partial-write 防止）。
             if body.conditions != nil, !row.isSmart { throw HTTPError(.conflict) }
             if body.title != nil, row.kind == "favorites" { throw HTTPError(.conflict) }
+            if let conditions = body.conditions { try requireAcceptableConditionCount(conditions) }
             var changed = false
             if let conditions = body.conditions {
                 try lib.db.updateSmartShelfConditions(id: shelfID, conditions: conditions)
@@ -918,6 +930,7 @@ public struct LibraryServerCore: Sendable {
             guard let row = try lib.db.fetchAllShelves().first(where: { $0.id == shelfID }) else { throw HTTPError(.notFound) }
             guard row.isSmart else { throw HTTPError(.conflict) }
             let conditions = try await request.decode(as: SmartShelfConditions.self, context: context)
+            try requireAcceptableConditionCount(conditions)
             try lib.db.updateSmartShelfConditions(id: shelfID, conditions: conditions)
             self.notifySettingsChanged(lib.uuid)
             return conditions
@@ -952,8 +965,8 @@ public struct LibraryServerCore: Sendable {
             let field = try context.parameters.require("field")
             guard allowedFacetColumns.contains(field) else { throw HTTPError(.badRequest) }
             let qp = request.uri.queryParameters
-            let filter = try decodeFilterState(from: qp.get("filter"))
-            let browse = try decodeBrowseConstraintsValidated(from: qp.get("browse"))
+            let filter = try decodeFilterState(from: qp.get("filter"), limits: loadControl.limits)
+            let browse = try decodeBrowseConstraintsValidated(from: qp.get("browse"), limits: loadControl.limits)
             let scope = decodeSidebarScope(scope: qp.get("scope"), scopeId: qp.get("scopeId", as: Int64.self), recentDays: qp.get("recentDays", as: Int.self))
             // G76（spec §4.9）: ファセットも一覧と同じ解釈・同じ path: の制限（read で path を探らせない）。
             let query = qp.get("q") ?? ""
@@ -2917,11 +2930,15 @@ struct UnseenRequestBody: Decodable {
 /// 送ると絞り込みが黙って無視され、絞られていない一覧が返っていた**。部分 JSON は
 /// `FilterState.init(from:)` が既定値で受けるようになったので、ここに来る失敗は
 /// 「JSON として妥当でない」場合だけになる。
-private func decodeFilterState(from jsonString: String?) throws -> FilterState {
+/// 1 列の値が上限を超えたら 400 `too_many_values`。
+private func decodeFilterState(from jsonString: String?, limits: RequestLimits) throws -> FilterState {
     guard let s = jsonString, !s.isEmpty else { return FilterState() }
     guard let data = s.data(using: .utf8),
           let fs = try? JSONDecoder().decode(FilterState.self, from: data)
     else { throw HTTPError(.badRequest) }
+    let valueCounts = [fs.bookTypes.count, fs.genres.count, fs.serieses.count, fs.authors.count, fs.netas.count,
+                       fs.keywordAs.count, fs.keywordBs.count, fs.keywordCs.count]
+    if valueCounts.contains(where: { $0 > limits.filterValuesPerColumn }) { throw limitError(.tooManyValues) }
     return fs
 }
 
@@ -2932,11 +2949,14 @@ private func decodeFilterState(from jsonString: String?) throws -> FilterState {
 /// - 入力が JSON として妥当だが、含まれる列名が許可リスト外の場合: `HTTPError(.badRequest)` を
 ///   投げる（SQL injection 防御・4.2b-1b-2b）。この 2 条件は排他的な入力ケースであり、
 ///   同じ入力に対して両方が同時に成り立つことはない。
-private func decodeBrowseConstraintsValidated(from jsonString: String?) throws -> [(String, String)] {
+/// - 要素の数が上限を超えた場合: 400 `too_many_values`。
+private func decodeBrowseConstraintsValidated(from jsonString: String?,
+                                              limits: RequestLimits) throws -> [(String, String)] {
     guard let s = jsonString, !s.isEmpty,
           let data = s.data(using: .utf8),
           let arr = try? JSONDecoder().decode([BrowseConstraint].self, from: data)
     else { return [] }
+    if arr.count > limits.browseConstraints { throw limitError(.tooManyValues) }
     let pairs = arr.map { ($0.column, $0.value) }
     for (column, _) in pairs {
         guard allowedFacetColumns.contains(column) else { throw HTTPError(.badRequest) }

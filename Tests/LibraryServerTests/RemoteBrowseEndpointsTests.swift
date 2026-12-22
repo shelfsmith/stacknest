@@ -252,4 +252,51 @@ struct RemoteBrowseEndpointsTests {
             }
         }
     }
+
+    /// 絞り込みは 1 列に 50 個、`browse` は 16 個まで。一覧と列の両方で見る。
+    @Test func filterValuesUpToTheLimit() async throws {
+        let fixture = try TestLibraryFixture(name: "ValueLimit", bookCount: 1)
+        defer { fixture.cleanup() }
+        let lib = fixture.servedLibrary()
+        let app = LibraryServerCore(
+            config: .init(port: 0, token: "tk"),
+            dataSource: StaticLibraryDataSource(libraries: [lib])
+        ).buildApplication()
+
+        func query(_ name: String, _ value: some Encodable) throws -> String {
+            let json = String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+            return "\(name)=\(try #require(json.addingPercentEncoding(withAllowedCharacters: .alphanumerics)))"
+        }
+        func names(_ count: Int) -> [String] { (0..<count).map { "v\($0)" } }
+        func browse(_ count: Int) -> [[String: String]] { names(count).map { ["column": "genre", "value": $0] } }
+
+        let columns = ["genres", "serieses", "authors", "netas", "keywordAs", "keywordBs", "keywordCs"]
+        var accepted = try columns.map { try query("filter", [$0: names(50)]) }
+        accepted.append(try query("filter", Dictionary(uniqueKeysWithValues: columns.map { ($0, names(50)) })))
+        accepted.append(try query("filter", ["bookTypes": Array(0..<50)]))
+        accepted.append(try query("browse", browse(16)))
+        var refused = try columns.map { try query("filter", [$0: names(51)]) }
+        refused.append(try query("filter", ["bookTypes": Array(0..<51)]))
+        refused.append(try query("browse", browse(17)))
+
+        try await app.test(.router) { [accepted, refused] client in
+            for path in ["books", "facets/genre"] {
+                for query in accepted {
+                    try await client.execute(uri: "/api/v1/libraries/\(lib.uuid)/\(path)?\(query)", method: .get,
+                                             headers: [.authorization: "Bearer tk"]) {
+                        #expect($0.status == .ok, "\(path) \(query.prefix(40))")
+                    }
+                }
+                for query in refused {
+                    try await client.execute(uri: "/api/v1/libraries/\(lib.uuid)/\(path)?\(query)", method: .get,
+                                             headers: [.authorization: "Bearer tk", .acceptLanguage: "en"]) { response in
+                        #expect(response.status == .badRequest, "\(path) \(query.prefix(40))")
+                        let body = try? JSONDecoder().decode(SearchQueryErrorBody.self, from: Data(buffer: response.body))
+                        #expect(body == SearchQueryErrorBody(message: "Too many filter values.", code: "too_many_values"),
+                                "\(path) \(query.prefix(40))")
+                    }
+                }
+            }
+        }
+    }
 }

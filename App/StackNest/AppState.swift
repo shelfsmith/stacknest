@@ -809,7 +809,7 @@ final class AppState {
     /// サイドバーのバッジ件数。エラー時は 0 を返す（意図的な握りつぶし）。
     func smartShelfBookCount(id: Int64) -> Int {
         guard let db = database else { return 0 }
-        return (try? db.searchBooks(query: "", sidebarScope: .smartShelf(playlistID: id)).count) ?? 0
+        return (try? db.countBooks(sidebarScope: .smartShelf(playlistID: id))) ?? 0
     }
 
     /// 編集用に条件を読む。失敗時 nil（= 条件無しと同義の安全側）。
