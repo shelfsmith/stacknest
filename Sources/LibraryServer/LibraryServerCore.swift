@@ -557,6 +557,21 @@ public struct LibraryServerCore: Sendable {
         }
     }
 
+    /// 書庫の走査を同時に 1 本だけ走らせる（重複と整合性を合わせて）。走っていれば待たせず 409 `scan_in_progress`。
+    /// 印は `body` が成功しても投げても、応答を返す前に戻す。権限・書庫の解決は、呼ぶ前に済ませておく。
+    private func withLibraryScan<T>(_ lib: ServedLibrary, _ body: () async throws -> T) async throws -> T {
+        let scans = loadControl.scans
+        guard await scans.begin(lib.uuid) else { throw limitError(.scanInProgress) }
+        do {
+            let result = try await body()
+            await scans.end(lib.uuid)
+            return result
+        } catch {
+            await scans.end(lib.uuid)
+            throw error
+        }
+    }
+
     /// 順番待ちの枠を取って `body` を走らせる。`waitFrom`（既定は要求が届いた時刻）から `maxWait` のうちに
     /// 始められないか、待ちが多すぎれば 503 `busy`。待つ間の取り消しは `CancellationError` のまま投げる。
     /// 鍵・施錠・引数は、呼ぶ前に確かめておく。
@@ -2122,55 +2137,57 @@ public struct LibraryServerCore: Sendable {
             return HTTPResponse.Status.noContent
         }
         // A2: 重複スキャン（RW・content_hash を計算/キャッシュしグループ返却）。
-        api.post("libraries/:lib/duplicates/scan") { [dataSource] request, context in
+        api.post("libraries/:lib/duplicates/scan") { [self] request, context in
             try context.requireEdit()
             let lib = try await resolver.resolveLibrary(request, context)
-            let books = (try? lib.db.fetchAllBooks()) ?? []
-            let servedBundles = await dataSource.servedBundleURLs()
-            let fm = FileManager.default
-            var sizes: [(id: Int, size: Int64)] = []
-            var meta: [Int: (url: URL, size: Int64, mtime: Double)] = [:]
-            var missingCount = 0
-            for b in books {
-                guard b.path != nil else { continue }
-                // ライブラリのパッケージの中を指す行は候補にしない（ハッシュを取らない）。読むのは確かめた実体。
-                guard let source = BookFileGuard.openableURL(for: b, servedBundles: servedBundles) else { continue }
-                let p = source.path
-                var isDir: ObjCBool = false
-                guard fm.fileExists(atPath: p, isDirectory: &isDir) else { missingCount += 1; continue }
-                if isDir.boolValue { continue }
-                let attrs = try? fm.attributesOfItem(atPath: p)
-                let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-                let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-                sizes.append((b.id, size)); meta[b.id] = (source, size, mtime)
-            }
-            let candidateCount = sizes.count
-            let need = DuplicateFinder.idsNeedingHash(sizes: sizes)
-            let byID = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
-            var toHash: [Int] = []
-            for id in need {
-                guard let m = meta[id], let b = byID[id] else { continue }
-                if let h = b.contentHash, !h.isEmpty, b.fileSize == m.size, b.fileMtime == m.mtime { continue }
-                toHash.append(id)
-            }
-            var hashedCount = 0
-            for id in toHash {
-                guard let m = meta[id] else { continue }
-                if let hash = try? ContentHasher.sha256(ofFileAt: m.url) {
-                    try? lib.db.updateBookContentHash(id: id, hash: hash, size: m.size, mtime: m.mtime)
-                    hashedCount += 1
+            return try await withLibraryScan(lib) {
+                let books = (try? lib.db.fetchAllBooks()) ?? []
+                let servedBundles = await dataSource.servedBundleURLs()
+                let fm = FileManager.default
+                var sizes: [(id: Int, size: Int64)] = []
+                var meta: [Int: (url: URL, size: Int64, mtime: Double)] = [:]
+                var missingCount = 0
+                for b in books {
+                    guard b.path != nil else { continue }
+                    // ライブラリのパッケージの中を指す行は候補にしない（ハッシュを取らない）。読むのは確かめた実体。
+                    guard let source = BookFileGuard.openableURL(for: b, servedBundles: servedBundles) else { continue }
+                    let p = source.path
+                    var isDir: ObjCBool = false
+                    guard fm.fileExists(atPath: p, isDirectory: &isDir) else { missingCount += 1; continue }
+                    if isDir.boolValue { continue }
+                    let attrs = try? fm.attributesOfItem(atPath: p)
+                    let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+                    let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                    sizes.append((b.id, size)); meta[b.id] = (source, size, mtime)
                 }
-            }
-            let fresh = (try? lib.db.fetchAllBooks()) ?? books
-            let g = DuplicateFinder.groups(fresh, ignoring: [])
-            func toDTO(_ groups: [DuplicateGroup]) -> [DuplicateGroupDTO] {
-                groups.map { grp in
-                    DuplicateGroupDTO(kind: grp.kind == .exact ? "exact" : "possibleSeriesVolume",
-                                      key: grp.key, members: grp.members.map { makeBookListItemDTO(from: $0) })
+                let candidateCount = sizes.count
+                let need = DuplicateFinder.idsNeedingHash(sizes: sizes)
+                let byID = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
+                var toHash: [Int] = []
+                for id in need {
+                    guard let m = meta[id], let b = byID[id] else { continue }
+                    if let h = b.contentHash, !h.isEmpty, b.fileSize == m.size, b.fileMtime == m.mtime { continue }
+                    toHash.append(id)
                 }
+                var hashedCount = 0
+                for id in toHash {
+                    guard let m = meta[id] else { continue }
+                    if let hash = try? ContentHasher.sha256(ofFileAt: m.url) {
+                        try? lib.db.updateBookContentHash(id: id, hash: hash, size: m.size, mtime: m.mtime)
+                        hashedCount += 1
+                    }
+                }
+                let fresh = (try? lib.db.fetchAllBooks()) ?? books
+                let g = DuplicateFinder.groups(fresh, ignoring: [])
+                func toDTO(_ groups: [DuplicateGroup]) -> [DuplicateGroupDTO] {
+                    groups.map { grp in
+                        DuplicateGroupDTO(kind: grp.kind == .exact ? "exact" : "possibleSeriesVolume",
+                                          key: grp.key, members: grp.members.map { makeBookListItemDTO(from: $0) })
+                    }
+                }
+                return DuplicateScanReply(exact: toDTO(g.exact), possible: toDTO(g.possible),
+                                          candidateCount: candidateCount, hashedCount: hashedCount, missingCount: missingCount)
             }
-            return DuplicateScanReply(exact: toDTO(g.exact), possible: toDTO(g.possible),
-                                      candidateCount: candidateCount, hashedCount: hashedCount, missingCount: missingCount)
         }
         // 整合性検査（G27a）。結果は book_integrity に永続化されるので、
         // summary / list は再スキャンなしで何度でも呼べる。
@@ -2208,33 +2225,35 @@ public struct LibraryServerCore: Sendable {
         api.post("libraries/:lib/integrity/scan") { [self] request, context in
             try context.requireEdit()
             let lib = try await resolver.resolveLibrary(request, context)
-            let report = try await QuickIntegrityScanner.scan(
-                database: lib.db,
-                deps: Self.checkingStoredPaths(
-                    QuickIntegrityScanner.liveDependencies(
-                        archiveExtractor: LibarchiveCoverExtractor(),
-                        folderExtractor: FolderCoverExtractor(),
-                        userExtensions: config.userExtensions()),
-                    servedBundles: await dataSource.servedBundleURLs()))
-            // Important fix: 他の ~20 個の変更系ルートと違い、この経路だけ通知が無く、
-            // book.pages/file_size を書いても開いている GUI ウィンドウ・SSE クライアントは
-            // 再読込するまで空欄のまま残っていた。ページ数はメタデータ単位の変更ではなく
-            // 候補全体（最大で「pages 未取得」の本すべて）への一括書き込みなので、
-            // stamp 一括適用（1 冊ずつ notifyBookChanged）ではなく、既存行を一括で入れ替える
-            // 一括操作（books 一括追加 / restore 等）と同じ構造レベルの notifyStructureChanged
-            // を選ぶ（永続化に 1 件でも成功していれば通知する）。
-            if report.scanned > report.persistenceFailures {
-                notifyStructureChanged(lib.uuid)
+            return try await withLibraryScan(lib) {
+                let report = try await QuickIntegrityScanner.scan(
+                    database: lib.db,
+                    deps: Self.checkingStoredPaths(
+                        QuickIntegrityScanner.liveDependencies(
+                            archiveExtractor: LibarchiveCoverExtractor(),
+                            folderExtractor: FolderCoverExtractor(),
+                            userExtensions: config.userExtensions()),
+                        servedBundles: await dataSource.servedBundleURLs()))
+                // Important fix: 他の ~20 個の変更系ルートと違い、この経路だけ通知が無く、
+                // book.pages/file_size を書いても開いている GUI ウィンドウ・SSE クライアントは
+                // 再読込するまで空欄のまま残っていた。ページ数はメタデータ単位の変更ではなく
+                // 候補全体（最大で「pages 未取得」の本すべて）への一括書き込みなので、
+                // stamp 一括適用（1 冊ずつ notifyBookChanged）ではなく、既存行を一括で入れ替える
+                // 一括操作（books 一括追加 / restore 等）と同じ構造レベルの notifyStructureChanged
+                // を選ぶ（永続化に 1 件でも成功していれば通知する）。
+                if report.scanned > report.persistenceFailures {
+                    notifyStructureChanged(lib.uuid)
+                }
+                return IntegrityScanReply(
+                    scanned: report.scanned,
+                    ok: report.byStatus[.ok] ?? 0,
+                    damaged: report.byStatus[.damaged] ?? 0,
+                    empty: report.byStatus[.empty] ?? 0,
+                    missing: report.byStatus[.missing] ?? 0,
+                    unsupported: report.byStatus[.unsupported] ?? 0,
+                    pagesUpdated: report.pagesUpdated,
+                    persistenceFailures: report.persistenceFailures)
             }
-            return IntegrityScanReply(
-                scanned: report.scanned,
-                ok: report.byStatus[.ok] ?? 0,
-                damaged: report.byStatus[.damaged] ?? 0,
-                empty: report.byStatus[.empty] ?? 0,
-                missing: report.byStatus[.missing] ?? 0,
-                unsupported: report.byStatus[.unsupported] ?? 0,
-                pagesUpdated: report.pagesUpdated,
-                persistenceFailures: report.persistenceFailures)
         }
 
         // 同一シリーズの隣接巻（次/前）。サーバは全カタログを持つので未 DL でも真の隣接巻を返す。

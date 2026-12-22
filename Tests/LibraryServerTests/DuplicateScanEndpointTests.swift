@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 import Testing
 import Foundation
+import HTTPTypes
 import Hummingbird
 import HummingbirdTesting
 import LibraryServerAPI
+import LibraryStore
+import StackroomFormat
 @testable import LibraryServer
 
 @Suite("POST /duplicates/scan endpoint")
@@ -92,6 +95,156 @@ struct DuplicateScanEndpointTests {
                 headers: [.authorization: "Bearer R"]
             ) { response in
                 #expect(response.status == .forbidden)
+            }
+        }
+    }
+
+    // MARK: - 走査は書庫ごとに 1 本（重複と整合性を合わせて）
+
+    private static let scanRoutes = ["duplicates/scan", "integrity/scan"]
+    private static let editHeaders: HTTPFields = [.authorization: "Bearer W", .acceptLanguage: "en"]
+
+    private func makeCore(_ libs: [ServedLibrary], _ control: RequestLoadControl) -> LibraryServerCore {
+        LibraryServerCore(config: .init(port: 0, token: "R", editToken: "W"),
+                          dataSource: StaticLibraryDataSource(libraries: libs), loadControl: control)
+    }
+
+    private func scan(_ client: some TestClientProtocol, _ lib: ServedLibrary, _ route: String,
+                      headers: HTTPFields = editHeaders) async throws -> TestResponse {
+        try await client.execute(uri: "/api/v1/libraries/\(lib.uuid)/\(route)", method: .post, headers: headers) { $0 }
+    }
+
+    private func expectScanInProgress(_ response: TestResponse, _ route: String) throws {
+        #expect(response.status == .conflict, "\(route)")
+        let body = try JSONDecoder().decode(SearchQueryErrorBody.self, from: Data(buffer: response.body))
+        #expect(body.error.code == "scan_in_progress", "\(route)")
+        #expect(body.error.message == "A scan of this library is already running.", "\(route)")
+    }
+
+    /// 断った要求は、走っているほうの印を消さない（何度頼んでも断る）。別の書庫は走査できる。
+    @Test func scanIsRefusedWhileAnotherIsRunning() async throws {
+        let busy = try TestLibraryFixture(name: "ScanBusy", bookCount: 1); defer { busy.cleanup() }
+        let other = try TestLibraryFixture(name: "ScanOther", bookCount: 1); defer { other.cleanup() }
+        let (busyLib, otherLib) = (busy.servedLibrary(), other.servedLibrary())
+        let control = RequestLoadControl()
+        #expect(await control.scans.begin(busyLib.uuid))
+        try await makeCore([busyLib, otherLib], control).buildApplication().test(.router) { client in
+            for route in Self.scanRoutes + Self.scanRoutes {
+                try expectScanInProgress(try await scan(client, busyLib, route), route)
+            }
+            for route in Self.scanRoutes {
+                #expect(try await scan(client, otherLib, route).status == .ok, "\(route)")
+            }
+            await control.scans.end(busyLib.uuid)
+            for route in Self.scanRoutes {
+                #expect(try await scan(client, busyLib, route).status == .ok, "\(route)")
+            }
+        }
+    }
+
+    /// 権限と書庫は、走査中かどうかより先に確かめる。
+    @Test func accessIsCheckedBeforeTheRunningScan() async throws {
+        let fixture = try TestLibraryFixture(name: "ScanAccess", bookCount: 1, locked: true, password: "pw")
+        defer { fixture.cleanup() }
+        let lib = fixture.servedLibrary()
+        let missing = ServedLibrary(uuid: "missing", name: "missing", bundleURL: lib.bundleURL, db: lib.db, isLocked: false)
+        let control = RequestLoadControl()
+        #expect(await control.scans.begin(lib.uuid))
+        #expect(await control.scans.begin(missing.uuid))
+        try await makeCore([lib], control).buildApplication().test(.router) { client in
+            for route in Self.scanRoutes {
+                #expect(try await scan(client, lib, route, headers: [.authorization: "Bearer R"]).status == .forbidden)
+                let locked = try await scan(client, lib, route)
+                #expect(locked.status == .forbidden, "\(route)")
+                #expect(locked.headers[.init("X-Library-Locked")!] == "1", "\(route)")
+                #expect(try await scan(client, missing, route).status == .notFound, "\(route)")
+            }
+        }
+    }
+
+    /// 走査の途中（配信中の書庫を聞きに来たとき）で止まるデータソース。印が立っている最初の 1 回だけ止める。
+    private struct PausingSource: LibraryServerDataSource {
+        let library: ServedLibrary
+        let control: RequestLoadControl
+        let paused = LockedValue(false)
+        let entered = AsyncGate()
+        let released = AsyncGate()
+
+        func servedLibraries() async -> [ServedLibrary] {
+            if await control.scans.begin(library.uuid) {
+                await control.scans.end(library.uuid)
+            } else if !paused.value {
+                paused.set(true)
+                await entered.open()
+                await released.wait()
+            }
+            return [library]
+        }
+    }
+
+    /// 走っている間は、同じ部品の組を使う別のサーバの走査も断る。終われば次の走査は通る。
+    @Test(arguments: scanRoutes)
+    func runningScanBlocksOthersUntilItFinishes(running: String) async throws {
+        let fixture = try TestLibraryFixture(name: "ScanRunning", bookCount: 1); defer { fixture.cleanup() }
+        let lib = fixture.servedLibrary()
+        let control = RequestLoadControl()
+        let source = PausingSource(library: lib, control: control)
+        let first = LibraryServerCore(config: .init(port: 0, token: "R", editToken: "W"),
+                                      dataSource: source, loadControl: control)
+        let second = makeCore([lib], control)
+        try await first.buildApplication().test(.router) { client in
+            async let firstStatus = {
+                do {
+                    let status = try await self.scan(client, lib, running).status
+                    await source.entered.open()  // never leave the test waiting if the scan did not pause
+                    return status
+                } catch {
+                    await source.entered.open()
+                    throw error
+                }
+            }()
+            await source.entered.wait()
+            #expect(source.paused.value, "the scan ran without holding the flag")
+            let refused: [TestResponse]
+            do {
+                refused = try await second.buildApplication().test(.router) { other in
+                    var responses: [TestResponse] = []
+                    for route in Self.scanRoutes { responses.append(try await self.scan(other, lib, route)) }
+                    return responses
+                }
+            } catch {
+                await source.released.open()
+                throw error
+            }
+            await source.released.open()
+            #expect(try await firstStatus == .ok)
+            for (route, response) in zip(Self.scanRoutes, refused) { try expectScanInProgress(response, route) }
+            for route in Self.scanRoutes {
+                #expect(try await scan(client, lib, route).status == .ok, "\(route)")
+            }
+        }
+    }
+
+    /// 読めないファイルのハッシュに失敗した走査の後も、次の走査は通る。
+    @Test func scanCanRunAgainAfterUnreadableFiles() async throws {
+        let fixture = try TestLibraryFixture(name: "ScanUnreadable", bookCount: 0); defer { fixture.cleanup() }
+        let files = try ["a", "b"].map { name in
+            let url = fixture.outsideDirectory.appendingPathComponent("\(name).png")
+            try minimalPNG().write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+            _ = try fixture.db.insertBookReturningID(BookRecord(id: 0, title: name, path: url.path, dateAdded: Date()))
+            return url
+        }
+        let lib = fixture.servedLibrary()
+        try await makeCore([lib], RequestLoadControl()).buildApplication().test(.router) { client in
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let failed = try await scan(client, lib, "duplicates/scan")
+            let reply = try decoder.decode(DuplicateScanReply.self, from: Data(buffer: failed.body))
+            #expect(reply.candidateCount == files.count)
+            #expect(reply.hashedCount == 0)
+            for route in Self.scanRoutes {
+                #expect(try await scan(client, lib, route).status == .ok, "\(route)")
             }
         }
     }

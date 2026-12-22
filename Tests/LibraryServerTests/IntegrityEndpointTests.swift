@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import Testing
 import Foundation
+import HTTPTypes
 import Hummingbird
 import HummingbirdTesting
 import LibraryServerAPI
@@ -176,6 +177,27 @@ struct IntegrityEndpointTests {
             ) { response in
                 #expect(response.status != .ok, "読み取りトークンでスキャンが通ってしまう")
             }
+        }
+    }
+
+    @Test("scan が途中で失敗しても、次の走査は通る")
+    func scanCanRunAgainAfterFailure() async throws {
+        let fixture = try TestLibraryFixture(name: "IntegFailure", bookCount: 1)
+        defer { fixture.cleanup() }
+        let lib = fixture.servedLibrary()
+        let app = makeApp(fixture: fixture)
+
+        try await app.test(.router) { client in
+            func scan(_ route: String) async throws -> HTTPResponse.Status {
+                try await client.execute(uri: "/api/v1/libraries/\(lib.uuid)/\(route)", method: .post,
+                                         headers: [.authorization: "Bearer W"]) { $0.status }
+            }
+            // The candidate list cannot be read while the table is away.
+            try fixture.db.write { try $0.execute(sql: "ALTER TABLE book RENAME TO book_away") }
+            for _ in 0..<2 { #expect(try await scan("integrity/scan") == .internalServerError) }
+            try fixture.db.write { try $0.execute(sql: "ALTER TABLE book_away RENAME TO book") }
+            #expect(try await scan("integrity/scan") == .ok)
+            #expect(try await scan("duplicates/scan") == .ok)
         }
     }
 }
