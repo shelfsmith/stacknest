@@ -46,11 +46,11 @@ public struct RequestLimits: Sendable {
     public var idleTimeout: Duration = .seconds(30)
     /// 1 つの主体が開けるライブ同期の数。
     public var eventStreamsPerPrincipal = 16
-    /// ライブ同期 1 本の送り待ちの数。
-    public var eventBuffer = 64
+    /// ライブ同期 1 本の送り待ちの数。まとめて編集した分の通知は、読み手が動き出す前に一度に届くので、余裕を持たせる。
+    public var eventBuffer = 1_024
     /// 送り残しが少しも進まない接続を切るまでの時間（どの応答にも使う）。
     public var writeStallTimeout: Duration = .seconds(60)
-    /// ファイルを 1 回に送る大きさ。
+    /// ファイルと大きい応答の本体を 1 回に送る大きさ。
     public var fileChunkBytes = 128 * 1_024
 
     public init() {}

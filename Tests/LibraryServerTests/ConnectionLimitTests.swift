@@ -165,11 +165,14 @@ struct ConnectionLimitTests {
 
     // MARK: - 受け取らない相手
 
-    /// 縮めない表紙は、読んだものがそのまま 1 回で書かれる。大きいものを置き、その道を返す。
+    /// 位置ごとに違う中身。区切りの抜け・重なり・入れ替わりが見える。
+    private static let largeData = (0..<UInt64(4 * 1_024 * 1_024)).map { $0 }.withUnsafeBytes { Data($0) }
+
+    /// 縮めない表紙は、読んだものがそのまま 1 つの本体になる。大きいものを置き、その道を返す。
     private func largeCover(_ lib: ServedLibrary) throws -> String {
         let url = coverURL(bundleURL: lib.bundleURL, bookID: 1)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(count: 32 * 1_024 * 1_024).write(to: url)
+        try Self.largeData.write(to: url)
         return "/api/v1/libraries/\(lib.uuid)/books/1/cover"
     }
 
@@ -195,44 +198,63 @@ struct ConnectionLimitTests {
         }
     }
 
-    /// 前の応答が詰まったまま次の `/file` が来ても、閉じて、開いた記述子を残さない。
+    /// 受け取られない応答の後ろに `/file` が続けて並んでも、閉じて、開いた記述子を残さない。
     @Test func pipelinedRequestBehindAnUnreadResponseIsClosed() async throws {
         let fx = try TestLibraryFixture(name: "CL-PIPE", bookCount: 1); defer { fx.cleanup() }
-        let url = fx.outsideDirectory.appendingPathComponent("big.mp4")
-        try Data(count: 1_024 * 1_024).write(to: url)
-        let id = try fx.db.insertBookReturningID(BookRecord(id: 0, title: "big", path: url.path, dateAdded: Date()))
+        let url = fx.outsideDirectory.appendingPathComponent("small.mp4")
+        try Data(count: 100 * 1_024).write(to: url)
+        let id = try fx.db.insertBookReturningID(BookRecord(id: 0, title: "small", path: url.path, dateAdded: Date()))
         let lib = fx.servedLibrary()
         let cover = try largeCover(lib)
+        // Written at once, so the next request starts while this response is still waiting to be sent.
+        try Data(count: 100 * 1_024).write(to: coverURL(bundleURL: lib.bundleURL, bookID: 1))
         let identity = try FileIdentity(url)
-        try await serving(makeCore(lib, stallLimits(.seconds(4)))) { port in
+        try await serving(makeCore(lib, stallLimits(.seconds(6)))) { port in
             let client = try RawClient(port: port)
             defer { client.close() }
-            try await client.request(cover)
-            try await client.send("/api/v1/libraries/\(lib.uuid)/books/\(id)/file")
-            #expect(try await eventually { OpenDescriptors.count(for: identity) == 1 })
+            // More than the system buffers hold: at some point a file, already open, waits behind unsent bytes.
+            try await client.send(cover)
+            for _ in 0..<80 {
+                try await client.send("/api/v1/libraries/\(lib.uuid)/books/\(id)/file")
+            }
+            // Files that still get through are open only for a moment, so look for one that stays open.
+            var seen = 0
+            #expect(try await eventually {
+                seen = OpenDescriptors.count(for: identity) == 1 ? seen + 1 : 0
+                return seen == 10
+            })
             #expect(try await OpenDescriptors.areGone(for: identity))
             #expect(try await client.drain().closed)
         }
     }
 
-    /// 1 回で書かれた大きい応答は、送り終わるまで書き込み可に戻らない。それでも、進んでいる間は閉じない。
+    /// 大きい応答をゆっくり受け取る相手は、無通信の時間と送り残しの時限のどちらより長くかかっても閉じない。
+    /// 受け取り終えて静かになれば、無通信の時間で閉じる。
     @Test func slowReceiverOfALargeResponseIsNotClosed() async throws {
         let fx = try TestLibraryFixture(name: "CL-SLOW", bookCount: 1); defer { fx.cleanup() }
         let lib = fx.servedLibrary(), cover = try largeCover(lib)
-        try await serving(makeCore(lib, stallLimits(.seconds(3)))) { port in
+        var limits = stallLimits(.seconds(3))
+        limits.idleTimeout = .seconds(2)
+        try await serving(makeCore(lib, limits)) { port in
             let client = try RawClient(port: port)
             defer { client.close() }
-            try await client.request(cover)
-            let size = try #require(client.contentLength)
-            var received = 0
+            try await client.send(cover)
+            let head = try await client.readHead()
+            let size = Self.largeData.count
+            #expect(head.status == 200)
+            #expect(client.contentLength == size)
+            #expect(head.headers["transfer-encoding"] == nil)
+            var received = Data()
             let start = ContinuousClock.now
             while ContinuousClock.now - start < .seconds(6) {
-                received += try await client.readBody(upTo: 256 * 1_024).count
+                received += try await client.readBody(upTo: 256 * 1_024)
                 try await Task.sleep(for: .milliseconds(100))
             }
-            #expect(received < size)
-            received += try await client.readBody(upTo: size - received).count
-            #expect(received == size)
+            #expect(received.count < size)
+            received += try await client.readBody(upTo: size - received.count)
+            let isSame = received == Self.largeData
+            #expect(isSame, "received \(received.count) bytes")
+            #expect(try await client.drain() == (0, true))
         }
     }
 
@@ -254,7 +276,73 @@ struct ConnectionLimitTests {
         }
     }
 
+    // MARK: - 大きい本体の区切り
+
+    /// 大きい本体は区切って書き、見出しは変えない。小さい本体はそのまま 1 回で書く。
+    @Test func largeBodiesAreWrittenInChunks() async throws {
+        let fx = try TestLibraryFixture(name: "CL-CHUNK", bookCount: 1); defer { fx.cleanup() }
+        let lib = fx.servedLibrary(), cover = try largeCover(lib)
+        var limits = RequestLimits()
+        limits.fileChunkBytes = 1_000
+        let core = makeCore(lib, limits)
+        for (size, expected) in [(999, [999]), (1_000, [1_000]), (1_001, [1_000, 1]), (2_500, [1_000, 1_000, 500])] {
+            let text = String((0..<size).map { Character(UnicodeScalar(UInt8(97 + $0 % 23))) })
+            try Data(text.utf8).write(to: coverURL(bundleURL: lib.bundleURL, bookID: 1))
+            let response = try await respond(core, cover)
+            #expect(response.status == .ok)
+            #expect(response.headers[.contentLength] == String(size))
+            #expect(response.body.contentLength == size)
+            let etag = try #require(response.headers[.eTag])
+            let writer = CollectingWriter()
+            try await response.body.write(writer)
+            let (chunks, finished) = writer.log.withLock { $0 }
+            #expect(chunks.map(\.utf8.count) == expected)
+            #expect(chunks.joined() == text)
+            #expect(finished)
+
+            let unchanged = try await respond(core, cover, headers: [.ifNoneMatch: etag])
+            #expect(unchanged.status == .notModified)
+            #expect(unchanged.body.contentLength == 0)
+        }
+    }
+
+    /// 静的なファイルの HEAD は、大きさだけを伝えて本体を付けない。
+    @Test func headOfALargeAssetHasNoBody() async throws {
+        let fx = try TestLibraryFixture(name: "CL-HEAD", bookCount: 0); defer { fx.cleanup() }
+        var limits = RequestLimits()
+        limits.fileChunkBytes = 100
+        let core = makeCore(fx.servedLibrary(), limits)
+        let get = try await respond(core, "/app.js"), head = try await respond(core, "/app.js", method: .head)
+        #expect(head.status == .ok)
+        #expect(head.headers[.contentLength] == get.headers[.contentLength])
+        #expect(head.body.contentLength == 0)
+        let writer = CollectingWriter()
+        try await head.body.write(writer)
+        #expect(writer.log.withLock { $0.chunks.isEmpty && $0.finished })
+    }
+
     // MARK: - 送り待ちのあふれ
+
+    /// まとめて編集した分の通知は、書き手が進まない間に続けて出ても全部届き、流れも終わらない。
+    @Test func burstOfEditsKeepsTheStream() async throws {
+        let fx = try TestLibraryFixture(name: "CL-BURST", bookCount: 0); defer { fx.cleanup() }
+        let lib = fx.servedLibrary()
+        var core = makeCore(lib, RequestLimits())
+        core.eventHeartbeat = .seconds(600)
+        let writer = HeldWriter()
+        let response = try await openEvents(core)
+        // The first half waits in the subscription, the second behind the held writer.
+        for id in 1...100 { await core.eventHub.publish(.bookChanged(library: lib.uuid, bookID: id)) }
+        let body = Task { try await response.body.write(writer) }
+        defer { body.cancel() }
+        #expect(try await eventually { writer.isHolding })
+        for id in 101...200 { await core.eventHub.publish(.bookChanged(library: lib.uuid, bookID: id)) }
+        writer.release()
+        #expect(try await eventually { writer.log.withLock { $0.chunks.count } == 200 })
+        await core.eventHub.publish(.settingsChanged(library: lib.uuid))
+        #expect(try await eventually { writer.log.withLock { $0.chunks.last?.contains("settingsChanged") == true } })
+        #expect(writer.log.withLock { !$0.finished })
+    }
 
     /// 書き手が止まっている間に送り待ちがあふれたら、溜めた分を送って流れが終わり、数が戻る。
     @Test(arguments: ["event", "heartbeat"])
@@ -264,7 +352,7 @@ struct ConnectionLimitTests {
         var limits = RequestLimits()
         limits.eventStreamsPerPrincipal = 1
         // Heartbeats can come much later than asked on a busy machine, so a few must be enough.
-        if cause == "heartbeat" { limits.eventBuffer = 4 }
+        limits.eventBuffer = 4
         var core = makeCore(lib, limits)
         core.eventHeartbeat = cause == "heartbeat" ? .milliseconds(20) : .seconds(600)
         let writer = HeldWriter()
@@ -304,11 +392,19 @@ struct ConnectionLimitTests {
 
     // MARK: - 部品
 
-    /// 接続を通さずに `/events` を頼む。返る応答の本体は、まだ始まっていない。
+    /// `/events` を頼む。返る応答の本体は、まだ始まっていない。
     private func openEvents(_ core: LibraryServerCore) async throws -> Response {
-        let context = LibraryRequestContext(source: .init(channel: NIOAsyncTestingChannel(), logger: Logger(label: "events")))
-        let head = HTTPRequest(method: .get, scheme: "http", authority: "localhost", path: Self.events,
-                               headerFields: [.authorization: "Bearer tk"])
+        try await respond(core, Self.events)
+    }
+
+    /// 接続を通さずに頼む。
+    private func respond(_ core: LibraryServerCore, _ path: String, method: HTTPRequest.Method = .get,
+                         headers: HTTPFields = [:]) async throws -> Response {
+        var headers = headers
+        headers[.authorization] = "Bearer tk"
+        let context = LibraryRequestContext(source: .init(channel: NIOAsyncTestingChannel(), logger: Logger(label: "requests")))
+        let head = HTTPRequest(method: method, scheme: "http", authority: "localhost", path: path,
+                               headerFields: headers)
         return try await core.buildRouter().buildResponder()
             .respond(to: Request(head: head, body: .init(buffer: ByteBuffer())), context: context)
     }

@@ -652,7 +652,9 @@ public struct LibraryServerCore: Sendable {
     /// 振る舞いは buildApplication() の中にあったときと同じ。
     func buildRouter() -> Router<LibraryRequestContext> {
         let router = Router(context: LibraryRequestContext.self)
-        // 保護のヘッダは全応答（エラーを含む）に付けるため、最初の中間処理として登録する。
+        // 大きい本体を区切って書く。全部の道と静的なファイルに掛けるため、いちばん外側に置く。
+        router.add(middleware: ChunkedBodyMiddleware(chunkBytes: max(1, loadControl.limits.fileChunkBytes)))
+        // 保護のヘッダは全応答（エラーを含む）に付けるため、どの道よりも外側に登録する。
         // API の説明（Redoc）の道だけ緩い CSP にする。
         router.add(middleware: SecurityHeadersMiddleware(
             relaxedPaths: config.apiOnly ? ["/docs", "/"] : ["/docs"]))

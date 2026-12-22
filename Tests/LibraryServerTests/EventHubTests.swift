@@ -139,8 +139,9 @@ struct EventHubTests {
 
     // MARK: - 数と送り待ちの上限
 
-    private func hub(streams: Int) -> EventHub {
+    private func hub(streams: Int, buffer: Int = RequestLimits().eventBuffer) -> EventHub {
         var limits = RequestLimits()
+        limits.eventBuffer = buffer
         limits.eventStreamsPerPrincipal = streams
         return EventHub(limits: limits)
     }
@@ -161,10 +162,23 @@ struct EventHubTests {
         withExtendedLifetime(second) {}
     }
 
+    /// まとめて編集した分の通知は、読み手が走り出す前に全部出ても届き、流れも終わらない。
+    @Test func burstOfEditsKeepsTheStream() async throws {
+        let hub = EventHub()
+        let stream = try #require(await hub.subscribe(scope: .all, principal: "a"))
+        let events = (1...100).map { LiveEvent.bookChanged(library: "u1", bookID: $0) }
+        for event in events { await hub.publish(event) }
+        await hub.publish(.settingsChanged(library: "u1"))
+        await hub.unsubscribe(stream.id)
+        var received: [LiveEvent] = []
+        for await event in stream.stream { received.append(event) }
+        #expect(received == events + [.settingsChanged(library: "u1")])
+    }
+
     /// 送り待ちが満ちるまでは全部届き、あふれたら、その購読だけが終わって数が戻る。
     @Test func overflowEndsTheStream() async throws {
-        let hub = hub(streams: 1)
-        let buffer = RequestLimits().eventBuffer
+        let buffer = 8
+        let hub = hub(streams: 1, buffer: buffer)
         let events: [LiveEvent] = (0..<buffer).map { id in
             switch id % 3 {
             case 0: .bookChanged(library: "u\(id % 2)", bookID: id)
