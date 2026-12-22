@@ -161,4 +161,59 @@ struct FileEndpointTests {
             #expect(try await fileStatus(fixture, path: url.path) == .ok, "\(name)")
         }
     }
+
+    // MARK: - Bytes and headers by size
+
+    /// どの大きさでも、本文は原本と同じバイト、見出しは大きさ・ETag・種類・施錠時の no-store がそろう。
+    @Test func sameBytesAndHeaders() async throws {
+        let chunk = RequestLimits().fileChunkBytes
+        let sizes = [0, 1, chunk - 1, chunk, chunk + 1, 3 * 1_024 * 1_024]
+        for locked in [false, true] {
+            let fixture = try TestLibraryFixture(name: locked ? "FSizesLocked" : "FSizes", bookCount: 0,
+                                                 locked: locked, password: "pw-file")
+            defer { fixture.cleanup() }
+            var books: [(id: Int, data: Data, type: String)] = []
+            for (index, size) in sizes.enumerated() {
+                let isEPUB = index % 2 == 1
+                let url = fixture.outsideDirectory.appendingPathComponent("s\(index).\(isEPUB ? "epub" : "mp4")")
+                let data = Data((0..<size).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 8) })
+                try data.write(to: url)
+                let id = try fixture.db.insertBookReturningID(
+                    BookRecord(id: 0, title: "s\(index)", path: url.path, dateAdded: Date()))
+                books.append((id, data, isEPUB ? "application/epub+zip" : "application/octet-stream"))
+            }
+            let served = books
+            let lib = fixture.servedLibrary()
+            let app = LibraryServerCore(
+                config: .init(port: 0, token: "tk"),
+                dataSource: StaticLibraryDataSource(libraries: [lib])
+            ).buildApplication()
+            try await app.test(.router) { client in
+                var headers: HTTPFields = [.authorization: "Bearer tk"]
+                if locked {
+                    headers[HTTPField.Name("X-Library-Token")!] = try await client.execute(
+                        uri: "/api/v1/libraries/\(lib.uuid)/unlock", method: .post,
+                        headers: [.authorization: "Bearer tk", .contentType: "application/json"],
+                        body: ByteBuffer(string: #"{"password":"pw-file"}"#)
+                    ) { resp in
+                        struct R: Decodable { let libraryToken: String }
+                        return try JSONDecoder().decode(R.self, from: Data(buffer: resp.body)).libraryToken
+                    }
+                }
+                for book in served {
+                    let row = try #require(try lib.db.fetchBook(id: book.id))
+                    try await client.execute(
+                        uri: "/api/v1/libraries/\(lib.uuid)/books/\(book.id)/file", method: .get, headers: headers
+                    ) { response in
+                        #expect(response.status == .ok)
+                        #expect(Data(buffer: response.body) == book.data, "size \(book.data.count)")
+                        #expect(response.headers[.contentLength] == String(book.data.count))
+                        #expect(response.headers[.eTag] == bookETag(for: row))
+                        #expect(response.headers[.contentType] == book.type)
+                        #expect(response.headers[.cacheControl] == (locked ? "no-store" : nil))
+                    }
+                }
+            }
+        }
+    }
 }

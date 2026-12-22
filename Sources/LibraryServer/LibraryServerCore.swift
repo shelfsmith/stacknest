@@ -257,12 +257,15 @@ public struct LibraryRequestContext: RequestContext {
     var remoteAddress: SocketAddress?
     /// 受けた側（この Mac）のアドレス。`::` で待ち受けると IPv4 は `::ffff:` の形で入る。
     var localAddress: SocketAddress?
+    /// この要求の接続。本文を受け取らない相手の接続を切るときに使う。
+    let channel: any Channel
 
     public init(source: Source) {
         self.coreContext = .init(source: source)
         self.receivedAt = .now
         self.remoteAddress = source.channel.remoteAddress
         self.localAddress = source.channel.localAddress
+        self.channel = source.channel
     }
 
     /// 本文を読む前に `Content-Type: application/json` を確かめる（違えば 415）。日付は ISO8601。
@@ -2589,8 +2592,8 @@ public struct LibraryServerCore: Sendable {
             self.notifyBookChanged(lib.uuid, row.id)
             return HTTPResponse.Status.ok
         }
-        // 原本ファイルの一括ダウンロード（4.2 オフライン機能の土台・ストリーミングは YAGNI）。
-        api.get("libraries/:lib/books/:id/file") { [config, dataSource] request, context in
+        // 原本ファイルの一括ダウンロード（4.2 オフライン機能の土台）。全体を読み込まず、小分けに送る。
+        api.get("libraries/:lib/books/:id/file") { [config, dataSource, limits = loadControl.limits] request, context in
             let (lib, row) = try await resolver.resolveBook(request, context)
             // 返すのは、確かめた実体が通常のファイルで本として読めるときだけ（パッケージの中・ディレクトリ・
             // 本として読めないファイルは 404）。content-type は確かめた実体のファイル名、ETag は保存された行から作る。
@@ -2599,7 +2602,8 @@ public struct LibraryServerCore: Sendable {
                       userExtensions: config.userExtensions()) else {
                 throw HTTPError(.notFound)
             }
-            let data = try Data(contentsOf: source)
+            let file = try FileBodyStreamer(url: source, chunkBytes: limits.fileChunkBytes,
+                                            stallTimeout: limits.fileStallTimeout)
             var headers = HTTPFields()
             // G48-3: EPUB は application/epub+zip（Web/Mac 双方が MIME で拡張子非依存に判定できるように）。
             headers[.contentType] = source.pathExtension.lowercased() == "epub"
@@ -2608,8 +2612,9 @@ public struct LibraryServerCore: Sendable {
             // 施錠した書庫の本体は、受け取った側（ブラウザ・中継）に保存させない。
             // 判定は resolver が DB から読んだ施錠の状態（返した書庫の isLocked）で行う。
             if lib.isLocked { headers[.cacheControl] = "no-store" }
-            return Response(
-                status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(bytes: data)))
+            return Response(status: .ok, headers: headers, body: file.responseBody { [channel = context.channel] in
+                channel.close(promise: nil)
+            })
         }
         // G8a: ライブ同期 SSE。接続トークンの scope で絞ったイベントをストリームする。
         // イベント本流とハートビートを 1 本の AsyncStream<ByteBuffer> に合流させ、
