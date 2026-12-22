@@ -87,6 +87,13 @@ final class RawClient: @unchecked Sendable {
         throw POSIXError(.ECONNREFUSED)
     }
 
+    /// つないですぐ `path` を求める。間に待ちを挟まないので、並んで走る試験で機械が混んでいても、
+    /// 要求を送る前に短い無通信の時間が過ぎることがない。
+    convenience init(port: Int, requesting path: String) throws {
+        try self.init(port: port)
+        try sendNow(Self.head(path, token: "tk"))
+    }
+
     func close() {
         guard descriptor >= 0 else { return }
         Darwin.close(descriptor)
@@ -101,24 +108,33 @@ final class RawClient: @unchecked Sendable {
 
     /// 要求だけを送る。
     func send(_ path: String, token: String = "tk") async throws {
-        try await sendText("GET \(path) HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer \(token)\r\n\r\n")
+        try await sendText(Self.head(path, token: token))
     }
 
     /// 文字をそのまま送る（途中で止めた要求を作るときに使う）。
     func sendText(_ text: String) async throws {
-        try await blocking { [self] in
-            guard Darwin.send(descriptor, text, text.utf8.count, 0) == text.utf8.count else { throw POSIXError(.EPIPE) }
-        }
+        try await blocking { [self] in try sendNow(text) }
     }
 
-    /// 応答の頭が終わるまで読む。見出しの名前は小文字にして返す。
+    private func sendNow(_ text: String) throws {
+        guard Darwin.send(descriptor, text, text.utf8.count, 0) == text.utf8.count else { throw POSIXError(.EPIPE) }
+    }
+
+    private static func head(_ path: String, token: String) -> String {
+        "GET \(path) HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer \(token)\r\n\r\n"
+    }
+
+    /// 応答の頭が終わるまで読む。見出しの名前は小文字にして返す。閉じられたら `ECONNRESET`、期限が来たら `ETIMEDOUT` を投げる。
     func readHead() async throws -> (status: Int, headers: [String: String]) {
         try await blocking { [self] in
             var head = Data()
             let blank = Data("\r\n\r\n".utf8)
             while true {
-                guard case .data(let data) = receive(1_024) else { throw POSIXError(.ETIMEDOUT) }
-                head.append(data)
+                switch receive(1_024) {
+                case .data(let data): head.append(data)
+                case .closed: throw POSIXError(.ECONNRESET)
+                case .timedOut: throw POSIXError(.ETIMEDOUT)
+                }
                 guard let end = head.range(of: blank) else { continue }
                 pending = Data(head[end.upperBound...])
                 let lines = String(decoding: head[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")

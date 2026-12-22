@@ -66,9 +66,9 @@ struct ConnectionLimitTests {
         limits.idleTimeout = .seconds(2)
         let core = makeCore(lib, limits)
         try await serving(core) { port in
-            let live = try RawClient(port: port)
+            let live = try RawClient(port: port, requesting: Self.events)
             defer { live.close() }
-            try await live.request(Self.events)
+            #expect(try await live.readHead().status == 200)
             // An idle connection opened later is the clock: once it is closed, the stream has passed its timeout too.
             let idle = try RawClient(port: port)
             defer { idle.close() }
@@ -247,9 +247,8 @@ struct ConnectionLimitTests {
         var limits = stallLimits(.seconds(3))
         limits.idleTimeout = .seconds(2)
         try await serving(makeCore(lib, limits)) { port in
-            let client = try RawClient(port: port)
+            let client = try RawClient(port: port, requesting: cover)
             defer { client.close() }
-            try await client.send(cover)
             let head = try await client.readHead()
             let size = Self.largeData.count
             #expect(head.status == 200)
