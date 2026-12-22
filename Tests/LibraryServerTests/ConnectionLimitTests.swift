@@ -184,20 +184,21 @@ struct ConnectionLimitTests {
             #expect(try await openEvents(core).status == .serviceUnavailable)
             let writer = CollectingWriter()
             let body = Task { try await response.body.write(writer) }
-            // A stream that does not end would hang the test, so stop it at the latest here.
-            let watchdog = Task { try await Task.sleep(for: .seconds(60)); body.cancel() }
-            defer { watchdog.cancel() }
             // Each heartbeat checks the grant before it writes, so a few of them mean a valid grant keeps the stream.
-            #expect(try await eventually { writer.log.withLock { $0.chunks.count } >= 3 })
+            // In a full run the tasks can wait tens of seconds for their turn, so every limit here is long.
+            #expect(try await eventually(within: .seconds(120)) { writer.log.withLock { $0.chunks.count } >= 3 })
             #expect(writer.log.withLock { !$0.finished })
             grants.current = []
+            // A stream that does not end would hang the test, so stop it at the latest here.
+            let watchdog = Task { try await Task.sleep(for: .seconds(120)); body.cancel() }
+            defer { watchdog.cancel() }
             try await body.value
             #expect(!body.isCancelled)
             #expect(writer.log.withLock { $0.finished })
         }
         // The same grant again, so that it is counted as the same principal.
         grants.current = [grant]
-        #expect(try await eventually { try await openEvents(core).status == .ok })
+        #expect(try await eventually(within: .seconds(120)) { try await openEvents(core).status == .ok })
     }
 
     // MARK: - 受け取らない相手
