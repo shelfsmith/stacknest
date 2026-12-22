@@ -374,6 +374,8 @@ public struct LibraryServerCore: Sendable {
     /// G8a: ライブ同期の配信ハブ。/events が subscribe し、mutation が publish する。
     /// G23 (#15): 施錠庫のイベント粒度を落とすため、init で施錠判定クロージャを注入する。
     public let eventHub: EventHub
+    /// ライブ同期の心拍の間隔。試験だけが変える。
+    var eventHeartbeat: Duration = .seconds(5)
     /// G12b-3b: メンテナンスジョブ（メタ補完/表紙圧縮）の per-library レジストリ。
     /// SSE への配線は construction 時に同期的に行う（Codex review Important #1・詳細は
     /// MaintenanceJobRegistry.init のコメント参照）。
@@ -636,7 +638,10 @@ public struct LibraryServerCore: Sendable {
         return Application(
             router: buildRouter(),
             // 応答中の接続（ライブ同期・長いダウンロード）は、無通信の時間に数えられない。
-            server: .http1(configuration: .init(idleTimeout: TimeAmount(limits.idleTimeout))),
+            // 送り残しが進まない接続は、応答中でも切る。ハンドラは接続ごとに作られる。
+            server: .http1(configuration: .init(
+                additionalChannelHandlers: [WriteStallHandler(timeout: TimeAmount(limits.writeStallTimeout))],
+                idleTimeout: TimeAmount(limits.idleTimeout))),
             // 総数が満ちると、新しい接続は空くまで待つ。
             configuration: .init(address: .hostname(config.host, port: config.port),
                                  availableConnectionsDelegate: MaximumAvailableConnections(limits.maxConnections))
@@ -2627,8 +2632,7 @@ public struct LibraryServerCore: Sendable {
                       userExtensions: config.userExtensions()) else {
                 throw HTTPError(.notFound)
             }
-            let file = try FileBodyStreamer(url: source, chunkBytes: limits.fileChunkBytes,
-                                            stallTimeout: limits.fileStallTimeout)
+            let file = try FileBodyStreamer(url: source, chunkBytes: limits.fileChunkBytes)
             var headers = HTTPFields()
             // G48-3: EPUB は application/epub+zip（Web/Mac 双方が MIME で拡張子非依存に判定できるように）。
             headers[.contentType] = source.pathExtension.lowercased() == "epub"
@@ -2637,14 +2641,12 @@ public struct LibraryServerCore: Sendable {
             // 施錠した書庫の本体は、受け取った側（ブラウザ・中継）に保存させない。
             // 判定は resolver が DB から読んだ施錠の状態（返した書庫の isLocked）で行う。
             if lib.isLocked { headers[.cacheControl] = "no-store" }
-            return Response(status: .ok, headers: headers, body: file.responseBody { [channel = context.channel] in
-                channel.close(promise: nil)
-            })
+            return Response(status: .ok, headers: headers, body: file.responseBody())
         }
         // G8a: ライブ同期 SSE。接続トークンの scope で絞ったイベントをストリームする。
         // イベント本流とハートビートを 1 本の AsyncStream<ByteBuffer> に合流させる。購読は応答の本体が持ち、
         // 本体が終わる・失敗する・始まらずに捨てられると解除される（`EventSubscription`）。
-        api.get("events") { [eventHub, limits = loadControl.limits, grantsProvider = effectiveGrantsProvider] _, context in
+        api.get("events") { [eventHub, eventHeartbeat, limits = loadControl.limits, grantsProvider = effectiveGrantsProvider] _, context in
             guard let subscription = await EventSubscription(hub: eventHub, scope: context.scope,
                                                              principal: context.loadPrincipal) else {
                 throw limitError(.busy, retryAfter: limits.retryAfterSeconds)
@@ -2666,16 +2668,19 @@ public struct LibraryServerCore: Sendable {
             headers[.contentType] = "text/event-stream"
             headers[.cacheControl] = "no-cache"
             headers[.connection] = "keep-alive"
+            // 送り待ちがあふれたら（心拍も数える）、溜めた分を送って流れを終える。クライアントは張り直して読み直す。
             // 2 つの Task は本体の中で始める。本体が始まる前の通知は、購読の送り待ちに残っている。
             return Response(status: .ok, headers: headers, body: ResponseBody { writer in
                 let (frames, cont) = AsyncStream<ByteBuffer>.makeStream(
-                    bufferingPolicy: .bufferingNewest(limits.eventBuffer))
+                    bufferingPolicy: .bufferingOldest(limits.eventBuffer))
                 // The group ends only after both tasks have ended, whether the body finishes or throws.
                 try await withThrowingTaskGroup(of: Void.self) { group in
                     defer { group.cancelAll() }
                     // イベント → SSE フレーム
                     group.addTask {
-                        for await ev in subscription.events { cont.yield(ByteBuffer(string: ev.sseFrame())) }
+                        for await ev in subscription.events {
+                            guard cont.yieldOrFinish(ByteBuffer(string: ev.sseFrame())) else { return }
+                        }
                         cont.finish()
                     }
                     // ~5s ハートビート（プロキシ/中間機器によるアイドル切断を防ぐ）。
@@ -2685,7 +2690,7 @@ public struct LibraryServerCore: Sendable {
                     // ストリームを終了する（client は再接続時に BearerAuthMiddleware で 401 を受け取り停止する）。
                     group.addTask {
                         while !Task.isCancelled {
-                            try? await Task.sleep(for: .seconds(5))
+                            try? await Task.sleep(for: eventHeartbeat)
                             if let grantsProvider {
                                 if !liveConnectionStillAuthorized(grantID: subscribedGrantID,
                                                                   subscribedScope: subscribedScope,
@@ -2694,7 +2699,7 @@ public struct LibraryServerCore: Sendable {
                                     break
                                 }
                             }
-                            cont.yield(ByteBuffer(string: ": ping\n\n"))
+                            guard cont.yieldOrFinish(ByteBuffer(string: ": ping\n\n")) else { break }
                         }
                     }
                     try await writer.write(frames)

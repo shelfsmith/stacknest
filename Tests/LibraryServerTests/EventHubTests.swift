@@ -161,14 +161,39 @@ struct EventHubTests {
         withExtendedLifetime(second) {}
     }
 
-    @Test func slowSubscriberKeepsTheNewest() async throws {
-        let hub = EventHub()
+    /// 送り待ちが満ちるまでは全部届き、あふれたら、その購読だけが終わって数が戻る。
+    @Test func overflowEndsTheStream() async throws {
+        let hub = hub(streams: 1)
         let buffer = RequestLimits().eventBuffer
-        let slow = try #require(await hub.subscribe(scope: .all, principal: "a"))
-        for id in 0...buffer { await hub.publish(.bookChanged(library: "u1", bookID: id)) }
+        let events: [LiveEvent] = (0..<buffer).map { id in
+            switch id % 3 {
+            case 0: .bookChanged(library: "u\(id % 2)", bookID: id)
+            case 1: .settingsChanged(library: "u\(id % 2)")
+            default: .maintenanceProgress(library: "u\(id % 2)", job: "full-scan", done: id, total: buffer)
+            }
+        }
+        let slow = try #require(await hub.subscribe(scope: .all, principal: "slow"))
+        let other = try #require(await hub.subscribe(scope: .all, principal: "other"))
+        var reader = other.stream.makeAsyncIterator()
+        for event in events {
+            await hub.publish(event)
+            #expect(await reader.next() == event)
+        }
+        // A full buffer is not an overflow yet.
+        #expect(await hub.subscribe(scope: .all, principal: "slow") == nil)
+
+        await hub.publish(.structureChanged(library: "u1"))
+        #expect(await reader.next() == .structureChanged(library: "u1"))
+        let again = await hub.subscribe(scope: .all, principal: "slow")
+        #expect(again != nil)
+        // Without the end this loop would never return, so end the stream here at the latest.
         await hub.unsubscribe(slow.id)
         var received: [LiveEvent] = []
         for await event in slow.stream { received.append(event) }
-        #expect(received == (1...buffer).map { .bookChanged(library: "u1", bookID: $0) })
+        #expect(received == events)
+
+        await hub.publish(.settingsChanged(library: "u0"))
+        #expect(await reader.next() == .settingsChanged(library: "u0"))
+        #expect(await hub.subscribe(scope: .all, principal: "other") == nil)
     }
 }

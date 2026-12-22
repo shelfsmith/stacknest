@@ -4,7 +4,6 @@ import Foundation
 import Hummingbird
 import NIOCore
 import NIOPosix
-import Synchronization
 
 /// 送っている途中でファイルが短くなり、約束した長さを送れなくなった。
 struct FileBodyTruncated: Error {}
@@ -17,60 +16,25 @@ struct FileBodyStreamer {
 
     private let file: OpenedFile
     private let chunkBytes: Int
-    private let stallTimeout: Duration
 
     /// `url` を開く。開けない・通常のファイルでないときは投げる。
-    init(url: URL, chunkBytes: Int, stallTimeout: Duration) throws {
+    init(url: URL, chunkBytes: Int) throws {
         file = try OpenedFile(path: url.path)
         self.chunkBytes = max(1, chunkBytes)
-        self.stallTimeout = stallTimeout
     }
 
-    /// 応答の本体。相手が `stallTimeout` の間 1 区切りも受け取らなければ `closeConnection` を呼ぶ。
+    /// 応答の本体。受け取らない相手は接続の側で切られ（`WriteStallHandler`）、書き込みが投げて終わる。
     /// 記述子は、本体を書き終えても、途中で失敗しても、書かずに捨てても、最後の参照が消えたときに閉じる。
-    func responseBody(closeConnection: @escaping @Sendable () -> Void) -> ResponseBody {
-        ResponseBody(contentLength: size) { [file, chunkBytes, stallTimeout] writer in
-            let pending = PendingWrite()
-            // The group ends only after the watcher has ended, whether the body finishes or throws.
-            try await withThrowingTaskGroup(of: Void.self) { group in
-                defer { group.cancelAll() }
-                group.addTask { try await pending.watch(timeout: stallTimeout, onStall: closeConnection) }
-                var offset = 0
-                while offset < file.size {
-                    let chunk = try await file.read(at: offset, upTo: min(chunkBytes, file.size - offset))
-                    guard chunk.readableBytes > 0 else { throw FileBodyTruncated() }
-                    offset += chunk.readableBytes
-                    pending.begin()
-                    try await writer.write(chunk)
-                    pending.end()
-                }
-                pending.begin()
-                try await writer.finish(nil)
-                pending.end()
+    func responseBody() -> ResponseBody {
+        ResponseBody(contentLength: size) { [file, chunkBytes] writer in
+            var offset = 0
+            while offset < file.size {
+                let chunk = try await file.read(at: offset, upTo: min(chunkBytes, file.size - offset))
+                guard chunk.readableBytes > 0 else { throw FileBodyTruncated() }
+                offset += chunk.readableBytes
+                try await writer.write(chunk)
             }
-        }
-    }
-}
-
-/// 相手の受け取りを待っている書き込み。ファイルを読んでいる時間は数えない。
-private final class PendingWrite: Sendable {
-    // Unlike ContinuousClock, this clock does not count the time the Mac spends asleep.
-    private let clock = SuspendingClock()
-    private let startedAt = Mutex<SuspendingClock.Instant?>(nil)
-
-    func begin() { startedAt.withLock { $0 = clock.now } }
-    func end() { startedAt.withLock { $0 = nil } }
-
-    /// 1 つの書き込みが `timeout` を過ぎても終わらなければ、`onStall` を 1 回呼んで終わる。
-    func watch(timeout: Duration, onStall: @Sendable () -> Void) async throws {
-        while true {
-            let now = clock.now
-            let deadline = (startedAt.withLock { $0 } ?? now).advanced(by: timeout)
-            if deadline <= now {
-                onStall()
-                return
-            }
-            try await Task.sleep(until: deadline, clock: clock)
+            try await writer.finish(nil)
         }
     }
 }

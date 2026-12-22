@@ -63,11 +63,11 @@ public actor EventHub {
         return addSubscriber(scope: scope, principal: principal)
     }
 
-    /// 送り待ちは新しいものだけを残す。クライアントは通知を合図に読み直すので、古い通知が落ちても最後の状態は同じになる。
+    /// 送り待ちがあふれた購読は `publish` が終える。
     private func addSubscriber(scope: GrantScope, principal: String?) -> (id: UUID, stream: AsyncStream<LiveEvent>) {
         let id = UUID()
         let (stream, continuation) = AsyncStream<LiveEvent>.makeStream(
-            bufferingPolicy: .bufferingNewest(limits.eventBuffer))
+            bufferingPolicy: .bufferingOldest(limits.eventBuffer))
         subscribers[id] = Subscriber(scope: scope, principal: principal, continuation: continuation)
         return (id, stream)
     }
@@ -90,8 +90,9 @@ public actor EventHub {
         let state = await libraryState(event.library)
         guard state != .unserved else { return }
         let delivered = coarsenIfLocked(event, state: state)
-        for sub in subscribers.values where sub.scope.allows(delivered.library) {
-            sub.continuation.yield(delivered)
+        for (id, sub) in subscribers where sub.scope.allows(delivered.library) {
+            // Only the stream that fell behind ends; the others are not affected.
+            if !sub.continuation.yieldOrFinish(delivered) { subscribers.removeValue(forKey: id) }
         }
     }
 
@@ -120,6 +121,22 @@ public actor EventHub {
 
     public func unsubscribe(_ id: UUID) {
         subscribers.removeValue(forKey: id)?.continuation.finish()
+    }
+}
+
+extension AsyncStream.Continuation where Element: Sendable {
+    /// 送り待ちに足す。あふれたら、溜めた分を残して流れを終える（溜めた分は届き、その後に終わる）。
+    /// 一部だけを捨てて続けると、クライアントは落ちた通知に気づけない。終えれば、張り直しで全部を読み直す。
+    /// 流れが終わっていれば false。
+    func yieldOrFinish(_ element: Element) -> Bool {
+        switch yield(element) {
+        case .enqueued: return true
+        case .dropped:
+            finish()
+            return false
+        case .terminated: return false
+        @unknown default: return true
+        }
     }
 }
 

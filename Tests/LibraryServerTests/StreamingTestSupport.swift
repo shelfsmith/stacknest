@@ -24,6 +24,35 @@ final class CollectingWriter: ResponseBodyWriter, Sendable {
     func finish(_ trailingHeaders: HTTPFields?) async throws { log.withLock { $0.finished = true } }
 }
 
+/// `release` するまで、最初の書き込みで止まる書き手。
+final class HeldWriter: ResponseBodyWriter, Sendable {
+    let log = Mutex<(chunks: [String], finished: Bool)>(([], false))
+    private let gate = Mutex<(released: Bool, waiting: CheckedContinuation<Void, Never>?)>((false, nil))
+
+    var isHolding: Bool { gate.withLock { $0.waiting != nil } }
+
+    func release() {
+        gate.withLock { state in
+            state.released = true
+            defer { state.waiting = nil }
+            return state.waiting
+        }?.resume()
+    }
+
+    func write(_ buffer: ByteBuffer) async throws {
+        await withCheckedContinuation { continuation in
+            let released = gate.withLock { state in
+                if !state.released { state.waiting = continuation }
+                return state.released
+            }
+            if released { continuation.resume() }
+        }
+        log.withLock { $0.chunks.append(String(buffer: buffer)) }
+    }
+
+    func finish(_ trailingHeaders: HTTPFields?) async throws { log.withLock { $0.finished = true } }
+}
+
 /// 受け取る速さを試験が決められる、生のソケットの HTTP の相手。1 つの試験の中で順に使う。
 final class RawClient: @unchecked Sendable {
     private var descriptor: Int32
@@ -177,5 +206,38 @@ final class RawClient: @unchecked Sendable {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global().async { continuation.resume(with: Result(catching: work)) }
         }
+    }
+}
+
+/// ファイルの実体（パスに依らない）。
+struct FileIdentity: Sendable {
+    let device: dev_t
+    let inode: ino_t
+
+    init(_ url: URL) throws {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        device = info.st_dev
+        inode = info.st_ino
+    }
+}
+
+/// このプロセスで開いている記述子のうち、ある実体を指すものを数える。
+enum OpenDescriptors {
+    static func count(for identity: FileIdentity) -> Int {
+        (0..<getdtablesize()).count { descriptor in
+            var info = stat()
+            return fstat(descriptor, &info) == 0 && info.st_dev == identity.device && info.st_ino == identity.inode
+        }
+    }
+
+    /// 期限までに全部閉じれば true。
+    static func areGone(for identity: FileIdentity, within limit: Duration = .seconds(10)) async throws -> Bool {
+        let deadline = ContinuousClock.now + limit
+        while count(for: identity) > 0 {
+            guard ContinuousClock.now < deadline else { return false }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return true
     }
 }

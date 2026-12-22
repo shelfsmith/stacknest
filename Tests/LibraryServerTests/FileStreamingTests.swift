@@ -82,7 +82,7 @@ struct FileStreamingTests {
     @Test func stalledReceiverIsClosed() async throws {
         let size = 64 * Self.megabyte
         var limits = RequestLimits()
-        limits.fileStallTimeout = .milliseconds(300)
+        limits.writeStallTimeout = .milliseconds(300)
         try await withDownload(of: Self.sparseFile(size), limits: limits) { socket, url in
             let identity = try FileIdentity(url)
             #expect(try await OpenDescriptors.areGone(for: identity))
@@ -97,13 +97,13 @@ struct FileStreamingTests {
     @Test func slowReceiverIsNotClosed() async throws {
         let size = 32 * Self.megabyte
         var limits = RequestLimits()
-        limits.fileStallTimeout = .milliseconds(800)
+        limits.writeStallTimeout = .seconds(3)
         try await withDownload(of: Self.sparseFile(size), limits: limits) { socket, _ in
             var received = 0
             let start = ContinuousClock.now
-            while ContinuousClock.now - start < .milliseconds(2_400) {
+            while ContinuousClock.now - start < .seconds(5) {
                 received += try await socket.readBody(upTo: 256 * 1_024).count
-                try await Task.sleep(for: .milliseconds(50))
+                try await Task.sleep(for: .milliseconds(100))
             }
             #expect(received < size)
             received += try await socket.readBody(upTo: size - received).count
@@ -131,8 +131,7 @@ struct FileStreamingTests {
     }
 
     private func responseBody(_ url: URL, chunkBytes: Int = 4) throws -> ResponseBody {
-        try FileBodyStreamer(url: url, chunkBytes: chunkBytes, stallTimeout: .seconds(60))
-            .responseBody { Issue.record("The connection must not be closed") }
+        try FileBodyStreamer(url: url, chunkBytes: chunkBytes).responseBody()
     }
 
     /// 最後まで送った後、書き込みが失敗した後、短くなって投げた後、書かずに捨てた後の、どれでも記述子は閉じる。
@@ -192,40 +191,5 @@ struct FileStreamingTests {
         }
         #expect(OpenDescriptors.count(for: try FileIdentity(directory)) == 0)
         #expect(OpenDescriptors.count(for: try FileIdentity(pipe)) == 0)
-    }
-}
-
-// MARK: - 部品
-
-/// ファイルの実体（パスに依らない）。
-private struct FileIdentity: Sendable {
-    let device: dev_t
-    let inode: ino_t
-
-    init(_ url: URL) throws {
-        var info = stat()
-        guard stat(url.path, &info) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-        device = info.st_dev
-        inode = info.st_ino
-    }
-}
-
-/// このプロセスで開いている記述子のうち、ある実体を指すものを数える。
-private enum OpenDescriptors {
-    static func count(for identity: FileIdentity) -> Int {
-        (0..<getdtablesize()).count { descriptor in
-            var info = stat()
-            return fstat(descriptor, &info) == 0 && info.st_dev == identity.device && info.st_ino == identity.inode
-        }
-    }
-
-    /// 期限までに全部閉じれば true。
-    static func areGone(for identity: FileIdentity, within limit: Duration = .seconds(10)) async throws -> Bool {
-        let deadline = ContinuousClock.now + limit
-        while count(for: identity) > 0 {
-            guard ContinuousClock.now < deadline else { return false }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        return true
     }
 }

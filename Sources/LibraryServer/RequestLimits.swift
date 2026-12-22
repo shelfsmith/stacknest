@@ -48,8 +48,8 @@ public struct RequestLimits: Sendable {
     public var eventStreamsPerPrincipal = 16
     /// ライブ同期 1 本の送り待ちの数。
     public var eventBuffer = 64
-    /// 相手がファイルを受け取らないまま待つ時間。
-    public var fileStallTimeout: Duration = .seconds(60)
+    /// 送り残しが少しも進まない接続を切るまでの時間（どの応答にも使う）。
+    public var writeStallTimeout: Duration = .seconds(60)
     /// ファイルを 1 回に送る大きさ。
     public var fileChunkBytes = 128 * 1_024
 

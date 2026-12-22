@@ -4,9 +4,11 @@ import HTTPTypes
 import Hummingbird
 import HummingbirdCore
 import LibraryServerAPI
+import LibraryStore
 import Logging
 import NIOCore
 import NIOEmbedded
+import StackroomFormat
 import StackNestTestSupport
 import Testing
 @testable import LibraryServer
@@ -157,6 +159,145 @@ struct ConnectionLimitTests {
                 #expect(chunks.count == 1)
                 #expect(chunks.first?.contains("settingsChanged") == true)
             }
+        }
+        #expect(try await eventually { try await openEvents(core).status == .ok })
+    }
+
+    // MARK: - 受け取らない相手
+
+    /// 縮めない表紙は、読んだものがそのまま 1 回で書かれる。大きいものを置き、その道を返す。
+    private func largeCover(_ lib: ServedLibrary) throws -> String {
+        let url = coverURL(bundleURL: lib.bundleURL, bookID: 1)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(count: 32 * 1_024 * 1_024).write(to: url)
+        return "/api/v1/libraries/\(lib.uuid)/books/1/cover"
+    }
+
+    /// 送り残しの時限だけを短くした上限。無通信の時間では閉じない。
+    private func stallLimits(_ timeout: Duration) -> RequestLimits {
+        var limits = RequestLimits()
+        limits.writeStallTimeout = timeout
+        limits.idleTimeout = .seconds(600)
+        return limits
+    }
+
+    @Test func unreadResponseIsClosed() async throws {
+        let fx = try TestLibraryFixture(name: "CL-UNREAD", bookCount: 1); defer { fx.cleanup() }
+        let lib = fx.servedLibrary(), cover = try largeCover(lib)
+        try await serving(makeCore(lib, stallLimits(.milliseconds(300)))) { port in
+            let client = try RawClient(port: port)
+            defer { client.close() }
+            try await client.request(cover)
+            try await Task.sleep(for: .seconds(1))
+            let end = try await client.drain()
+            #expect(end.closed)
+            #expect(end.bytes < (try #require(client.contentLength)))
+        }
+    }
+
+    /// 前の応答が詰まったまま次の `/file` が来ても、閉じて、開いた記述子を残さない。
+    @Test func pipelinedRequestBehindAnUnreadResponseIsClosed() async throws {
+        let fx = try TestLibraryFixture(name: "CL-PIPE", bookCount: 1); defer { fx.cleanup() }
+        let url = fx.outsideDirectory.appendingPathComponent("big.mp4")
+        try Data(count: 1_024 * 1_024).write(to: url)
+        let id = try fx.db.insertBookReturningID(BookRecord(id: 0, title: "big", path: url.path, dateAdded: Date()))
+        let lib = fx.servedLibrary()
+        let cover = try largeCover(lib)
+        let identity = try FileIdentity(url)
+        try await serving(makeCore(lib, stallLimits(.seconds(4)))) { port in
+            let client = try RawClient(port: port)
+            defer { client.close() }
+            try await client.request(cover)
+            try await client.send("/api/v1/libraries/\(lib.uuid)/books/\(id)/file")
+            #expect(try await eventually { OpenDescriptors.count(for: identity) == 1 })
+            #expect(try await OpenDescriptors.areGone(for: identity))
+            #expect(try await client.drain().closed)
+        }
+    }
+
+    /// 1 回で書かれた大きい応答は、送り終わるまで書き込み可に戻らない。それでも、進んでいる間は閉じない。
+    @Test func slowReceiverOfALargeResponseIsNotClosed() async throws {
+        let fx = try TestLibraryFixture(name: "CL-SLOW", bookCount: 1); defer { fx.cleanup() }
+        let lib = fx.servedLibrary(), cover = try largeCover(lib)
+        try await serving(makeCore(lib, stallLimits(.seconds(3)))) { port in
+            let client = try RawClient(port: port)
+            defer { client.close() }
+            try await client.request(cover)
+            let size = try #require(client.contentLength)
+            var received = 0
+            let start = ContinuousClock.now
+            while ContinuousClock.now - start < .seconds(6) {
+                received += try await client.readBody(upTo: 256 * 1_024).count
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            #expect(received < size)
+            received += try await client.readBody(upTo: size - received).count
+            #expect(received == size)
+        }
+    }
+
+    /// 通知の無いライブ同期は、送り残しが無いので閉じない。
+    @Test func quietEventStreamIsNotClosed() async throws {
+        let fx = try TestLibraryFixture(name: "CL-QUIET", bookCount: 0); defer { fx.cleanup() }
+        let lib = fx.servedLibrary()
+        var quiet = makeCore(lib, stallLimits(.milliseconds(300)))
+        quiet.eventHeartbeat = .seconds(600)
+        let core = quiet
+        try await serving(core) { port in
+            let live = try RawClient(port: port)
+            defer { live.close() }
+            try await live.request(Self.events)
+            // No heartbeat comes either, so nothing is written meanwhile.
+            #expect(try await live.staysSilent(milliseconds: 1_500))
+            await core.eventHub.publish(.settingsChanged(library: lib.uuid))
+            #expect(try await live.readUntil("settingsChanged"))
+        }
+    }
+
+    // MARK: - 送り待ちのあふれ
+
+    /// 書き手が止まっている間に送り待ちがあふれたら、溜めた分を送って流れが終わり、数が戻る。
+    @Test(arguments: ["event", "heartbeat"])
+    func overflowEndsTheStream(cause: String) async throws {
+        let fx = try TestLibraryFixture(name: "CL-OVER", bookCount: 0); defer { fx.cleanup() }
+        let lib = fx.servedLibrary()
+        var limits = RequestLimits()
+        limits.eventStreamsPerPrincipal = 1
+        // Heartbeats can come much later than asked on a busy machine, so a few must be enough.
+        if cause == "heartbeat" { limits.eventBuffer = 4 }
+        var core = makeCore(lib, limits)
+        core.eventHeartbeat = cause == "heartbeat" ? .milliseconds(20) : .seconds(600)
+        let writer = HeldWriter()
+        do {
+            let response = try await openEvents(core)
+            #expect(try await openEvents(core).status == .serviceUnavailable)
+            let body = Task { try await response.body.write(writer) }
+            // A stream that does not end would hang the test, so stop it at the latest here.
+            let watchdog = Task { try await Task.sleep(for: .seconds(20)); body.cancel() }
+            defer { watchdog.cancel() }
+            if cause == "event" {
+                // The writer holds the first frame; the rest fill the buffer, and the last one does not fit.
+                await core.eventHub.publish(.settingsChanged(library: lib.uuid))
+                #expect(try await eventually { writer.isHolding })
+                for id in 1...(limits.eventBuffer + 1) {
+                    await core.eventHub.publish(id % 2 == 0 ? .settingsChanged(library: lib.uuid)
+                                                            : .bookChanged(library: lib.uuid, bookID: id))
+                    try await Task.sleep(for: .milliseconds(2))
+                }
+            } else {
+                #expect(try await eventually { writer.isHolding })
+                try await Task.sleep(for: .seconds(3))
+            }
+            writer.release()
+            try await body.value
+            #expect(!body.isCancelled)
+        }
+        let (chunks, finished) = writer.log.withLock { $0 }
+        #expect(finished)
+        #expect(chunks.count == 1 + limits.eventBuffer)
+        if cause == "event" {
+            #expect(chunks.last?.contains("settingsChanged") == true)
+            #expect(chunks.dropLast().last?.contains("bookChanged") == true)
         }
         #expect(try await eventually { try await openEvents(core).status == .ok })
     }
