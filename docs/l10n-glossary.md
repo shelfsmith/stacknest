@@ -203,6 +203,11 @@ App の文字列カタログは **1 つの日本語キーに 1 つの英訳**し
 | 〈アプリ名〉：対応を確認（〈日時〉・〈版〉） | 〈app〉: Support confirmed (〈date〉, version 〈version〉) | G60 v3。同上。版が分からなければ日時だけ |
 | 名乗り（X-StackNest-Viewer） | identification header | G60 v3。形式の文書だけで使う |
 | 中継（する） | relay | G60 v3（spec §5.8・試用）。リモートの本を 127.0.0.1 の口で取り次ぐこと。文中は小文字 |
+| サーバが混み合っています | The server is busy | 混雑で断るときの文。続く「少し待ってからやり直してください」は Wait a moment and try again. |
+| 絞り込みの値 | filter value | 上限を超えたときのエラーの文。文中は小文字（Too many filter values.） |
+| （上限 %lld） | (limit: %lld) | 数の上限を超えたときのエラーの文の末尾。長さは（上限 %lld 字）→ (limit: %lld characters) |
+| スキャンがすでに進んでいます | A scan … is already running | 同じライブラリのスキャンが重なったときのエラーの文 |
+| 画素数 | pixels | 大きすぎる画像を断る文では has too many pixels |
 
 ### 2.5 破損チェック・メンテナンス・バックアップ
 

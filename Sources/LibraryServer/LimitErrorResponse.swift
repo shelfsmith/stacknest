@@ -28,7 +28,7 @@ func limitError(_ code: RequestLimitCode, limit: Int? = nil, retryAfter: Int? = 
         message = L10n.format("棚が多すぎます（上限 %lld）。", required(limit, for: code))
     case .scanInProgress:
         status = .conflict
-        message = L10n.text("この書庫の走査がすでに進んでいます。")
+        message = L10n.text("このライブラリのスキャンがすでに進んでいます。")
     case .imageTooLarge:
         status = .contentTooLarge
         message = L10n.text("画像の画素数が多すぎます。")

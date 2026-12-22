@@ -38,7 +38,7 @@ struct LimitErrorResponseTests {
             ja: "棚が多すぎます（上限 1234）。", en: "Too many shelves (limit: 1234)."),
         .scanInProgress: Expected(
             code: "scan_in_progress", status: .conflict,
-            ja: "この書庫の走査がすでに進んでいます。", en: "A scan of this library is already running."),
+            ja: "このライブラリのスキャンがすでに進んでいます。", en: "A scan of this library is already running."),
         .imageTooLarge: Expected(
             code: "image_too_large", status: .contentTooLarge,
             ja: "画像の画素数が多すぎます。", en: "The image has too many pixels."),

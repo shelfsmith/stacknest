@@ -174,7 +174,7 @@ extension L10nTable {
         "スマート棚の条件が多すぎます（上限 %lld）。": L10nEntry("Too many smart shelf conditions (limit: %lld)."),
         "文字が長すぎます（上限 %lld 字）。": L10nEntry("The text is too long (limit: %lld characters)."),
         "棚が多すぎます（上限 %lld）。": L10nEntry("Too many shelves (limit: %lld)."),
-        "この書庫の走査がすでに進んでいます。": L10nEntry("A scan of this library is already running."),
+        "このライブラリのスキャンがすでに進んでいます。": L10nEntry("A scan of this library is already running."),
         "画像の画素数が多すぎます。": L10nEntry("The image has too many pixels."),
 
         // MARK: - StackNestL10n/Tables/L10n+Core.swift (G76 regex search errors; `L10n.searchQueryErrorMessage`)
