@@ -44,6 +44,9 @@ final class LocalControlController {
     /// ことで、実サーバを起動しないテストからも「fanout が本当に注入されているか」を検証できる。
     var maintenanceEventFanout: MaintenanceEventFanout { SharedMaintenanceRegistry.fanout }
 
+    /// 重い要求の順番待ち。もう一方の口と同じものを注入する（`SharedRequestLoad` を参照）。
+    var loadControl: RequestLoadControl { SharedRequestLoad.shared }
+
     /// G60 v3（spec §5.8・試用）: リモートの本の中継。記録は `ViewerRelayRegistry.shared`（App の受け渡しと同じ
     /// インスタンス）。口を起動し直すたび（設定の切り替え・ポートの取り直し）に作らず、プロセスで 1 つだけ持つ
     /// （取り次ぎの URLSession は invalidate しないので、作るたびに残ってしまう）。
@@ -107,7 +110,8 @@ final class LocalControlController {
             run = { try await runner(usedPort, mode) }
         } else {
             run = Self.makeServer(port: usedPort, mode: mode, maintenanceRegistry: maintenanceRegistry,
-                                  maintenanceEventFanout: maintenanceEventFanout, viewerRelay: viewerRelay)
+                                  maintenanceEventFanout: maintenanceEventFanout, loadControl: loadControl,
+                                  viewerRelay: viewerRelay)
         }
         isRunning = true
         serverTask = Task {
@@ -233,6 +237,7 @@ final class LocalControlController {
     private static func makeServer(port usedPort: Int, mode: LocalEndpointMode,
                                    maintenanceRegistry: MaintenanceJobRegistry,
                                    maintenanceEventFanout: MaintenanceEventFanout,
+                                   loadControl: RequestLoadControl,
                                    viewerRelay: ViewerRelayConfig) -> () async throws -> Void {
         let config = makeConfig(port: usedPort, mode: mode, viewerRelay: viewerRelay)
         // 外部レビュー Low 指摘の是正: `SharedMaintenanceRegistry` のコメントは以前から
@@ -254,7 +259,8 @@ final class LocalControlController {
         // G62: データソースは ServedLibraryPublisher.directory（プロセスで 1 つ）を読むだけ。
         let core = LibraryServerCore(config: config, dataSource: AllOpenLibrariesDataSource(),
                                      maintenanceRegistry: maintenanceRegistry,
-                                     maintenanceEventFanout: maintenanceEventFanout)
+                                     maintenanceEventFanout: maintenanceEventFanout,
+                                     loadControl: loadControl)
         let app = core.buildApplication()
         return { try await app.runService() }
     }

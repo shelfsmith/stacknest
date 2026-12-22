@@ -101,6 +101,20 @@ components:
       description: |
         書庫の施錠の状態を DB から読めなかった（書庫を閉じた直後・読み取りの失敗）。一時的なもので、送り直せば通ることがある。
         `X-Library-Locked` は付かない（書庫の鍵を捨てて解錠し直す必要はない）。
+    LibraryUnavailableOrBusy:
+      description: |
+        書庫の施錠の状態を DB から読めなかった（`LibraryUnavailable` と同じ。本文は空で、`Retry-After` も無い）、
+        またはサーバが混み合っていて順番が回らなかった。後者は本文が `SearchQueryErrorBody` で `error.code` が `busy`、
+        待つ秒数をヘッダ `Retry-After` で返す。
+      headers:
+        Retry-After:
+          description: 再試行までの秒数（混雑のときだけ）
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/SearchQueryErrorBody'
 
   schemas:
     SearchQueryErrorBody:
@@ -122,7 +136,7 @@ components:
           description: 人の読む文（`Accept-Language` の言語）。
         code:
           type: string
-          enum: [invalid_pattern, unknown_field, empty_pattern, pattern_too_long, search_timed_out, path_not_allowed, path_operations_disabled, path_not_acceptable, trash_not_acceptable]
+          enum: [invalid_pattern, unknown_field, empty_pattern, pattern_too_long, search_timed_out, path_not_allowed, path_operations_disabled, path_not_acceptable, trash_not_acceptable, busy]
           description: |
             機械向けの種類。invalid_pattern（壊れたパターン）・unknown_field（知らない列名）・
             empty_pattern（`//`）・pattern_too_long（1 項 256 文字・全体 1,024 文字を超えた）・
@@ -131,6 +145,7 @@ components:
             この口で許されていないときの 403 の本文で使う（同じ `{"error":{"message","code"}}` の形）。
             path_not_acceptable は本の付け直し（再リンク）の新しいパスを受け入れないときの 403、
             trash_not_acceptable は本のファイルをゴミ箱へ送る対象として受け入れないときの 403 の本文で使う（同じ形）。
+            busy はサーバが混み合っているときの 503 の本文で使う（同じ形）。
     ServerCapabilities:
       type: object
       description: サーバの機能情報（/server/info レスポンス）
@@ -2027,7 +2042,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '503':
-          $ref: '#/components/responses/LibraryUnavailable'
+          $ref: '#/components/responses/LibraryUnavailableOrBusy'
     post:
       summary: 書籍を追加（サーバローカルパス・in-place・admin 必須）
       description: |
@@ -2103,7 +2118,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '503':
-          $ref: '#/components/responses/LibraryUnavailable'
+          $ref: '#/components/responses/LibraryUnavailableOrBusy'
     post:
       summary: シェルフの作成（edit 以上）
       description: |
@@ -2532,7 +2547,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '503':
-          $ref: '#/components/responses/LibraryUnavailable'
+          $ref: '#/components/responses/LibraryUnavailableOrBusy'
 
   /libraries/{lib}/books/{id}/detail:
     get:

@@ -1537,6 +1537,13 @@ public final class Database: @unchecked Sendable {
         return .fts(query: "\"\(trimmed.replacingOccurrences(of: "\"", with: "\"\""))\"")
     }
 
+    /// 検索語を、DB を読まずに確かめる。`searchBooks`・`distinctValues` が検索語を断るときと同じ `SearchQueryError` を投げる
+    /// （走らせて初めて分かる時間切れは含まない）。
+    public static func validateSearchQuery(_ query: String, allowsPathSearch: Bool) throws {
+        _ = try searchPath(for: query.trimmingCharacters(in: .whitespacesAndNewlines),
+                           allowsPathSearch: allowsPathSearch)
+    }
+
     /// 列名なしの項で当てる列（`path` を除く 10 列。`path` は最後の要素＝filename だけ）。
     private static let regexUnqualifiedFields = RegexSearchField.allCases.filter { $0 != .path }
 

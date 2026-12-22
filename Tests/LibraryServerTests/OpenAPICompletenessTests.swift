@@ -7,7 +7,8 @@ import Foundation
 @Suite("G65: openapi.yaml の各操作の欠け")
 struct OpenAPICompletenessTests {
     static let tiers: Set<String> = ["none", "read", "edit", "admin", "relay"]
-    static let responseNames: Set<String> = ["Unauthorized", "Forbidden", "LibraryLocked", "ForbiddenOrLocked", "NotFound", "LibraryUnavailable"]
+    static let responseNames: Set<String> = ["Unauthorized", "Forbidden", "LibraryLocked", "ForbiddenOrLocked", "NotFound", "LibraryUnavailable",
+                                              "LibraryUnavailableOrBusy"]
 
     /// 施錠を見る操作か（書庫の道で、`x-stacknest-lock: none` と書いていない）。
     /// G75: OpenAPILockProbeTests も同じ式で「施錠が要る道」を決める（式を 2 か所に写さない）。
@@ -69,8 +70,8 @@ struct OpenAPICompletenessTests {
                 problems.append("\(op.key): 施錠を見る操作は security に bearerAuth+libraryToken と bearerAuth の 2 通りを並べる")
             }
             // G62（spec §6.9・Q6）: 施錠を見る操作は、施錠の状態を読めないとき 503 を返す。
-            if lockChecked, op.responses["503"] != "LibraryUnavailable" {
-                problems.append("\(op.key): 施錠を見る操作は 503 に LibraryUnavailable を書く")
+            if lockChecked, !["LibraryUnavailable", "LibraryUnavailableOrBusy"].contains(op.responses["503"] ?? "-") {
+                problems.append("\(op.key): 施錠を見る操作は 503 に LibraryUnavailable か LibraryUnavailableOrBusy を書く")
             }
             // `security:` の下の行（block の形）だけでなく、1 行の flow の形（`security: [{bearerAuth: []}]`）も見る。
             if !lockChecked, tier != "none", op.fields["security"] != nil {

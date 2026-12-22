@@ -46,6 +46,9 @@ final class ServerController {
     /// 実サーバを起動しないテストからも「fanout が本当に注入されているか」を検証できる。
     var maintenanceEventFanout: MaintenanceEventFanout { SharedMaintenanceRegistry.fanout }
 
+    /// 重い要求の順番待ち。もう一方の口と同じものを注入する（`SharedRequestLoad` を参照）。
+    var loadControl: RequestLoadControl { SharedRequestLoad.shared }
+
     func start() {
         guard !isRunning else { return }
         lastError = nil
@@ -76,7 +79,8 @@ final class ServerController {
         // G62: データソースは ServedLibraryPublisher.directory（プロセスで 1 つ）を読むだけ。
         let core = LibraryServerCore(config: config, dataSource: AppStateLibraryDataSource(),
                                      maintenanceRegistry: maintenanceRegistry,
-                                     maintenanceEventFanout: maintenanceEventFanout)
+                                     maintenanceEventFanout: maintenanceEventFanout,
+                                     loadControl: loadControl)
         self.runningCore = core
         let app = core.buildApplication()
         isRunning = true

@@ -247,6 +247,8 @@ public struct LibraryRequestContext: RequestContext {
     public var fixedCredentialPrincipal: String? = nil
     /// G60: 本専用トークンで認証されたとき、読める 1 冊。BearerAuthMiddleware が刻む（既定 nil）。
     public var viewerBook: ViewerBookAccess? = nil
+    /// 要求が届いた時刻。順番待ちの締め切りはここから数える（書庫の解決で待った時間も含む）。
+    public let receivedAt: ContinuousClock.Instant
     /// 相手のアドレス（接続のソケットから控える。取れなければ nil）。口の門の「Tailscale だけ」の判定に使う。
     var remoteAddress: SocketAddress?
     /// 受けた側（この Mac）のアドレス。`::` で待ち受けると IPv4 は `::ffff:` の形で入る。
@@ -254,6 +256,7 @@ public struct LibraryRequestContext: RequestContext {
 
     public init(source: Source) {
         self.coreContext = .init(source: source)
+        self.receivedAt = .now
         self.remoteAddress = source.channel.remoteAddress
         self.localAddress = source.channel.localAddress
     }
@@ -289,6 +292,13 @@ extension RoleHoldingContext {
     /// 書庫の鍵と解錠の試行を数える主体。固定トークンは鍵ごと（読み取りと編集を分ける）、
     /// grant・本専用トークンは `grantID`。`grantID` そのものの意味（監査・grant の照合）は変えない。
     public var libraryPrincipal: String { fixedCredentialPrincipal ?? grantID }
+
+    /// 重い要求の順番待ちを数える主体。本の鍵は鍵ごとではなく発行元で数える（何本発行しても 1 つの主体）。
+    /// 発行元の無い本の鍵（アプリが手元で出したもの）は、まとめて 1 つの主体にする。
+    var loadPrincipal: String {
+        guard let viewerBook else { return libraryPrincipal }
+        return viewerBook.issuer ?? "local-viewer"
+    }
 
     /// .edit 以上の tier でなければ 403 を投げる。
     public func requireEdit() throws { guard tier >= .edit else { throw HTTPError(.forbidden) } }
@@ -365,6 +375,9 @@ public struct LibraryServerCore: Sendable {
     /// （`MaintenanceEventFanout.Subscription` のドキュメント参照）。自前で registry を
     /// 構築するケース（fanout 未注入）では常に nil。
     private let maintenanceEventSubscription: MaintenanceEventFanout.Subscription?
+    /// 重い要求の順番待ちと上限の値。同じ DB を使う core には同じものを注入する（枠が口をまたいで 1 組になる）。
+    /// 注入しなければ自前で作る。
+    public let loadControl: RequestLoadControl
     /// G16 A3 セキュリティ修正: trash-undo のファイル移動元/移動先をサーバー側でのみ記録する
     /// （クライアント供給パスを信用しない。詳細は TrashRestoreTracker のドキュメントコメント）。
     let trashTracker = TrashRestoreTracker()
@@ -393,13 +406,15 @@ public struct LibraryServerCore: Sendable {
     /// 既定を「配線しない」側に倒す。
     public init(config: LibraryServerConfig, dataSource: any LibraryServerDataSource,
                 maintenanceRegistry: MaintenanceJobRegistry? = nil,
-                maintenanceEventFanout: MaintenanceEventFanout? = nil) {
+                maintenanceEventFanout: MaintenanceEventFanout? = nil,
+                loadControl: RequestLoadControl? = nil) {
         // G60 v3（spec §5.8）: 中継は 127.0.0.1 の口（発行先 `.localEndpoint`）だけ。共有サーバに付けたら組み立てない。
         precondition(LibraryServerConfig.relayConfigurationIsValid(viewerRelay: config.viewerRelay,
                                                                   issuer: config.viewerTokenIssuer),
                      "viewerRelay requires viewerTokenIssuer == .localEndpoint")
         self.config = config
         self.dataSource = dataSource
+        self.loadControl = loadControl ?? RequestLoadControl()
         self.contentCache = BookContentCache(ttlSeconds: 300, userExtensions: config.userExtensions)
         // G23 (#15): 施錠庫の bookChanged は bookID を落として配信する（蔵書数の概算が漏れるため）。
         // G62（spec §6.2）: 施錠は DB から読む（スナップショットの isLocked に頼らない）。読めなければ施錠として扱う。
@@ -529,6 +544,21 @@ public struct LibraryServerCore: Sendable {
         } catch {
             await patchSerializer.release(uuid: uuid, bookID: bookID)
             throw error
+        }
+    }
+
+    /// 順番待ちの枠を取って `body` を走らせる。`waitFrom`（既定は要求が届いた時刻）から `maxWait` のうちに
+    /// 始められないか、待ちが多すぎれば 503 `busy`。待つ間の取り消しは `CancellationError` のまま投げる。
+    /// 鍵・施錠・引数は、呼ぶ前に確かめておく。
+    func queued<T: Sendable>(_ gate: FairWorkGate, lane: String, _ context: LibraryRequestContext,
+                             waitFrom: ContinuousClock.Instant? = nil,
+                             _ body: () async throws -> T) async throws -> T {
+        let limits = loadControl.limits
+        do {
+            return try await gate.withSlot(lane: lane, principal: context.loadPrincipal,
+                                           deadline: (waitFrom ?? context.receivedAt) + limits.maxWait, body)
+        } catch is WorkGateBusy {
+            throw limitError(.busy, retryAfter: limits.retryAfterSeconds)
         }
     }
 
@@ -746,7 +776,7 @@ public struct LibraryServerCore: Sendable {
             return UnlockReply(libraryToken: issued)
         }
         // books 一覧（ページング・検索・ソート・進行状況・scope/filter/browse）。ロック庫は X-Library-Token 必須。
-        api.get("libraries/:lib/books") { request, context in
+        api.get("libraries/:lib/books") { [self] request, context in
             let lib = try await resolver.resolveLibrary(request, context)
             let qp = request.uri.queryParameters
             let sortRaw = qp.get("sort") ?? "title"
@@ -782,20 +812,29 @@ public struct LibraryServerCore: Sendable {
                 // G76（spec §4.4）: path: の正規表現は admin の tier だけ（read・edit は 400 path_not_allowed）。
                 allowsPathSearch: context.tier >= .admin
             )
-            return try mappingSearchQueryErrors { try query.run(on: lib) }
+            try mappingSearchQueryErrors {
+                try Database.validateSearchQuery(query.q ?? "", allowsPathSearch: query.allowsPathSearch)
+            }
+            // 引数はここまでに確かめ終える（断る要求を並ばせない）。DB を読む部分だけを順番待ちに通す。
+            return try await queued(loadControl.searches, lane: lib.uuid, context) {
+                try mappingSearchQueryErrors { try query.run(on: lib) }
+            }
         }
         // 棚一覧（ユーザー棚・スマート棚）。ロック庫は X-Library-Token 必須。
-        api.get("libraries/:lib/shelves") { request, context in
+        api.get("libraries/:lib/shelves") { [self] request, context in
             let lib = try await resolver.resolveLibrary(request, context)
-            let rows = try lib.db.fetchAllShelves()
-            // G13/F1: リモートサイドバー件数。手動棚/お気に入り=playlist 所属数、スマート棚=条件評価数。
-            // ローカル AppState:549 (smartShelfBookCount) / SidebarView:129 (fetchPlaylistBookCount) と同型。
-            return rows.map { row in
-                let scope: SidebarScope = row.isSmart
-                    ? .smartShelf(playlistID: row.id)
-                    : (row.kind == "favorites" ? .favorites(playlistID: row.id) : .shelf(playlistID: row.id))
-                let count = (try? lib.db.searchBooks(query: "", sidebarScope: scope).count) ?? 0
-                return ShelfDTO(id: row.id, title: row.title, kind: row.kind, isSmart: row.isSmart, bookCount: count)
+            // 件数はスマート棚の条件の評価を含むので、棚ごとではなく全体を 1 件として順番待ちに通す。
+            return try await queued(loadControl.searches, lane: lib.uuid, context) {
+                let rows = try lib.db.fetchAllShelves()
+                // G13/F1: リモートサイドバー件数。手動棚/お気に入り=playlist 所属数、スマート棚=条件評価数。
+                // ローカル AppState:549 (smartShelfBookCount) / SidebarView:129 (fetchPlaylistBookCount) と同型。
+                return rows.map { row in
+                    let scope: SidebarScope = row.isSmart
+                        ? .smartShelf(playlistID: row.id)
+                        : (row.kind == "favorites" ? .favorites(playlistID: row.id) : .shelf(playlistID: row.id))
+                    let count = (try? lib.db.searchBooks(query: "", sidebarScope: scope).count) ?? 0
+                    return ShelfDTO(id: row.id, title: row.title, kind: row.kind, isSmart: row.isSmart, bookCount: count)
+                }
             }
         }
         // A1: 棚の作成（RW・手動 or スマート）。
@@ -897,7 +936,7 @@ public struct LibraryServerCore: Sendable {
             return Response(status: .noContent)
         }
         // ファセット（列の distinct 値リスト）。ロック庫は X-Library-Token 必須。
-        api.get("libraries/:lib/facets/:field") { request, context in
+        api.get("libraries/:lib/facets/:field") { [self] request, context in
             let lib = try await resolver.resolveLibrary(request, context)
             let field = try context.parameters.require("field")
             guard allowedFacetColumns.contains(field) else { throw HTTPError(.badRequest) }
@@ -906,15 +945,22 @@ public struct LibraryServerCore: Sendable {
             let browse = try decodeBrowseConstraintsValidated(from: qp.get("browse"))
             let scope = decodeSidebarScope(scope: qp.get("scope"), scopeId: qp.get("scopeId", as: Int64.self), recentDays: qp.get("recentDays", as: Int.self))
             // G76（spec §4.9）: ファセットも一覧と同じ解釈・同じ path: の制限（read で path を探らせない）。
-            return try mappingSearchQueryErrors {
-                try lib.db.distinctValues(
-                    forColumn: field,
-                    query: qp.get("q") ?? "",
-                    sidebarScope: scope,
-                    filter: filter,
-                    browserConstraints: browse.map { (column: $0.0, value: $0.1) },
-                    allowsPathSearch: context.tier >= .admin
-                )
+            let query = qp.get("q") ?? ""
+            let allowsPathSearch = context.tier >= .admin
+            try mappingSearchQueryErrors {
+                try Database.validateSearchQuery(query, allowsPathSearch: allowsPathSearch)
+            }
+            return try await queued(loadControl.searches, lane: lib.uuid, context) {
+                try mappingSearchQueryErrors {
+                    try lib.db.distinctValues(
+                        forColumn: field,
+                        query: query,
+                        sidebarScope: scope,
+                        filter: filter,
+                        browserConstraints: browse.map { (column: $0.0, value: $0.1) },
+                        allowsPathSearch: allowsPathSearch
+                    )
+                }
             }
         }
         // BookRow → BookDetailDTO 変換ヘルパ（/detail と PATCH エンドポイントで共用）。
