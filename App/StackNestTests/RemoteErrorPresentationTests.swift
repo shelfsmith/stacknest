@@ -571,6 +571,34 @@ final class RemoteLimitPresentationTests {
         #expect(RemoteRefusalStub.count("GET /manifest") == (kind == "busy" ? 2 : 1))
     }
 
+    /// 施錠で断られた本を、内蔵の道か外部ビューアへ渡す道で開く。
+    private func openLockedBook(byReference: Bool, libraryToken: String?) async -> RemoteLibraryState {
+        let (s, _, book) = openState([lockedReply])
+        s.libraryToken = libraryToken
+        if byReference {
+            s.offlineLastPageOverride = { _ in nil }
+            s.builtInOpenOverride = { _, _ in Issue.record("内蔵ビューアへ倒れた") }
+            await s.openByReference(book: book, resumeDirect: true, handedManifest: nil)
+        } else {
+            await openBuiltIn(s, book)
+        }
+        return s
+    }
+
+    @Test("鍵を持たずに開いた窓で後から施錠された本を開くと、開けなかったことを出す", arguments: [false, true])
+    func lockedOpenWithoutAKeySaysItCouldNotOpen(_ byReference: Bool) async {
+        let s = await openLockedBook(byReference: byReference, libraryToken: nil)
+        #expect(s.errorText == String(localized: "本を開けませんでした"))
+    }
+
+    @Test("鍵のある窓では、施錠の文を出して解錠のフォームへ戻す", arguments: [false, true])
+    func lockedOpenWithAKeyReturnsToTheUnlockForm(_ byReference: Bool) async {
+        let s = await openLockedBook(byReference: byReference, libraryToken: "KEY")
+        #expect(s.errorText == RemoteLibraryState.message(for: .libraryLocked))
+        #expect(s.libraryToken == nil)
+        #expect(s.locked)
+    }
+
     @Test("ダウンロード済みの本は、混雑でも施錠でも待たずに手元のコピーで開く", arguments: ["busy", "locked"])
     func downloadedBookStillOpensTheLocalCopy(_ kind: String) async {
         let (s, waits, book) = openState([kind == "busy" ? busy("7") : lockedReply])

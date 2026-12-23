@@ -2324,7 +2324,7 @@ final class RemoteLibraryState {
             case .fetched(let manifest):
                 m = manifest
             case .refused(let e):
-                self.presentRemoteError(e)
+                self.presentOpenRefusal(e)
                 ViewerWindowRegistry.shared.cancelOpen(identity)
                 return
             case .unavailable:
@@ -2625,7 +2625,7 @@ final class RemoteLibraryState {
         }
         if let refusal {
             // 内蔵へ倒しても同じ拒否に当たるだけなので、何も開かずに理由を出す（施錠なら解錠のフォームへ戻す）。
-            presentRemoteError(refusal)
+            presentOpenRefusal(refusal)
             return
         }
         guard let manifest = fetched else {
@@ -3108,10 +3108,20 @@ final class RemoteLibraryState {
         }
     }
 
+    /// 本を開くのを断られたときの表示。鍵を持たずに開いた窓で後から施錠されたときは `presentRemoteError` が何も
+    /// 出さないので、開けなかったことを出す。
+    private func presentOpenRefusal(_ e: RemoteClientError) {
+        let hadNoKey = libraryToken == nil
+        presentRemoteError(e)
+        if case .libraryLocked = e, hadNoKey, errorText == nil {
+            errorText = String(localized: "本を開けませんでした")
+        }
+    }
+
     /// `manifestForOpening` の結果。取り消しは分けない（呼び手が `Task.isCancelled` を先に見る）。
     private enum OpeningManifest {
         case fetched(ManifestDTO)
-        /// 書庫の施錠か、取り直しても続いた混雑。呼び手は `presentRemoteError` に渡し、本を開かない。
+        /// 書庫の施錠か、取り直しても続いた混雑。呼び手は `presentOpenRefusal` に渡し、本を開かない。
         case refused(RemoteClientError)
         case unavailable
     }
