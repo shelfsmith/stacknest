@@ -826,12 +826,13 @@ def test_trash_on_another_mac_does_not_suggest_setting_roots(fake, monkeypatch):
     assert "can only be checked on this Mac" in str(e.value)
 
 
-def test_watch_set_without_folders_works_on_another_mac(fake, root, monkeypatch):
+def test_watch_set_without_folders_is_refused_on_another_mac(fake, root, monkeypatch):
     monkeypatch.setenv("STACKNEST_URL", _OTHER_HOST)
     config = {"enabled": False, "folders": []}
-    _payload(_call(server.build_server("admin", [root]), "stacknest_watch_set", {"library": "L", "config": config}))
-    (name, args, kwargs), = fake.calls
-    assert name == "watch_set" and args[1] == config
+    with pytest.raises(ToolError) as e:
+        _call(server.build_server("admin", [root]), "stacknest_watch_set", {"library": "L", "config": config})
+    assert "can only be checked on this Mac" in str(e.value)
+    assert fake.names() == []
 
 
 def test_other_tools_are_unchanged_on_another_mac(fake, root, monkeypatch):

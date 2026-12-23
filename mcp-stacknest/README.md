@@ -108,7 +108,8 @@ A `:`-separated list of absolute folders that the tools taking file paths may us
 `os.path.realpath`; relative and empty entries are dropped with one line on stderr, and if every entry is dropped
 the setting counts as unset. Folder names are compared in Unicode NFC, so a composed and a decomposed spelling of
 the same name match (macOS often stores the decomposed one); the path goes to the CLI in its own spelling. Letter
-case matters: write each root with the same upper and lower case as on disk.
+case matters: write each root with the same upper and lower case as on disk. On a volume that treats the composed
+and decomposed spellings as different names, two folders that differ only in that are not told apart.
 
 - `stacknest_add`, `stacknest_relink`, `stacknest_watch_set` and `stacknest_library_open` are **registered only
   when roots are set**. Every path they receive must resolve to a root or to somewhere under one; otherwise the
@@ -125,7 +126,7 @@ case matters: write each root with the same upper and lower case as on disk.
   When `STACKNEST_URL` is set to anything but a loopback address (`localhost`, `127.0.0.0/8` or `::1`), the four
   tools above and `stacknest_remove` with `trash=True` are refused before the CLI is called; do these on that Mac,
   in StackNest. This Mac's own LAN or Tailscale address, and a URL that cannot be read, are refused too. The tools
-  stay registered, and `stacknest_watch_set` still accepts an empty `folders` list (it has no path to check).
+  stay registered.
   An SSH tunnel that makes another Mac appear on a loopback address cannot be told apart, so do not use these
   tools through one.
 
@@ -187,9 +188,9 @@ elsewhere (e.g. the CLI); normally omit it, as `stacknest_unlock` covers this se
 ### `write`
 
 - `stacknest_set(library, id, title?/author?/series?/volume?/genre?/keyword_a?/keyword_b?/memo?/neta?/rating?/unseen?/book_type?/direction?)` — edit metadata (only the fields given). `unseen` is bool, `book_type` is an integer, `direction` is `ltr`/`rtl`.
-- `stacknest_add(library, paths[], preset?)` — **needs path roots.** Add server-local paths (in place). The result has `addedIDs`, `alreadyPresent`, `failed` (paths) and `failures` (`{path, code, message}` per failed path; `code` is `file_not_found`, `folder_has_no_importable_pages`, `is_package` or `other`, and `message` is English). With an older server or CLI, `failures` is empty or absent. Over the shared server, this is refused (`[path_operations_disabled]`) unless the host allows operations that specify file locations from the shared server; `stacknest_me` reports it as `pathOperationsAllowed`.
-- `stacknest_remove(library, ids[], trash?)` — remove books (destructive). By default only the library entries go and the files stay; `trash=True` also moves the files to the macOS Trash and needs path roots (see "Path roots").
-- `stacknest_relink(library, id, new_path)` — **needs path roots.** Point a book at its file's new location after the file was moved. Refused over the shared server unless path operations are allowed, as for `stacknest_add`.
+- `stacknest_add(library, paths[], preset?)` — **needs path roots.** Add server-local paths (in place). The result has `addedIDs`, `alreadyPresent`, `failed` (paths) and `failures` (`{path, code, message}` per failed path; `code` is `file_not_found`, `folder_has_no_importable_pages`, `is_package` or `other`, and `message` is English). With an older server or CLI, `failures` is empty or absent. Over the shared server, this is refused (`[path_operations_disabled]`) unless the host allows operations that specify file locations from the shared server; `stacknest_me` reports it as `pathOperationsAllowed`. Refused when `STACKNEST_URL` points at another Mac (see "Path roots").
+- `stacknest_remove(library, ids[], trash?)` — remove books (destructive). By default only the library entries go and the files stay; `trash=True` also moves the files to the macOS Trash and needs path roots; that is refused when `STACKNEST_URL` points at another Mac (see "Path roots").
+- `stacknest_relink(library, id, new_path)` — **needs path roots.** Point a book at its file's new location after the file was moved. Refused over the shared server unless path operations are allowed, as for `stacknest_add`. Refused when `STACKNEST_URL` points at another Mac (see "Path roots").
 - `stacknest_shelf_create(library, title, smart?, conditions?)` — create a shelf. `smart=True` makes a smart shelf; pass the condition dict via `conditions`.
 - `stacknest_shelf_delete(library, shelf_id)` — delete a shelf (the books it contains stay in the library).
 - `stacknest_shelf_rename(library, shelf_id, title)` — rename a shelf.
@@ -208,10 +209,10 @@ elsewhere (e.g. the CLI); normally omit it, as `stacknest_unlock` covers this se
 - `stacknest_lock_set(library, password, current_password?)` — set or change a password lock (`current_password` is required when the library already has one).
 - `stacknest_lock_clear(library, current_password?)` — remove the password lock.
 - `stacknest_watch_get(library)` — the watched-folder settings. Over the shared server, sharing tokens below Admin see only each folder's name in `path`.
-- `stacknest_watch_set(library, config)` — **needs path roots.** Replace the watched-folder settings. `config` has the `WatchConfigDTO` shape: `{"enabled":true,"folders":[{"id":"…","path":"/abs/path","enabled":true,"presetID":null,"baseline":[],"subfolderMode":"topLevelOnly"}]}` (`subfolderMode`: `topLevelOnly` / `archive` / `recurse`). The whole config is replaced, so get it with `stacknest_watch_get`, edit it, and pass it back. Every folder path must be under the roots. Over the shared server, adding a folder or changing a folder's path is refused (`[path_operations_disabled]`) unless path operations are allowed.
+- `stacknest_watch_set(library, config)` — **needs path roots.** Replace the watched-folder settings. `config` has the `WatchConfigDTO` shape: `{"enabled":true,"folders":[{"id":"…","path":"/abs/path","enabled":true,"presetID":null,"baseline":[],"subfolderMode":"topLevelOnly"}]}` (`subfolderMode`: `topLevelOnly` / `archive` / `recurse`). The whole config is replaced, so get it with `stacknest_watch_get`, edit it, and pass it back. Every folder path must be under the roots. Over the shared server at a loopback address, adding a folder or changing a folder's path is refused (`[path_operations_disabled]`) unless path operations are allowed; other changes still work. Refused when `STACKNEST_URL` points at another Mac (see "Path roots").
 - `stacknest_watch_scan_now(library)` — ask the app to scan the watched folders now (does not wait).
 - `stacknest_watch_import_existing(library, folder_id)` — clear one watched folder's import record and import its files again. `folder_id` is the folder's `id` from `stacknest_watch_get`.
-- `stacknest_library_open(path)` — **needs path roots.** Open a library window at `path` (local connection only).
+- `stacknest_library_open(path)` — **needs path roots.** Open a library window at `path` (local connection only). Refused when `STACKNEST_URL` points at another Mac (see "Path roots").
 - `stacknest_library_close(uuid)` — close a library window (local connection only).
 - `stacknest_rename_files(library, ids[], preset?, format?, apply?)` — rebuild file names from metadata. Without `apply=True` nothing is moved; check the returned rows first.
 - `stacknest_import_config_get(library)` / `stacknest_import_config_set(library, auto_classify?, thick?, prefer_epub_title?)` — the library's import settings.
