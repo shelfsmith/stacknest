@@ -9,6 +9,78 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 ## [Unreleased]
 
+## [0.18.3] - 2026-12-23 — Security review and fixes (Phase G77–G84)
+
+> The whole StackNest code base was reviewed for security, and the problems found are fixed in this version. **If you use the shared server, the Web, the CLI or MCP, updating soon is recommended.**
+> Defaults are now on the safe side, so some things work differently. Before updating, check the parts below that you use.
+>
+> - **Shared server:** by default, sharing tokens can no longer add books, relink books, or add or change watched folders.
+> - **MCP:** it is read-only by default. Editing and file operations need environment variables to be set.
+> - **CLI and MCP:** Local Control is off on new installs (if you already use StackNest, your setting stays as it is).
+
+### Added
+
+- Server settings have a new option, "**Accept Only Tailscale Connections**" (off by default). When it is on, the shared server accepts only connections through Tailscale and connections from this Mac.
+- Server settings have a new option, "**Allow operations that specify file locations from the shared server**" (off by default). See Changed below.
+- The Web library list has a new action at the bottom, "**Unpair This Device**". It removes the key and the cached pages stored on that device.
+- The connection QR code and the list of addresses now show Tailscale addresses first, with a note on connections that are not encrypted (such as the LAN).
+
+### Changed
+
+**Shared server and remote app**
+
+- **Adding books, relinking books, and adding or changing watched folders** with a sharing token is now refused by default. To allow it, turn on "Allow operations that specify file locations from the shared server" in the server settings. Relinking now needs an Admin sharing token instead of Edit (adding books and watched folders needed Admin already).
+- The shared server answers only when it is opened by an IP address, `localhost`, or one of this Mac's names (its host name, its .local name, or its Tailscale MagicDNS name). Behind a reverse proxy that uses another name, it refuses. Behind an `https` proxy, writes may be refused. Opening it by its MagicDNS name needs macOS Local Network permission.
+- When many requests arrive at once, the server handles them in turn and may refuse some while it is busy. The app, the Web, the CLI and MCP show why a request was refused. The app waits a moment and retries once by itself when loading the book list and when opening a book.
+- Text written remotely, from the Web, or through the CLI or MCP can be up to 1,000 characters for Title and similar fields, and up to 10,000 characters for Memo. There is no limit when you edit a library stored on this Mac in the StackNest window.
+- The shared server's library list no longer gives the number of books in a locked library (it shows "—" even after you unlock).
+- The shared server, the CLI and MCP no longer move a folder to the Trash if it contains other books, a watched folder or a library, or if it can't be read in full.
+- Unlocking a library now works only for the sharing token that unlocked it, so unlock again on a device you have paired again. The wait after several wrong passwords in a row now gets longer when it keeps happening (up to 5 minutes). Wrong passwords when changing or removing a lock are counted the same way.
+- Covers replaced remotely must be images and are always recompressed. **Sending a PDF as the cover of a remote book from an app of 0.18.2 or earlier is refused.** Update both Macs to 0.18.3.
+
+**Web**
+
+- Scripts inside text EPUBs no longer run, and images and fonts on other servers are no longer loaded. External links open only for `http` and `https`.
+- For books in a locked library, the pages stored on the device are removed when you leave the reader.
+
+**CLI and MCP**
+
+- On new installs, **Local Control is off**. To use it, turn on Settings ▸ General ▸ "Allow Local Control (127.0.0.1)".
+- When you give the CLI a server (`--url` or `STACKNEST_URL`), also give it a key (`--token` or `STACKNEST_TOKEN`). A server alone is now an error.
+- **MCP tools are now split into three tiers, `read`, `write` and `admin`, and the default is `read`.** Set `STACKNEST_MCP_TOOLS` to `write` to edit, or to `admin` for watched folders, sharing tokens and other administration.
+- MCP tools that handle files (adding, relinking, setting watched folders, opening a library, moving to the Trash) work only inside the folders allowed by `STACKNEST_MCP_PATH_ROOTS`. **They are refused when the server is another Mac, and also when this Mac is given by its LAN or Tailscale address.**
+- MCP results now mark text from the library as data. Sharing-token keys (including for a token just created) and library keys are never returned. See [`mcp-stacknest/README.md`](mcp-stacknest/README.md) for how to set it up.
+- In the CLI and MCP, Finder tag operations on a locked library now need it to be unlocked first.
+
+**HTTP API** (if you use your own client)
+
+- Keys can no longer be given in the URL (`?token=`, `?lt=`). Send them in headers. The only key that still goes in the URL is the short-lived one from `POST /session`, for `GET /events` on the shared server. A sharing token itself is not accepted in the URL, even for `/events`.
+- JSON bodies need `Content-Type: application/json` (otherwise 415).
+- The Local Control endpoint answers only when `Host` is `127.0.0.1`, `localhost` or `[::1]` with the actual port. Using it from another port through ssh port forwarding no longer works. Requests that carry an `Origin` header (from a browser page) are refused as well.
+- Replies that list or update sharing tokens no longer include the keys. When creating or updating one, `scope` accepts only `libraries`.
+- The number of shelves, smart shelf conditions and filter values is now limited. Refusals because of load or a limit carry a `code` (`busy`, `value_too_long`, `too_many_values`, `too_many_conditions`, `too_many_shelves`, `scan_in_progress`, `image_too_large`).
+
+**Folder books**
+
+- Symbolic links that point outside the folder are no longer included as pages of a folder book. A folder that gathers images through links may show fewer pages.
+
+**Components**
+
+- [Washi](https://github.com/shunnag/Washi), the e-book component, is updated from 1.28.0 to **1.29.0**.
+
+### Fixed
+
+- In text EPUBs, changing the text size or the window size now returns to the sentence you were reading even when laying out the pages again takes a while.
+- When the key of a remote library you unlocked stops working (for example, its password was changed on another device), opening or deleting a book now shows the reason and returns to the unlock form.
+
+### Security
+
+- File locations are checked more strictly wherever book files, folder books and covers are handled.
+- Requests sent from pages of other websites are now refused: all of them on Local Control, and writes on the shared server.
+- The Web pages now carry protective headers, such as limits on where content may be loaded from.
+- Checks of sharing-token scope and library locks were reviewed and made consistent across operations.
+- Release builds check downloaded components and signatures more thoroughly.
+
 ## [0.18.2] - 2026-12-09 — Regular expression search and groundwork for cancelling (Phase G74–G76)
 
 ### Added

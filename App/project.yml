@@ -44,8 +44,8 @@ targets:
       properties:
         CFBundleName: StackNest
         CFBundleDisplayName: StackNest
-        CFBundleShortVersionString: "0.18.2"
-        CFBundleVersion: "21"
+        CFBundleShortVersionString: "0.18.3"
+        CFBundleVersion: "22"
         NSHumanReadableCopyright: "© 2026 shelfsmith. MIT License."
         CFBundleIconName: AppIcon
         CFBundleDevelopmentRegion: ja
