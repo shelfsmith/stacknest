@@ -62,7 +62,9 @@ struct FileStreamingTests {
             #expect(rename(other.path, url.path) == 0)
             let rest = try await socket.readBody(upTo: original.count)
             #expect(socket.contentLength == original.count)
-            #expect(rest == original)
+            // 比べた結果だけを渡す。大きいデータをそのまま渡すと、違ったときに差分の計算が終わらない。
+            let isOriginal = rest == original
+            #expect(isOriginal, "received \(rest.count) bytes")
         }
     }
 

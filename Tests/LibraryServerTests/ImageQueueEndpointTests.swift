@@ -241,11 +241,11 @@ struct ImageQueueEndpointTests {
     /// 縮小は枠の中で走る（縮小している間、枠は埋まっている）。
     @Test func scalingHoldsTheSlot() async throws {
         final class BlockingTranscoder: ImageTranscoding {
-            let started = AsyncGate()
+            let (started, reached) = AsyncStream.makeStream(of: Void.self)
             let finish = DispatchSemaphore(value: 0)
             var supportsScaling: Bool { true }
             func scaled(_ data: Data, maxWidth: Int) -> Data {
-                Task { await started.open() }
+                reached.yield()
                 finish.wait()
                 return data
             }
@@ -257,13 +257,15 @@ struct ImageQueueEndpointTests {
                      "books/\(id)/entry-image?name=\(Self.entryName)&maxw=50"] {
             let control = makeControl(maxWait: .zero)
             let transcoder = BlockingTranscoder()
-            try await makeCore(lib, control, transcoder: transcoder).buildApplication().test(.router) { client in
-                async let scaled = execute(client, lib, Call(path: path))
-                await transcoder.started.wait()
-                #expect(await control.images.lanes[Self.lane]?.running == 1, "\(path)")
-                transcoder.finish.signal()
-                let response = try await scaled
-                #expect(response.status == .ok, "\(path)")
+            try await withTaskExecutorPreference(OwnThreads()) {
+                try await makeCore(lib, control, transcoder: transcoder).buildApplication().test(.router) { client in
+                    async let scaled = execute(client, lib, Call(path: path))
+                    for await _ in transcoder.started { break }
+                    #expect(await control.images.lanes[Self.lane]?.running == 1, "\(path)")
+                    transcoder.finish.signal()
+                    let response = try await scaled
+                    #expect(response.status == .ok, "\(path)")
+                }
             }
         }
     }
@@ -279,20 +281,22 @@ struct ImageQueueEndpointTests {
         config.makeContent = { _, _ in StoppingContent(opening: reached) }
         let core = LibraryServerCore(config: config, dataSource: StaticLibraryDataSource(libraries: [lib]), loadControl: control)
         let request = call(id)
-        return try await core.buildApplication().test(.router) { client in
-            async let response = {
-                defer { reached.finish() }
-                return try await execute(client, lib, request)
-            }()
-            var points: [StoppingContent.Point] = []
-            for await stop in stops {
-                #expect(await control.images.lanes[Self.lane]?.running == 1, "\(stop.point)")
-                points.append(stop.point)
-                stop.resume()
+        return try await withTaskExecutorPreference(OwnThreads()) {
+            try await core.buildApplication().test(.router) { client in
+                async let response = {
+                    defer { reached.finish() }
+                    return try await execute(client, lib, request)
+                }()
+                var points: [StoppingContent.Point] = []
+                for await stop in stops {
+                    #expect(await control.images.lanes[Self.lane]?.running == 1, "\(stop.point)")
+                    points.append(stop.point)
+                    stop.resume()
+                }
+                let status = try await response.status
+                #expect(status == .ok)
+                return points
             }
-            let status = try await response.status
-            #expect(status == .ok)
-            return points
         }
     }
 
@@ -479,7 +483,8 @@ private struct StoppingContent: BookContent {
         self.reached = reached
         let opened = DispatchSemaphore(value: 0)
         reached.yield(Stop(point: .open) { opened.signal() })
-        opened.wait()
+        // 上限は、試験が途中で終わって放す側がいなくなったときに、全体を止めないためだけのもの。
+        _ = opened.wait(timeout: .now() + 30)
     }
 
     private func stop(at point: Point) async {
@@ -492,6 +497,18 @@ private struct StoppingContent: BookContent {
     var pageNames: [String]? { get async { await stop(at: .pageNames); return ["1", "2", "3"] } }
     var damageNote: String? { get async { await stop(at: .damageNote); return nil } }
     func imageData(at page: Int) async throws -> Data { await stop(at: .imageData); return Data([0xFF, 0xD8]) }
+}
+
+/// Swift の共有のスレッドの外で動く実行の場。上の試験は同期の処理をスレッドごと止めるので、
+/// 止めた所を放す側まで共有のスレッドを待つと、数の少ない機械で全体が止まる。
+/// 本を開く処理は `Task.detached` で走り、共有のスレッドに残る。放す側をここで動かす。
+private final class OwnThreads: TaskExecutor {
+    private let queue = DispatchQueue(label: "ImageQueueEndpointTests.own-threads", attributes: .concurrent)
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+    }
 }
 
 /// 表紙の差し替えの試験に使う画像。
