@@ -441,6 +441,62 @@ final class RemoteLimitPresentationTests {
         #expect(s.errorText == nil)
     }
 
+    @Test("複数の削除: 削除の間の通知の取り直しが、終わりの取り直しを追い越しても、断られた理由は残る")
+    func batchDeleteReasonSurvivesAnOvertakingReload() async {
+        let deletion = RemoteRefusalStub.Hold(), firstList = RemoteRefusalStub.Hold(), secondList = RemoteRefusalStub.Hold()
+        var refusal = refused(503, .busy), slow = list(1), slower = list(1)
+        refusal.hold = deletion
+        slow.hold = firstList
+        slower.hold = secondList
+        let s = makeState(["DELETE /books/1": [refusal], "GET /books": [slow, slower, list(1)]])
+        s.startBatchDelete(ids: [1], trash: true)
+        for await _ in deletion.arrived { break }
+        // The notice of a book that was already deleted (a notice of a change reads the list again the same way).
+        s.handleLiveEvent(.bookChanged(library: s.libraryUUID, bookID: 2))
+        deletion.release()
+        for await _ in firstList.arrived { break }
+        // Longer than the window that gathers live events.
+        try? await Task.sleep(for: .milliseconds(400))
+        firstList.release()
+        try? await Task.sleep(for: .milliseconds(100))
+        secondList.release()
+        await waitFor { s.errorText != nil }
+        try? await Task.sleep(for: .milliseconds(500))
+        #expect(s.errorText == reason)
+    }
+
+    @Test("複数の削除: どう終わっても、その後の変更の通知で一覧を取り直す",
+          arguments: ["failure", "refused", "locked", "cancelled", "superseded"])
+    func liveChangesAreReadAfterABatchDelete(_ ending: String) async {
+        let deletion = RemoteRefusalStub.Hold()
+        var reply = switch ending {
+        case "refused": refused(503, .busy)
+        case "locked": lockedReply
+        default: RemoteRefusalStub.Reply(status: 500)
+        }
+        reply.hold = deletion
+        let s = makeState(["DELETE /books/1": [reply], "PATCH /books/2": [.init(status: 500)]])
+        s.startBatchDelete(ids: [1], trash: true)
+        for await _ in deletion.arrived { break }
+        if ending == "cancelled" { s.cancelActiveBatch() }
+        if ending == "superseded" { s.startBatchEdit(ids: [2], patch: BookPatch(memo: "x")) }
+        deletion.release()
+        await waitFor { s.editSummary != nil }
+        try? await Task.sleep(for: .milliseconds(300))
+        let before = RemoteRefusalStub.count("GET /books")
+        s.handleLiveEvent(.bookChanged(library: s.libraryUUID, bookID: 2))
+        await waitFor { RemoteRefusalStub.count("GET /books") > before }
+        #expect(RemoteRefusalStub.count("GET /books") == before + 1)
+    }
+
+    @Test("複数の削除: 鍵を持たずに開いた窓で後から施錠されていたら、施錠の文を出す")
+    func batchDeleteWithoutAKeySaysTheLibraryIsLocked() async {
+        let s = makeState(["DELETE /books/1": [lockedReply]])
+        s.startBatchDelete(ids: [1], trash: true)
+        await waitFor { s.editSummary != nil }
+        #expect(s.errorText == RemoteLibraryState.message(for: .libraryLocked))
+    }
+
     @Test("複数の削除: 書庫が施錠されていたら残りを送らず、解錠のフォームへ戻す")
     func batchDeleteStopsWhenTheLibraryIsLocked() async {
         let s = makeState(["DELETE /books/1": [lockedReply], "DELETE /books/2": [lockedReply]])

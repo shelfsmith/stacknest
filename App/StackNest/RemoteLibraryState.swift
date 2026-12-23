@@ -1242,6 +1242,14 @@ final class RemoteLibraryState {
     /// 編集バッチと同じ許容範囲。削除は不可逆なので**処理済みは戻さない**（成功分のみ undo に積む）。
     private func performDeleteBooks(ids: Set<Int>, trash: Bool, cancel: CancelFlag) async {
         guard canDelete, !ids.isEmpty else { return }
+        // 編集のまとめ操作と同じく、実行中は通知による一覧の取り直しを抑える（終わりの取り直しを追い越して、
+        // 後から断りの理由を消さないように）。どこで戻っても数を戻し、抑えた分が残っていれば取り直しを予約する。
+        activeBatchCount += 1
+        var didDecrementEarly = false
+        defer {
+            if !didDecrementEarly { activeBatchCount -= 1 }
+            if activeBatchCount == 0, hasPendingLiveEvents { scheduleLiveFlush() }
+        }
         let list = Array(ids)
         errorText = nil
         var ok = 0, fail = 0, cancelled = false
@@ -1292,14 +1300,17 @@ final class RemoteLibraryState {
         // books に残る（catch で removeAll に到達しない）。所有している今だけ liveReload で自己補正する
         // （guard を通っている＝editCancel === cancel。後続バッチがあればそちらが最新化を担当）。
         if libraryLocked {
-            presentRemoteError(.libraryLocked)
+            presentRefusal(.libraryLocked, whenSilent: Self.message(for: .libraryLocked))
         } else if let refusal {
             // 一覧の取り直しは成功すると errorText を消す。取り直しの間に届いた変更の分もここで済ませ、理由はその後に
             // 出す（編集と同じ順）。待つ間に別のまとめ操作が始まっていたら、その表示を上書きしない。
             await liveReload()
             guard editCancel === cancel else { return }
-            if pendingLiveReload || pendingLiveStampReload || pendingLiveSelectionRefresh != nil {
-                await flushLiveEvents()
+            // 最後のまとめ操作なら、数を先に戻してから flush する（戻す前は flush が抑えられる）。
+            if activeBatchCount == 1 {
+                activeBatchCount -= 1
+                didDecrementEarly = true
+                if hasPendingLiveEvents { await flushLiveEvents() }
             }
             guard editCancel === cancel else { return }
             errorText = refusal
@@ -3108,14 +3119,17 @@ final class RemoteLibraryState {
         }
     }
 
-    /// 本を開くのを断られたときの表示。鍵を持たずに開いた窓で後から施錠されたときは `presentRemoteError` が何も
-    /// 出さないので、開けなかったことを出す。
+    /// 本を開くのを断られたときの表示。
     private func presentOpenRefusal(_ e: RemoteClientError) {
+        presentRefusal(e, whenSilent: String(localized: "本を開けませんでした"))
+    }
+
+    /// 断られたことの表示。鍵を持たずに開いた窓で後から施錠されたときは `presentRemoteError` が何も出さないので、
+    /// `text` を出す。
+    private func presentRefusal(_ e: RemoteClientError, whenSilent text: String) {
         let hadNoKey = libraryToken == nil
         presentRemoteError(e)
-        if case .libraryLocked = e, hadNoKey, errorText == nil {
-            errorText = String(localized: "本を開けませんでした")
-        }
+        if case .libraryLocked = e, hadNoKey, errorText == nil { errorText = text }
     }
 
     /// `manifestForOpening` の結果。取り消しは分けない（呼び手が `Task.isCancelled` を先に見る）。
@@ -3377,6 +3391,9 @@ final class RemoteLibraryState {
     private var pendingLiveReload = false
     private var pendingLiveStampReload = false
     private var pendingLiveSelectionRefresh: Int?
+    private var hasPendingLiveEvents: Bool {
+        pendingLiveReload || pendingLiveStampReload || pendingLiveSelectionRefresh != nil
+    }
     private var liveFlushTask: Task<Void, Never>?
     /// G12b-3b Task 1: 一括編集（applyRemotePatchMulti）実行中は SSE 自エコーによる reload を抑止する。
     /// pending フラグ自体は落とさず、batch 終了後の 1 回の flush でまとめて反映する（他タスク未使用）。
