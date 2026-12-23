@@ -367,6 +367,192 @@ final class RemoteLimitPresentationTests {
         #expect(s.canRedo)
     }
 
+    // MARK: 削除（どの応答も失敗にする。成功させると共有のページのキャッシュに触る）
+
+    @Test("複数の削除: 断られた理由を 1 つ出し、要約は今までどおり", arguments: ["forbidden", "limited"])
+    func batchDeleteShowsTheReason(_ kind: String) async {
+        let reply = kind == "forbidden"
+            ? RemoteRefusalStub.Reply.refused(403, code: "trash_not_acceptable", message: reason) : refused(503, .busy)
+        let s = makeState(["DELETE /books/1": [reply], "DELETE /books/2": [reply]])
+        s.startBatchDelete(ids: [1, 2], trash: true)
+        await waitFor { s.errorText != nil }
+        #expect(s.errorText == reason)
+        #expect(s.editSummary == [String(localized: "\(0) 件削除"), String(localized: "\(2) 件失敗")].joined(separator: " / "))
+        #expect(RemoteRefusalStub.count("DELETE /books/1") == 1)
+        #expect(RemoteRefusalStub.count("DELETE /books/2") == 1)
+    }
+
+    @Test("複数の削除: 理由の付かない失敗は今までどおり要約だけ")
+    func batchDeleteWithoutAReasonShowsOnlyTheSummary() async {
+        let s = makeState(["DELETE /books/1": [.init(status: 500)]])
+        s.startBatchDelete(ids: [1], trash: true)
+        await waitFor { s.editSummary != nil }
+        #expect(s.errorText == nil)
+    }
+
+    @Test("複数の削除: 途中で届いた変更の通知による一覧の取り直しが、断られた理由を消さない")
+    func batchDeleteReasonSurvivesTheLiveReload() async {
+        let hold = RemoteRefusalStub.Hold()
+        var reply = refused(503, .busy)
+        reply.hold = hold
+        let s = makeState(["DELETE /books/1": [reply]])
+        s.startBatchDelete(ids: [1], trash: true)
+        for await _ in hold.arrived { break }
+        s.handleLiveEvent(.structureChanged(library: s.libraryUUID))
+        hold.release()
+        await waitFor { s.errorText != nil }
+        // Longer than the window that gathers live events before the list is read again.
+        try? await Task.sleep(for: .milliseconds(500))
+        #expect(s.errorText == reason)
+        #expect(RemoteRefusalStub.count("GET /books") == 1)
+    }
+
+    @Test("複数の削除: 書庫が施錠されていたら残りを送らず、解錠のフォームへ戻す")
+    func batchDeleteStopsWhenTheLibraryIsLocked() async {
+        let s = makeState(["DELETE /books/1": [lockedReply], "DELETE /books/2": [lockedReply]])
+        s.libraryToken = "KEY"
+        s.startBatchDelete(ids: [1, 2], trash: true)
+        await waitFor { s.editSummary != nil }
+        #expect(RemoteRefusalStub.count("DELETE /books/1") + RemoteRefusalStub.count("DELETE /books/2") == 1)
+        #expect(s.libraryToken == nil)
+        #expect(s.locked)
+        #expect(s.errorText == RemoteLibraryState.message(for: .libraryLocked))
+    }
+
+    @Test("複数の削除: 後から始まった別のまとめ操作の表示を、前の削除の理由で上書きしない")
+    func supersededBatchDeleteDoesNotShowItsReason() async {
+        let first = RemoteRefusalStub.Hold(), second = RemoteRefusalStub.Hold()
+        var refusal = refused(503, .busy), edit = RemoteRefusalStub.Reply(status: 500)
+        refusal.hold = first
+        edit.hold = second
+        let s = makeState(["DELETE /books/1": [refusal], "PATCH /books/2": [edit]])
+        s.startBatchDelete(ids: [1], trash: true)
+        for await _ in first.arrived { break }
+        s.startBatchEdit(ids: [2], patch: BookPatch(memo: "x"))
+        for await _ in second.arrived { break }
+        first.release()
+        second.release()
+        await waitFor { s.editSummary != nil }
+        #expect(s.errorText == nil)
+        #expect(s.editSummary?.contains(String(localized: "\(0) 件更新")) == true)
+    }
+
+    // MARK: 本を開くときの manifest
+
+    /// 施錠ゲートの 403。
+    private var lockedReply: RemoteRefusalStub.Reply { .init(status: 403, headers: ["X-Library-Locked": "1"]) }
+
+    private func openState(_ replies: [RemoteRefusalStub.Reply]) -> (RemoteLibraryState, Waits, BookListItemDTO) {
+        let s = makeState(["GET /manifest": replies])
+        let waits = Waits()
+        s.busyRetrySleep = { waits.add($0) }
+        let book = BookListItemDTO(id: 1, title: "本", author: nil, series: nil, volume: nil, rating: 0, unseen: false,
+                                   bookType: 0, pages: nil, lastPage: nil, lastReadAt: nil,
+                                   dateAdded: Date(timeIntervalSince1970: 0), hasCover: false, coverVersion: nil,
+                                   filename: "a.zip")
+        return (s, waits, book)
+    }
+
+    /// 内蔵ビューアの道で開く。「開き中」が残らないことも確かめる。
+    private func openBuiltIn(_ s: RemoteLibraryState, _ book: BookListItemDTO) async {
+        let identity = ViewerIdentity.remote(serverID: s.serverID.uuidString, libraryUUID: s.libraryUUID, bookID: book.id)
+        #expect(ViewerWindowRegistry.shared.beginOpen(identity))
+        await s.runBuiltInOpen(book: book, identity: identity, resumeDirect: true, handedManifest: nil,
+                               downloaded: nil, offline: nil)
+        #expect(ViewerWindowRegistry.shared.beginOpen(identity), "「開き中」が残っている")
+        ViewerWindowRegistry.shared.cancelOpen(identity)
+    }
+
+    /// 0 ページの本にして、窓を開かずに manifest が取れたことを確かめる。
+    private var emptyBook: RemoteRefusalStub.Reply {
+        .json(ManifestDTO(pageCount: 0, direction: "ltr", format: "archive", etag: "e"))
+    }
+
+    @Test("内蔵: 混雑なら伝えられた秒数の後に 1 回だけ取り直して開く")
+    func builtInOpenRetriesOnceWhenBusy() async {
+        let (s, waits, book) = openState([busy("7"), emptyBook])
+        await openBuiltIn(s, book)
+        #expect(waits.seconds == [7])
+        #expect(RemoteRefusalStub.count("GET /manifest") == 2)
+        #expect(s.errorText == String(localized: "本を開けませんでした（0ページ）"))
+    }
+
+    @Test("内蔵: 2 回とも混雑ならサーバの文を出す")
+    func builtInOpenShowsTheBusyReason() async {
+        let (s, _, book) = openState([busy("7")])
+        await openBuiltIn(s, book)
+        #expect(RemoteRefusalStub.count("GET /manifest") == 2)
+        #expect(s.errorText == reason)
+    }
+
+    @Test("内蔵: 書庫が施錠されていたら解錠のフォームへ戻す")
+    func builtInOpenReturnsToTheUnlockForm() async {
+        let (s, _, book) = openState([lockedReply])
+        s.libraryToken = "KEY"
+        await openBuiltIn(s, book)
+        #expect(RemoteRefusalStub.count("GET /manifest") == 1)
+        #expect(s.libraryToken == nil)
+        #expect(s.locked)
+        #expect(s.errorText == RemoteLibraryState.message(for: .libraryLocked))
+    }
+
+    @Test("内蔵: ほかの失敗は取り直さず、今までの文")
+    func builtInOpenKeepsTheMessageForOtherFailures() async {
+        let (s, waits, book) = openState([.init(status: 500)])
+        await openBuiltIn(s, book)
+        #expect(waits.seconds.isEmpty)
+        #expect(RemoteRefusalStub.count("GET /manifest") == 1)
+        #expect(s.errorText == String(localized: "本を開けませんでした"))
+    }
+
+    @Test("内蔵: 取り直しを待つ間に取り消されたら、取り直さず何も出さない")
+    func builtInOpenCancelledWhileWaitingStaysQuiet() async {
+        let (s, _, book) = openState([busy("7"), emptyBook])
+        s.busyRetrySleep = { _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+            throw CancellationError()
+        }
+        await Task { await openBuiltIn(s, book) }.value
+        #expect(RemoteRefusalStub.count("GET /manifest") == 1)
+        #expect(s.errorText == nil)
+    }
+
+    @Test("外部ビューアへ渡す道: 混雑の文と施錠は内蔵ビューアへ倒さずに出し、ほかの失敗は今までどおり内蔵へ",
+          arguments: ["busy", "locked", "failure"])
+    func byReferenceOpenShowsTheRefusal(_ kind: String) async {
+        let reply = switch kind {
+        case "busy": busy("7")
+        case "locked": lockedReply
+        default: RemoteRefusalStub.Reply(status: 500)
+        }
+        let (s, _, book) = openState([reply])
+        s.libraryToken = "KEY"
+        s.offlineLastPageOverride = { _ in nil }
+        var builtIn = 0
+        s.builtInOpenOverride = { _, _ in builtIn += 1 }
+        await s.openByReference(book: book, resumeDirect: true, handedManifest: nil)
+        #expect(builtIn == (kind == "failure" ? 1 : 0))
+        #expect(s.errorText == ["busy": reason, "locked": RemoteLibraryState.message(for: .libraryLocked)][kind])
+        #expect((s.libraryToken == nil) == (kind == "locked"))
+        #expect(RemoteRefusalStub.count("GET /manifest") == (kind == "busy" ? 2 : 1))
+    }
+
+    @Test("ダウンロード済みの本は、混雑でも施錠でも待たずに手元のコピーで開く", arguments: ["busy", "locked"])
+    func downloadedBookStillOpensTheLocalCopy(_ kind: String) async {
+        let (s, waits, book) = openState([kind == "busy" ? busy("7") : lockedReply])
+        s.libraryToken = "KEY"
+        s.offlineLastPageOverride = { _ in 3 }
+        s.downloadedManifestWaitLimit = .seconds(600)
+        var builtIn = 0
+        s.builtInOpenOverride = { _, _ in builtIn += 1 }
+        await s.openByReference(book: book, resumeDirect: true, handedManifest: nil)
+        #expect(builtIn == 1)
+        #expect(waits.seconds.isEmpty)
+        #expect(RemoteRefusalStub.count("GET /manifest") == 1)
+        #expect(s.errorText == nil)
+        #expect(s.libraryToken == "KEY")
+    }
+
     // MARK: スタンプ・棚・走査
 
     @Test("スタンプの適用と消去: 一覧の取り直しの後も文が残る")

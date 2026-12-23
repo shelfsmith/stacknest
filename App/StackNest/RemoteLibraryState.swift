@@ -1245,6 +1245,8 @@ final class RemoteLibraryState {
         let list = Array(ids)
         errorText = nil
         var ok = 0, fail = 0, cancelled = false
+        var refusal: String?
+        var libraryLocked = false
         var restored: [BookRestoreDTO] = []
         // Fix 1 (Codex High): editProgress は編集/削除で共有される。所有時（editCancel === cancel）のみ書き、
         // 後続バッチに超越された旧タスクの末尾が新タスクの進捗を壊さないようにする。
@@ -1263,6 +1265,9 @@ final class RemoteLibraryState {
                 // 「失敗」ではなく「中断」に寄せる（applyRemotePatchMulti と同じ扱い）。
                 if cancel.isCancelled || Task.isCancelled { cancelled = true; break }
                 fail += 1
+                // 施錠の 403 は残りも同じ拒否に当たるだけなので、ここで止める。
+                if case RemoteClientError.libraryLocked = error { libraryLocked = true; break }
+                refusal = refusal ?? Self.refusalMessage(for: error)
             }
             if editCancel === cancel { editProgress = (i + 1, list.count) }
         }
@@ -1279,13 +1284,22 @@ final class RemoteLibraryState {
         if let sel = selection, !books.contains(where: { $0.id == sel }) { selection = nil }
         var parts = [String(localized: "\(ok) 件削除")]
         if fail > 0 { parts.append(String(localized: "\(fail) 件失敗")) }
-        if cancelled { parts.append(String(localized: "\(max(0, list.count - ok - fail)) 件中断")) }
+        let remaining = max(0, list.count - ok - fail)
+        if cancelled || (libraryLocked && remaining > 0) { parts.append(String(localized: "\(remaining) 件中断")) }
         showEditSummary(parts.joined(separator: " / "),
                         kind: cancelled ? .cancelled : (fail > 0 ? .warning : .success))
         // Fix 3 (Codex Medium): cancel された in-flight 削除がサーバでは commit 済みだと、その 1 件が
         // books に残る（catch で removeAll に到達しない）。所有している今だけ liveReload で自己補正する
         // （guard を通っている＝editCancel === cancel。後続バッチがあればそちらが最新化を担当）。
-        if cancelled {
+        if libraryLocked {
+            presentRemoteError(.libraryLocked)
+        } else if let refusal {
+            // 一覧の取り直しは成功すると errorText を消す。届いている変更の分もここで済ませ、理由はその後に出す。
+            pendingLiveReload = true
+            await flushLiveEvents()
+            // 待つ間に別のまとめ操作が始まっていたら、その表示を上書きしない。
+            if editCancel === cancel { errorText = refusal }
+        } else if cancelled {
             await liveReload()
         }
     }
@@ -2264,7 +2278,14 @@ final class RemoteLibraryState {
             let localURL = self.offlineStore.fileURL(for: dl)
             guard let handle = try? await reader.openImageBook(url: localURL) else {
                 if self.cancelledOpen(identity, book.id) { return }
-                let m = await self.manifestForOpening(bookID: book.id, handed: handedManifest)
+                // 手元のコピーで開けるので、混雑でも待って取り直さず、断られても先頭から開く。
+                let m: ManifestDTO?
+                if let handedManifest {
+                    m = handedManifest
+                } else {
+                    m = try? await self.client.manifest(libraryUUID: self.libraryUUID, bookID: book.id,
+                                                        libraryToken: self.libraryToken)
+                }
                 // G74 Task 3b: manifest は `try?` で取るので、取り消しは戻った後に見る。
                 if self.cancelledOpen(identity, book.id) { return }
                 // G54-S3e: manifest が取れなければ先頭から開くが、利用者が動くまでサーバへ保存しない。
@@ -2292,9 +2313,17 @@ final class RemoteLibraryState {
             // まさに守ろうとしている読書位置を壊す側の失敗なので、fail safe に倒す。
             // G54-S3e: 巻送りの判定で取ったばかりの manifest があればそれを使う（2 回目だけ落ちて窓を失わない）。
             let fetchedManifest = await self.manifestForOpening(bookID: book.id, handed: handedManifest)
-            // G74 Task 3b: 取り消しは「本を開けませんでした」にしない（`try?` が nil にするので戻った後に見る）。
+            // G74 Task 3b: 取り消しは「本を開けませんでした」にしない（取り消しも失敗として戻るので、戻った後に見る）。
             if self.cancelledOpen(identity, book.id) { return }
-            guard let m = fetchedManifest else {
+            let m: ManifestDTO
+            switch fetchedManifest {
+            case .fetched(let manifest):
+                m = manifest
+            case .refused(let e):
+                self.presentRemoteError(e)
+                ViewerWindowRegistry.shared.cancelOpen(identity)
+                return
+            case .unavailable:
                 self.errorText = String(localized: "本を開けませんでした")
                 ViewerWindowRegistry.shared.cancelOpen(identity)
                 return
@@ -2570,19 +2599,29 @@ final class RemoteLibraryState {
         // 待たせない。短い期限で見切り、取れなければ内蔵ビューアで手元のコピーを開く（内蔵はダウンロード済みの本を開くとき
         // ネットワークを待たない）。
         let fetched: ManifestDTO?
+        var refusal: RemoteClientError?
         if hasDownloadedCopy, handedManifest == nil {
             fetched = await Self.value(within: downloadedManifestWaitLimit) {
                 [client = self.client, libraryUUID = self.libraryUUID, libraryToken = self.libraryToken, bookID = book.id] in
                 try? await client.manifest(libraryUUID: libraryUUID, bookID: bookID, libraryToken: libraryToken)
             }
         } else {
-            fetched = await manifestForOpening(bookID: book.id, handed: handedManifest)
+            switch await manifestForOpening(bookID: book.id, handed: handedManifest) {
+            case .fetched(let manifest): fetched = manifest
+            case .refused(let e): fetched = nil; refusal = e
+            case .unavailable: fetched = nil
+            }
         }
         // G74 Task 3b: 利用者の取り消しは、内蔵ビューアへ倒さず何もしない。見るのは**外側の** `Task.isCancelled` だけ
         // （上の 2 秒の見切りは内側を取り消して nil を返すが、それは時間切れ＝今までどおり内蔵で手元のコピーを開く）。
         // この道は `beginOpen` を通らないので `cancelOpen` は呼ばない（同じ本を内蔵で開いている途中の登録を外さない）。
         if Task.isCancelled {
             Self.openLog.debug("openByReference: cancelled while fetching the manifest bookID=\(book.id, privacy: .public)")
+            return
+        }
+        if let refusal {
+            // 内蔵へ倒しても同じ拒否に当たるだけなので、何も開かずに理由を出す（施錠なら解錠のフォームへ戻す）。
+            presentRemoteError(refusal)
             return
         }
         guard let manifest = fetched else {
@@ -3048,9 +3087,29 @@ final class RemoteLibraryState {
     /// G54-S3e fix round 1: `take` はここではなく `openViewer` の先頭で行う——`beginOpen` の早期 return
     /// を含む「この関数が実際に manifest を使うかどうか」より前に消費しないと、早期 return した呼び出しの
     /// 預かりが残ったまま、後の無関係な open が `maxAge` 内に拾ってしまう。
-    private func manifestForOpening(bookID: Int, handed: ManifestDTO?) async -> ManifestDTO? {
-        if let handed { return handed }
-        return try? await client.manifest(libraryUUID: libraryUUID, bookID: bookID, libraryToken: libraryToken)
+    /// 混雑で断られたら 1 回だけ取り直す。手元のコピーで開ける本では使わない（取り直しの待ちの分だけ遅れる）。
+    private func manifestForOpening(bookID: Int, handed: ManifestDTO?) async -> OpeningManifest {
+        if let handed { return .fetched(handed) }
+        do {
+            return .fetched(try await retryingOnceWhenBusy {
+                try await client.manifest(libraryUUID: libraryUUID, bookID: bookID, libraryToken: libraryToken)
+            })
+        } catch let e as RemoteClientError {
+            switch e {
+            case .libraryLocked, .limited(RequestLimitCode.busy.rawValue, _, _): return .refused(e)
+            default: return .unavailable
+            }
+        } catch {
+            return .unavailable
+        }
+    }
+
+    /// `manifestForOpening` の結果。取り消しは分けない（呼び手が `Task.isCancelled` を先に見る）。
+    private enum OpeningManifest {
+        case fetched(ManifestDTO)
+        /// 書庫の施錠か、取り直しても続いた混雑。呼び手は `presentRemoteError` に渡し、本を開かない。
+        case refused(RemoteClientError)
+        case unavailable
     }
 
     /// G54-S3cd 最終レビュー Minor: 画像ビューアの `onOpenInEPUBReader` と EPUB の窓の `openSibling` は
@@ -3345,6 +3404,15 @@ final class RemoteLibraryState {
     static func limitMessage(for error: any Error) -> String? {
         if case RemoteClientError.limited(_, let message, _) = error { return message }
         return nil
+    }
+
+    /// サーバが理由を付けて断ったとき（上限・code の付いた 403）の、サーバの文。ほかの失敗は nil。
+    private static func refusalMessage(for error: any Error) -> String? {
+        guard let error = error as? RemoteClientError else { return nil }
+        switch error {
+        case .limited, .forbiddenWithReason: return message(for: error)
+        default: return nil
+        }
     }
 
     static func message(for error: RemoteClientError) -> String {
