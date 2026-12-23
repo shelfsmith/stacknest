@@ -897,14 +897,28 @@ export async function renderReader(uuid, bookId, query, deps) {
             cancelActiveDrag();
         }
     }
+    let loadingWhenHidden = false;   // a page was still loading at pagehide (locked libraries)
     function onPageHide() {
         flushProgress(cur);
         // The reader stays alive here (the page may come back from the back/forward cache),
         // so only the marked pages are dropped; they are fetched again if needed.
-        if (locked) deleteLockedBook(uuid, bookId).catch(() => {});
+        // Suspend first: nothing fetched so far may be saved after the pages are dropped.
+        if (locked) {
+            loadingWhenHidden = loadingWhenHidden || !loadingEl.classList.contains("hidden");
+            engine.suspend();
+            deleteLockedBook(uuid, bookId).catch(() => {});
+        }
+    }
+    // Back from the back/forward cache: save and prefetch again. A page that was still loading when
+    // the reader was hidden was aborted, so it is loaded again; otherwise the shown page is kept.
+    function onPageShow(e) {
+        if (!locked || !e.persisted) return;
+        engine.resume();
+        if (loadingWhenHidden) { loadingWhenHidden = false; show(cur); } else { engine.setCurrentPage(cur); }
     }
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
 
     // 16. teardown（冪等。torn ガードで本体は 1 回だけ実行）
     let torn = false;
@@ -917,6 +931,7 @@ export async function renderReader(uuid, bookId, query, deps) {
         document.removeEventListener("keydown", onKeyDown);
         document.removeEventListener("visibilitychange", onVisibilityChange);
         window.removeEventListener("pagehide", onPageHide);
+        window.removeEventListener("pageshow", onPageShow);
         window.removeEventListener("hashchange", onHashChange);
         flushProgress(cur);          // 単一の flush ポイント（I2）
         if (prefs.clearCacheOnExit) {

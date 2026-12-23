@@ -33,6 +33,8 @@ export class PrefetchEngine {
         this.skipStride = 10;
         this.inFlight = new Map();   // apiIndex -> { promise, controller, tier }
         this.stopped = false;
+        this.suspended = false;
+        this._epoch = 0;             // advanced by suspend(); older fetches do not save
         this.activeWindow = new Set();
         this._queue = [];
         liveEngines.add(this);
@@ -44,6 +46,22 @@ export class PrefetchEngine {
         for (const { controller } of this.inFlight.values()) controller.abort();
         this.inFlight.clear();
     }
+
+    /// Aborts the running fetches and keeps their results, and any later ones, out of IndexedDB until
+    /// resume(). Page requests made meanwhile are rejected with an AbortError.
+    suspend() {
+        this.suspended = true;
+        this._epoch += 1;
+        this._queue = [];
+        for (const { controller } of this.inFlight.values()) controller.abort();
+        this.inFlight.clear();
+    }
+
+    /// Ends suspend(). The caller restarts prefetching with setCurrentPage().
+    resume() { this.suspended = false; }
+
+    /// Whether a fetch started in the given epoch may still be saved.
+    _maySave(epoch) { return !this.stopped && !this.suspended && epoch === this._epoch; }
 
     setCurrentPage(apiIndex) {
         this.current = apiIndex;
@@ -63,7 +81,7 @@ export class PrefetchEngine {
             return await this._fetch(apiIndex, 0);
         } catch (e) {
             // tier3 abort の巻き添えになった場合は 1 回だけリトライ
-            if (e && e.name === "AbortError" && !this.stopped) {
+            if (e && e.name === "AbortError" && !this.stopped && !this.suspended) {
                 if (!bypass) { const again = await this._getPage(key); if (again) return again; }
                 return this._fetch(apiIndex, 0); // inFlight は finally で削除済み
             }
@@ -72,6 +90,7 @@ export class PrefetchEngine {
     }
 
     async requestFullResolution(apiIndex) {
+        const epoch = this._epoch;
         const key = cacheKey(this.ctx.uuid, this.ctx.bookId, apiIndex, null, this.ctx.version);
         const cached = await this._getPage(key);
         if (cached) return cached;
@@ -79,8 +98,10 @@ export class PrefetchEngine {
         // ままになり「半分だけ版管理された」状態（本 bug の再発パターン）になる。
         const { blob, noStore } = await this.ctx.fetchPageBlob(this.ctx.uuid, this.ctx.bookId, apiIndex, undefined, undefined, this.ctx.version);
         // review follow-up Finding 1: no-store（版食い違い）応答は IndexedDB に残さない。
-        // stop() の後に届いた応答も残さない（片付けの後に書き戻さないため）。
-        if (!noStore && !this.stopped) await this._putPage(key, this.ctx.book, blob, { locked: !!this.ctx.locked });
+        // stop()・suspend() の後に届いた応答も残さない（片付けの後に書き戻さないため）。
+        if (!noStore && this._maySave(epoch)) {
+            await this._putPage(key, this.ctx.book, blob, { locked: !!this.ctx.locked }, () => this._maySave(epoch));
+        }
         return blob;
     }
 
@@ -108,13 +129,14 @@ export class PrefetchEngine {
     }
 
     async _pump() {
-        if (this.stopped) return;
+        if (this.stopped || this.suspended) return;
+        const epoch = this._epoch;
         while (this.inFlight.size < CONCURRENCY && this._queue.length > 0) {
             const idx = this._queue.shift();
             const key = cacheKey(this.ctx.uuid, this.ctx.bookId, idx, this.ctx.maxw, this.ctx.version);
             const hit = await this._getPage(key);
-            // stop() may have run while the lookup was pending.
-            if (this.stopped) return;
+            // stop() or suspend() may have run while the lookup was pending.
+            if (this.stopped || epoch !== this._epoch) return;
             if (hit) continue;
             if (this.inFlight.has(idx)) continue;
             this._fetch(idx, this._queue.length === 0 ? 3 : 1).catch(() => {});
@@ -131,23 +153,29 @@ export class PrefetchEngine {
         }
         // stop() 後のフェッチは即拒否
         if (this.stopped) return Promise.reject(new Error("stopped"));
+        if (this.suspended) return Promise.reject(new DOMException("suspended", "AbortError"));
 
         const key = cacheKey(this.ctx.uuid, this.ctx.bookId, apiIndex, this.ctx.maxw, this.ctx.version);
         const controller = new AbortController();
+        const epoch = this._epoch;
         const promise = (async () => {
             try {
                 const { blob, noStore } = await this.ctx.fetchPageBlob(
                     this.ctx.uuid, this.ctx.bookId, apiIndex, this.ctx.maxw, controller.signal, this.ctx.version);
                 // review follow-up Finding 1: no-store（版食い違い）応答は IndexedDB に残さない。
-                // stop() の後に届いた応答は保存しない（片付けの後に書き戻さないため）。
-                if (!noStore && !this.stopped) {
-                    await this._putPage(key, this.ctx.book, blob, { locked: !!this.ctx.locked });
+                // stop()・suspend() の後に届いた応答は保存しない（片付けの後に書き戻さないため）。
+                if (!noStore && this._maySave(epoch)) {
+                    await this._putPage(key, this.ctx.book, blob, { locked: !!this.ctx.locked },
+                                        () => this._maySave(epoch));
                     await evictToLimit(this.ctx.cacheLimitBytes, this.activeWindow);
                 }
                 return blob;
             } finally {
-                this.inFlight.delete(apiIndex);
-                this._pump();
+                // suspend() already emptied the map; an entry there now belongs to a newer fetch.
+                if (epoch === this._epoch) {
+                    this.inFlight.delete(apiIndex);
+                    this._pump();
+                }
             }
         })();
         this.inFlight.set(apiIndex, { promise, controller, tier });

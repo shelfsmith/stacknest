@@ -3,6 +3,7 @@
 // デバイストークンは localStorage（端末永続）、ライブラリトークンは sessionStorage（タブ寿命）。
 
 import { LANG } from "./i18n.js";
+import { purgeLockedPages } from "./idb.js";
 import { registerResetHook, resetSession } from "./session-reset.js";
 
 const TOKEN_KEY = "stacknest.token";
@@ -95,13 +96,15 @@ export class NetworkError extends Error {
 
 /// 認証付き fetch。`/api/v1` を自動付与し Bearer / X-Library-Token を載せる。
 /// 401 は UnauthorizedError、fetch 自体の失敗は NetworkError を投げる。
-/// 403（ロック庫）は Response をそのまま返すので呼び出し側で unlock フローへ。
+/// 403（ロック庫）は Response をそのまま返すので呼び出し側で unlock フローへ。施錠の印
+/// （`X-Library-Locked: 1`）が付いていれば、使えなくなった書庫の鍵とその書庫の保存済みのページを先に捨てる。
 /// G55: `Accept-Language` に画面の言語（i18n.js の LANG）を載せ、`?lang=` で上書きしたときも
 /// サーバのエラー文が画面と同じ言語になるようにする（呼び出し側が明示したものは優先）。
 export async function api(path, { libraryUUID, ...options } = {}) {
     const sentToken = deviceToken() || "";
     const headers = { "Accept-Language": LANG, ...(options.headers || {}), Authorization: `Bearer ${sentToken}` };
-    if (libraryUUID && libToken(libraryUUID)) headers["X-Library-Token"] = libToken(libraryUUID);
+    const sentLibToken = libraryUUID ? libToken(libraryUUID) : null;
+    if (sentLibToken) headers["X-Library-Token"] = sentLibToken;
     let res;
     try {
         // Writes must stay default-mode fetch so the browser sends the page's real Origin (web-tests/writerequestmode).
@@ -118,6 +121,13 @@ export async function api(path, { libraryUUID, ...options } = {}) {
             ? { keepDeviceToken: true, navigate: "#/libraries" }
             : {});
         throw new UnauthorizedError();
+    }
+    // The library refused the key this request carried. A key stored since then (unlocked again
+    // while the reply was on its way) is kept.
+    if (res.status === 403 && sentLibToken && res.headers?.get("X-Library-Locked") === "1"
+        && libToken(libraryUUID) === sentLibToken) {
+        sessionStorage.removeItem(`stacknest.libtoken.${libraryUUID}`);
+        purgeLockedPages((uuid) => uuid !== libraryUUID).catch(() => {});   // not awaited
     }
     return res;
 }

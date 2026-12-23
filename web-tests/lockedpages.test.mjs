@@ -42,8 +42,10 @@ function inRange(value, range) {
 
 const fakeDB = {
     objectStoreNames: { contains: () => true },
-    transaction: () => ({
-        objectStore: () => ({
+    transaction: () => {
+        const t = { oncomplete: null, onabort: null, onerror: null };
+        setTimeout(() => t.oncomplete?.(), 0);
+        t.objectStore = () => ({
             get: (key) => request(records.get(key)),
             put: (rec) => { records.set(rec.key, rec); return request(rec.key); },
             delete: (key) => { records.delete(key); return request(undefined); },
@@ -57,8 +59,9 @@ const fakeDB = {
                     return cursorRequest(vals);
                 },
             }),
-        }),
-    }),
+        });
+        return t;
+    },
 };
 globalThis.indexedDB = {
     open: () => {

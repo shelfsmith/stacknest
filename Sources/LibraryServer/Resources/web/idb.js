@@ -7,7 +7,7 @@ let dbPromise = null;
 
 function openDB() {
     if (dbPromise) return dbPromise;
-    dbPromise = new Promise((resolve, reject) => {
+    const opening = new Promise((resolve, reject) => {
         const req = indexedDB.open(DB_NAME, 1);
         req.onupgradeneeded = () => {
             const db = req.result;
@@ -20,7 +20,10 @@ function openDB() {
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
     });
-    return dbPromise;
+    dbPromise = opening;
+    // Do not remember a failed open: the next call tries again.
+    opening.catch(() => { if (dbPromise === opening) dbPromise = null; });
+    return opening;
 }
 function tx(db, mode) { return db.transaction(STORE, mode).objectStore(STORE); }
 function reqP(r) { return new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
@@ -51,9 +54,11 @@ export async function getPage(key) {
 }
 /// locked: the page belongs to a library opened with a library token. Such pages are
 /// dropped when leaving the reader, on page hide and at startup (see purgeLockedPages).
-export async function putPage(key, book, blob, { locked = false } = {}) {
+/// stillWanted is asked right before the write (after the database is open); false skips it.
+export async function putPage(key, book, blob, { locked = false } = {}, stillWanted = () => true) {
     try {
         const db = await openDB();
+        if (!stillWanted()) return;
         await reqP(tx(db, "readwrite").put({ key, book, blob, bytes: blob.size, atime: Date.now(), locked: !!locked }));
     } catch {}
 }
@@ -100,14 +105,26 @@ export async function deleteLockedBook(uuid, bookId) {
 }
 const PAGE_CACHE_MARKED_KEY = "stacknest.pageCacheMarked";
 /// Pages saved before the mark existed cannot be told apart, so the cache is cleared once.
-/// Returns true when it cleared (first run), false otherwise.
+/// Returns true when it cleared (first run), false otherwise. A failed clear is not marked as done,
+/// so the next start tries again.
 export async function migrateUnmarkedCacheOnce(storage = globalThis.localStorage) {
     try {
         if (storage.getItem(PAGE_CACHE_MARKED_KEY)) return false;
     } catch { return false; }
-    await clearAll();
+    try { await clearStore(); } catch { return false; }
     try { storage.setItem(PAGE_CACHE_MARKED_KEY, "1"); } catch {}
     return true;
+}
+/// Clears every page and resolves once the transaction has completed; rejects if it did not.
+async function clearStore() {
+    const db = await openDB();
+    await new Promise((resolve, reject) => {
+        const t = db.transaction(STORE, "readwrite");
+        t.oncomplete = () => resolve();
+        t.onabort = () => reject(t.error);
+        t.onerror = () => reject(t.error);
+        t.objectStore(STORE).clear();
+    });
 }
 export async function totalBytes() {
     try {
