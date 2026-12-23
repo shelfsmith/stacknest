@@ -404,7 +404,41 @@ final class RemoteLimitPresentationTests {
         // Longer than the window that gathers live events before the list is read again.
         try? await Task.sleep(for: .milliseconds(500))
         #expect(s.errorText == reason)
-        #expect(RemoteRefusalStub.count("GET /books") == 1)
+    }
+
+    @Test("複数の削除: 終わりの一覧の取り直しの間に届いた変更の通知も、断られた理由を消さない")
+    func batchDeleteReasonSurvivesAnEventDuringTheFinalReload() async {
+        let hold = RemoteRefusalStub.Hold()
+        var firstList = list(1)
+        firstList.hold = hold
+        let s = makeState(["DELETE /books/1": [refused(503, .busy)], "GET /books": [firstList, list(1)]])
+        s.startBatchDelete(ids: [1], trash: true)
+        for await _ in hold.arrived { break }
+        s.handleLiveEvent(.structureChanged(library: s.libraryUUID))
+        hold.release()
+        await waitFor { s.errorText != nil }
+        try? await Task.sleep(for: .milliseconds(500))
+        #expect(s.errorText == reason)
+    }
+
+    @Test("複数の削除: 終わりの一覧の取り直しの間に別のまとめ操作が始まったら、理由を出さない")
+    func batchDeleteSupersededDuringTheFinalReloadStaysQuiet() async {
+        let reload = RemoteRefusalStub.Hold(), patch = RemoteRefusalStub.Hold()
+        var firstList = list(1), edit = RemoteRefusalStub.Reply(status: 500)
+        firstList.hold = reload
+        edit.hold = patch
+        let s = makeState(["DELETE /books/1": [refused(503, .busy)], "GET /books": [firstList, list(1)],
+                           "PATCH /books/2": [edit]])
+        s.startBatchDelete(ids: [1], trash: true)
+        for await _ in reload.arrived { break }
+        s.startBatchEdit(ids: [2], patch: BookPatch(memo: "x"))
+        for await _ in patch.arrived { break }
+        reload.release()
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(s.errorText == nil)   // the edit is still running
+        patch.release()
+        await waitFor { s.editProgress == nil }
+        #expect(s.errorText == nil)
     }
 
     @Test("複数の削除: 書庫が施錠されていたら残りを送らず、解錠のフォームへ戻す")

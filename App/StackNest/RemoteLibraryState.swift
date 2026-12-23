@@ -1294,11 +1294,15 @@ final class RemoteLibraryState {
         if libraryLocked {
             presentRemoteError(.libraryLocked)
         } else if let refusal {
-            // 一覧の取り直しは成功すると errorText を消す。届いている変更の分もここで済ませ、理由はその後に出す。
-            pendingLiveReload = true
-            await flushLiveEvents()
-            // 待つ間に別のまとめ操作が始まっていたら、その表示を上書きしない。
-            if editCancel === cancel { errorText = refusal }
+            // 一覧の取り直しは成功すると errorText を消す。取り直しの間に届いた変更の分もここで済ませ、理由はその後に
+            // 出す（編集と同じ順）。待つ間に別のまとめ操作が始まっていたら、その表示を上書きしない。
+            await liveReload()
+            guard editCancel === cancel else { return }
+            if pendingLiveReload || pendingLiveStampReload || pendingLiveSelectionRefresh != nil {
+                await flushLiveEvents()
+            }
+            guard editCancel === cancel else { return }
+            errorText = refusal
         } else if cancelled {
             await liveReload()
         }
