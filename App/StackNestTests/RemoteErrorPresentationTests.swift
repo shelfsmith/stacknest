@@ -655,6 +655,24 @@ final class RemoteLimitPresentationTests {
         #expect(s.locked)
     }
 
+    @Test("鍵を持たずに開いた窓では、前の文が残っていても、開けなかったことに替える")
+    func lockedOpenWithoutAKeyReplacesAnEarlierMessage() async {
+        let (s, _, book) = openState([lockedReply])
+        s.errorText = "前の文"
+        await openBuiltIn(s, book)
+        #expect(s.errorText == String(localized: "本を開けませんでした"))
+    }
+
+    @Test("鍵のある窓で続けて断られても、後の 1 つが施錠の文を替えない")
+    func secondLockedOpenKeepsTheLockMessage() async {
+        let (s, _, book) = openState([lockedReply])
+        s.libraryToken = "KEY"
+        await openBuiltIn(s, book)
+        await openBuiltIn(s, book)
+        #expect(RemoteRefusalStub.count("GET /manifest") == 2)
+        #expect(s.errorText == RemoteLibraryState.message(for: .libraryLocked))
+    }
+
     @Test("ダウンロード済みの本は、混雑でも施錠でも待たずに手元のコピーで開く", arguments: ["busy", "locked"])
     func downloadedBookStillOpensTheLocalCopy(_ kind: String) async {
         let (s, waits, book) = openState([kind == "busy" ? busy("7") : lockedReply])

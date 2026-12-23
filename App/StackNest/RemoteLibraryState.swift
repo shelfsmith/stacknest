@@ -3125,11 +3125,12 @@ final class RemoteLibraryState {
     }
 
     /// 断られたことの表示。鍵を持たずに開いた窓で後から施錠されたときは `presentRemoteError` が何も出さないので、
-    /// `text` を出す。
+    /// `text` を出す（前の文があっても替える）。解錠のフォームが出ている窓（`locked`）では、先に断られた操作が
+    /// 出した施錠の文を残す。
     private func presentRefusal(_ e: RemoteClientError, whenSilent text: String) {
-        let hadNoKey = libraryToken == nil
+        let openedWithoutKey = libraryToken == nil && !locked
         presentRemoteError(e)
-        if case .libraryLocked = e, hadNoKey, errorText == nil { errorText = text }
+        if case .libraryLocked = e, openedWithoutKey { errorText = text }
     }
 
     /// `manifestForOpening` の結果。取り消しは分けない（呼び手が `Task.isCancelled` を先に見る）。
