@@ -10,7 +10,8 @@ The tier of each tool is the TOOLS table below.
 Path roots (STACKNEST_MCP_PATH_ROOTS): `:`-separated absolute paths. Tools that take file paths
 (stacknest_add, stacknest_relink, stacknest_watch_set, stacknest_library_open) are registered only when roots
 are set, and accept a path only if it resolves (os.path.realpath) to a root or somewhere under one; the resolved
-path is what goes to the CLI. stacknest_remove with trash=True needs roots and checks every book's file first;
+path is what goes to the CLI. Names are compared in Unicode NFC, but the path goes to the CLI in its own spelling.
+Letter case matters. stacknest_remove with trash=True needs roots and checks every book's file first;
 removing without trash works with or without roots.
 
 Results: every tool returns {"notice": ..., "data": <result>}. The notice says that values in "data" come from
@@ -86,7 +87,9 @@ def _book_file_under_roots(path: Any, roots: list[str]) -> bool:
     except (ValueError, TypeError):
         return False
     # A root itself (also one nested under another root, or a link to one) is never moved.
-    return target not in roots and resolved_target not in roots
+    # Compared in NFC, as in paths.py: the same folder may be spelled composed or decomposed.
+    root_names = {_paths.nfc(root) for root in roots}
+    return _paths.nfc(target) not in root_names and _paths.nfc(resolved_target) not in root_names
 
 
 def stacknest_libraries() -> Any:

@@ -106,7 +106,9 @@ the other admin tools. Switch to `admin` only for the task that needs it, and ba
 
 A `:`-separated list of absolute folders that the tools taking file paths may use. Each root is resolved with
 `os.path.realpath`; relative and empty entries are dropped with one line on stderr, and if every entry is dropped
-the setting counts as unset.
+the setting counts as unset. Folder names are compared in Unicode NFC, so a composed and a decomposed spelling of
+the same name match (macOS often stores the decomposed one); the path goes to the CLI in its own spelling. Letter
+case matters: write each root with the same upper and lower case as on disk.
 
 - `stacknest_add`, `stacknest_relink`, `stacknest_watch_set` and `stacknest_library_open` are **registered only
   when roots are set**. Every path they receive must resolve to a root or to somewhere under one; otherwise the

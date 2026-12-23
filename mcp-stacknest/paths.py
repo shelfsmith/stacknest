@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: MIT
 """Checks that keep file paths the MCP receives under the allowed roots (STACKNEST_MCP_PATH_ROOTS).
 
-Roots and paths are both resolved with os.path.realpath before comparing; a checked path is returned resolved."""
+Roots and paths are both resolved with os.path.realpath before comparing; a checked path is returned resolved.
+Names are compared in Unicode NFC, because macOS often stores folder names decomposed (NFD) while settings and
+arguments are usually composed. Returned paths keep the spelling realpath gave. Letter case still matters."""
 from __future__ import annotations
 
 import os
 import sys
+import unicodedata
 
 _ENV_NAME = "STACKNEST_MCP_PATH_ROOTS"
 
@@ -35,7 +38,13 @@ def parse_roots(env_value: str | None) -> list[str]:
     return roots
 
 
+def nfc(path: str) -> str:
+    """`path` in Unicode NFC, for comparing only."""
+    return unicodedata.normalize("NFC", path)
+
+
 def _is_under(resolved: str, root: str) -> bool:
+    resolved, root = nfc(resolved), nfc(root)
     # A root of "/" already ends with the separator; joining with "" adds one only when it is missing.
     return resolved == root or resolved.startswith(os.path.join(root, ""))
 

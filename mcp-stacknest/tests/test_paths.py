@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 import os
 import sys
+import unicodedata
 
 import pytest
 
@@ -108,3 +109,33 @@ def test_no_roots_refuses_everything(root):
 
 def test_filesystem_root_allows_absolute_paths(root):
     assert paths.check_under_roots(os.path.join(root, "x"), ["/"]) == os.path.join(root, "x")
+
+
+# --- Unicode forms of the same name ---
+
+NFC_NAME = unicodedata.normalize("NFC", "\u30d6\u30c3\u30af")     # composed
+NFD_NAME = unicodedata.normalize("NFD", NFC_NAME)                 # decomposed
+
+
+@pytest.mark.parametrize("root_name, path_name", [(NFC_NAME, NFD_NAME), (NFD_NAME, NFC_NAME)])
+def test_unicode_forms_of_a_root_are_the_same_folder(root, root_name, path_name):
+    assert root_name != path_name
+    allowed = os.path.join(root, root_name)
+    for given in (os.path.join(root, path_name), os.path.join(root, path_name, path_name + ".cbz")):
+        assert paths.check_under_roots(given, [allowed]) == given    # returned in its own spelling
+
+
+def test_roots_keep_their_own_spelling(root):
+    given = os.path.join(root, NFD_NAME)
+    assert paths.parse_roots(given) == [given]
+
+
+def test_unicode_comparison_keeps_the_folder_boundary(root):
+    allowed = os.path.join(root, unicodedata.normalize("NFC", "\u30d5"))
+    with pytest.raises(paths.PathNotAllowed):       # base letter + combining mark is another name
+        paths.check_under_roots(os.path.join(root, NFD_NAME[:2], "a.cbz"), [allowed])
+
+
+def test_letter_case_still_matters(root):
+    with pytest.raises(paths.PathNotAllowed):
+        paths.check_under_roots(os.path.join(root, "BOOKS", "a.cbz"), [os.path.join(root, "books")])

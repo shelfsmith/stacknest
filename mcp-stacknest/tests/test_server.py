@@ -6,6 +6,7 @@ import inspect
 import json
 import os
 import sys
+import unicodedata
 
 import pytest
 
@@ -711,3 +712,47 @@ def test_watch_set_names_a_missing_folder_path(fake, root, folder):
         _call(srv, "stacknest_watch_set", {"library": "L", "config": {"enabled": True, "folders": [folder]}})
     assert "needs a non-empty path string" in str(e.value)
     assert "watch_set" not in fake.names()
+
+
+# --- Unicode forms of the same name ---
+
+NFC_NAME = unicodedata.normalize("NFC", "\u30d6\u30c3\u30af")     # composed
+NFD_NAME = unicodedata.normalize("NFD", NFC_NAME)                 # decomposed
+_FORMS = pytest.mark.parametrize("root_name, path_name", [(NFC_NAME, NFD_NAME), (NFD_NAME, NFC_NAME)])
+
+
+@_FORMS
+def test_add_and_relink_accept_the_other_unicode_form_and_keep_the_spelling(fake, root, root_name, path_name):
+    assert root_name != path_name
+    srv = server.build_server("write", [os.path.join(root, root_name)])
+    given = os.path.join(root, path_name, path_name + ".zip")
+    _payload(_call(srv, "stacknest_add", {"library": "L", "paths": [given]}))
+    assert fake.calls[-1][1][1] == [given]
+    reply = _payload(_call(srv, "stacknest_relink", {"library": "L", "id": 3, "new_path": given}))
+    assert fake.calls[-1][1][2] == given
+    assert repr(given) in reply["data"]
+
+
+@_FORMS
+def test_trash_accepts_a_book_under_the_other_unicode_form(fake, root, root_name, path_name):
+    fake.book_paths = {1: os.path.join(root, path_name, "a.zip")}
+    srv = server.build_server("write", [os.path.join(root, root_name)])
+    _payload(_call(srv, "stacknest_remove", {"library": "L", "ids": [1], "trash": True}))
+    assert fake.names() == ["detail", "remove"]
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("through_link", [False, True])
+@_FORMS
+def test_trash_of_a_root_in_the_other_unicode_form_is_refused(fake, root, root_name, path_name,
+                                                              through_link, nested):
+    path = os.path.join(root, path_name)
+    if through_link:
+        os.symlink(path, os.path.join(root, "lnk"))
+        path = os.path.join(root, "lnk")
+    fake.book_paths = {1: path}
+    roots = [os.path.join(root, root_name)] + ([root] if nested else [])
+    srv = server.build_server("write", roots)
+    with pytest.raises(ToolError):
+        _call(srv, "stacknest_remove", {"library": "L", "ids": [1], "trash": True})
+    assert "remove" not in fake.names()
