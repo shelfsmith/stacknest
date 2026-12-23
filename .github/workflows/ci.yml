@@ -18,6 +18,8 @@ jobs:
   test:
     runs-on: macos-26
     timeout-minutes: 20
+    env:
+      LISTENER_TESTS: 'LibraryServerTests\.(ConnectionLimitTests|FileStreamingTests)'
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -53,7 +55,14 @@ jobs:
       - name: Test
         env:
           STACKNEST_LANG: ja
-        run: swift test --parallel --only-use-versions-from-resolved-file
+        run: swift test --parallel --only-use-versions-from-resolved-file --skip "$LISTENER_TESTS"
+
+      # These suites use real sockets and wall-clock limits. Beside thousands of parallel tests on a
+      # 3-core runner the server side can wait tens of seconds for its turn, so they run on their own.
+      - name: Test (real connections)
+        env:
+          STACKNEST_LANG: ja
+        run: swift test --skip-build --parallel --only-use-versions-from-resolved-file --filter "$LISTENER_TESTS"
 
       # G55: strict (exit 1 on any finding). No App build in this job, so the App extraction
       # checks are explicitly skipped; the build-app job below runs those with --strict too
