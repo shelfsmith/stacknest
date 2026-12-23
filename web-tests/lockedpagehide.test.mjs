@@ -120,7 +120,8 @@ globalThis.sessionStorage = storage();
 // ---- fetch -------------------------------------------------------------------
 let pageRequests = [];      // { page, respond }
 let holdPages = () => false;
-globalThis.fetch = async (url) => {
+let abortHeld = false;      // when set, a held request is rejected as soon as its signal aborts
+globalThis.fetch = async (url, { signal } = {}) => {
     const headers = new Headers();
     if (url.endsWith("/manifest")) {
         return new Response(JSON.stringify({ pageCount: 40, direction: "ltr", format: "archive", etag: '"v1"' }), { headers });
@@ -132,7 +133,11 @@ globalThis.fetch = async (url) => {
     // Held replies ignore the abort signal: they stand for bytes that were already on their way.
     const gate = new Promise((resolve) => { entry.respond = resolve; });
     pageRequests.push(entry);
-    if (holdPages(page)) await gate;
+    if (holdPages(page)) {
+        await (abortHeld ? Promise.race([gate, new Promise((_, reject) => {
+            signal?.addEventListener("abort", () => reject(signal.reason));
+        })]) : gate);
+    }
     return new Response(new Blob([`page ${page}`]), { headers });
 };
 
@@ -159,7 +164,7 @@ async function openReader({ locked }) {
 }
 
 beforeEach(() => {
-    records.clear(); putCount = 0; pageRequests = []; holdPages = () => false;
+    records.clear(); putCount = 0; pageRequests = []; holdPages = () => false; abortHeld = false;
 });
 
 test("a locked page that arrives after the page was hidden is not saved", async () => {
@@ -216,6 +221,24 @@ test("the current page is loaded again when the reader was hidden before it arri
     assert.ok(root.find("reader-loading").classList.contains("hidden"));
     assert.deepEqual(toasts, []);
     assert.ok(savedPages().includes(0));
+});
+
+test("a reader hidden while a page is loading stays open and loads that page on return", async () => {
+    abortHeld = true;
+    holdPages = () => true;
+    location.hash = "#/reader";
+    const { root, toasts, done } = await openReader({ locked: true });
+    await settle();
+    hide();
+    await settle();
+    assert.equal(location.hash, "#/reader");
+    assert.deepEqual(toasts, []);
+    holdPages = () => false;
+    show(true);
+    await done; await settle();
+    assert.ok(root.find("reader-page"), "the page is shown");
+    assert.equal(location.hash, "#/reader");
+    assert.deepEqual(toasts, []);
 });
 
 test("a reader of a library without a lock keeps saving across hide and return", async () => {

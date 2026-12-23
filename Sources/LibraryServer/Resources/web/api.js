@@ -95,7 +95,7 @@ export class NetworkError extends Error {
 }
 
 /// 認証付き fetch。`/api/v1` を自動付与し Bearer / X-Library-Token を載せる。
-/// 401 は UnauthorizedError、fetch 自体の失敗は NetworkError を投げる。
+/// 401 は UnauthorizedError、fetch 自体の失敗は NetworkError を投げる（signal による中断は AbortError のまま）。
 /// 403（ロック庫）は Response をそのまま返すので呼び出し側で unlock フローへ。施錠の印
 /// （`X-Library-Locked: 1`）が付いていれば、使えなくなった書庫の鍵とその書庫の保存済みのページを先に捨てる。
 /// G55: `Accept-Language` に画面の言語（i18n.js の LANG）を載せ、`?lang=` で上書きしたときも
@@ -110,6 +110,8 @@ export async function api(path, { libraryUUID, ...options } = {}) {
         // Writes must stay default-mode fetch so the browser sends the page's real Origin (web-tests/writerequestmode).
         res = await fetch(`/api/v1${path}`, { ...options, headers });
     } catch (e) {
+        // Cancelled by the caller: not a network failure (the reader tells the two apart).
+        if (options.signal?.aborted) throw e;
         throw new NetworkError(e);
     }
     if (res.status === 401) {
