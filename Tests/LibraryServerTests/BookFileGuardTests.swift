@@ -219,4 +219,29 @@ struct BookFileGuardTests {
         try Data("png".utf8).write(to: file)
         #expect(!BookFileGuard.isFolderBook(try #require(BookFileGuard.resolved(file.path))))
     }
+
+    @Test func folderThatCannotBeReadInFullIsNotAcceptableForTheTrash() throws {
+        let tmp = try Self.makeTempDir()
+        let closed = tmp.appendingPathComponent("book/a/closed")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: closed.path)
+            try? FileManager.default.removeItem(at: tmp)
+        }
+        try FileManager.default.createDirectory(at: closed, withIntermediateDirectories: true)
+        try Data("png".utf8).write(to: tmp.appendingPathComponent("book/z.png"))
+        let target = try #require(BookFileGuard.resolved(tmp.appendingPathComponent("book").path))
+        func acceptable() -> Bool {
+            BookFileGuard.trashIsAcceptable(target, watchedFolders: [], otherBookPaths: [], servedBundles: [])
+        }
+        #expect(acceptable())
+
+        // What an unreadable folder holds is unknown, so the whole folder stays where it is.
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: closed.path)
+        #expect(!acceptable())
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: closed.path)
+        #expect(acceptable())
+        try FileManager.default.createDirectory(at: closed.appendingPathComponent("L.stacknest"), withIntermediateDirectories: true)
+        #expect(!acceptable())
+    }
 }

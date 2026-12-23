@@ -221,15 +221,17 @@ enum BookFileGuard {
     }
 
     /// `directory` の下のどこかに、拡張子が畳んで `stacknest` の項目があれば true（リンクはたどらない）。
+    /// 下のどこかが読めなければ、無いとは言えないので、あるときと同じ true。
     private static func containsLibraryPackage(_ directory: URL) -> Bool {
+        var unreadable = false
         guard let enumerator = FileManager.default.enumerator(
             at: directory, includingPropertiesForKeys: nil, options: [],
-            errorHandler: { _, _ in true }) else { return true }
+            errorHandler: { _, _ in unreadable = true; return false }) else { return true }
         for case let entry as URL in enumerator
         where folded(entry.lastPathComponent).hasSuffix("." + packageExtension) {
             return true
         }
-        return false
+        return unreadable
     }
 
     /// `prefix` が `components` の前と一致するなら true。`strictly` なら構成要素が真に多いときだけ。
