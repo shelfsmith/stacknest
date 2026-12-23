@@ -234,6 +234,63 @@ test("a reader of a library without a lock keeps saving across hide and return",
     assert.equal(pageRequests.length, requests);
 });
 
+test("a locked reader stays suspended when the page is shown without coming back from the cache", async () => {
+    const { done } = await openReader({ locked: true });
+    await done; await settle();
+    hide();
+    await settle();
+    const requests = pageRequests.length;
+    show(false);
+    await settle();
+    assert.equal(pageRequests.length, requests);
+    assert.deepEqual(savedPages(), []);
+});
+
+test("the return of a reader without a lock does not start prefetching", async () => {
+    const { done } = await openReader({ locked: false });
+    await done; await settle();
+    hide();
+    await settle();
+    records.clear();   // prefetching again would have to fetch the pages
+    const requests = pageRequests.length;
+    show(true);
+    await settle();
+    assert.equal(pageRequests.length, requests);
+});
+
+function pressRight() {
+    document.dispatchEvent(Object.assign(new Event("keydown"), { key: "ArrowRight" }));
+}
+
+test("turning a page resumes a locked reader that stayed visible after pagehide", async () => {
+    const { root, toasts, done } = await openReader({ locked: true });
+    await done; await settle();
+    hide();
+    await settle();
+    const first = root.find("reader-page");
+    pressRight();
+    await settle();
+    assert.notEqual(root.find("reader-page"), first, "the picture follows the page number");
+    assert.equal(root.find("reader-page").attrs.alt.includes("2"), true);
+    assert.ok(savedPages().includes(1));
+    assert.deepEqual(toasts, []);
+});
+
+test("turning a page does not resume a locked reader while the document is hidden", async () => {
+    const { done } = await openReader({ locked: true });
+    await done; await settle();
+    document.hidden = true;
+    try {
+        hide();
+        await settle();
+        const requests = pageRequests.length;
+        pressRight();
+        await settle();
+        assert.equal(pageRequests.length, requests);
+        assert.deepEqual(savedPages(), []);
+    } finally { document.hidden = false; }
+});
+
 function engineContext(fetchPageBlob) {
     return {
         uuid: "LOCKED", bookId: 900, pageCount: 3, maxw: 320, book: "LOCKED|900", version: "v",

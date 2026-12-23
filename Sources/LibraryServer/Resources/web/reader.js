@@ -487,6 +487,12 @@ export async function renderReader(uuid, bookId, query, deps) {
     async function show(apiIndex) {
         const my = ++renderToken;
         cur = Math.max(0, Math.min(pageCount - 1, apiIndex));
+        // Still in use after pagehide without a pageshow from the back/forward cache: the pages would
+        // no longer load, so resume here. Never while the document is hidden.
+        if (engine.suspended && !document.hidden) {
+            engine.resume();
+            loadingWhenHidden = false;
+        }
 
         // G17 Pack C: 進行中のドラッグ/リリーススプリングがあれば破棄する
         // （キーボード/スライダー/タップが drag と競合した場合の防御。通常のドラッグ
