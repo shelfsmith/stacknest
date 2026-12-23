@@ -119,8 +119,15 @@ case matters: write each root with the same upper and lower case as on disk.
   or without roots. `trash=True` needs roots (`Moving files to the Trash needs STACKNEST_MCP_PATH_ROOTS.`): the MCP
   first reads each book's file path with `stacknest_detail` and calls the CLI only if every file is under the
   roots. Reading that path needs StackNest 0.18.3 or later; with an older app the detail has no path, so
-  `trash=True` is refused (removing without trash still works). When `STACKNEST_URL` points at a shared server,
-  the detail never has a path, so `trash=True` is always refused there.
+  `trash=True` is refused (removing without trash still works). A shared server's detail never has a path, so
+  `trash=True` is always refused there, also over a loopback address.
+- **The roots are checked on the disk of the Mac the MCP runs on**, so they mean nothing for another Mac's files.
+  When `STACKNEST_URL` is set to anything but a loopback address (`localhost`, `127.0.0.0/8` or `::1`), the four
+  tools above and `stacknest_remove` with `trash=True` are refused before the CLI is called; do these on that Mac,
+  in StackNest. This Mac's own LAN or Tailscale address, and a URL that cannot be read, are refused too. The tools
+  stay registered, and `stacknest_watch_set` still accepts an empty `folders` list (it has no path to check).
+  An SSH tunnel that makes another Mac appear on a loopback address cannot be told apart, so do not use these
+  tools through one.
 
 ## Results
 
@@ -220,7 +227,8 @@ The CLI auto-detects the connection from the same Mac's UserDefaults (`app.shelf
 local `127.0.0.1` port and its local key. To use another server, set both `STACKNEST_URL` and `STACKNEST_TOKEN`
 in the environment; they pass through to the CLI. **If you give a URL (`--url` or `STACKNEST_URL`), you must also
 give a key (`--token` or `STACKNEST_TOKEN`)**: the app's local key is used only with the app's own local
-address. An empty value counts as not given.
+address. An empty value counts as not given. With a URL that is not a loopback address, the tools that take file
+paths are refused (see "Path roots").
 
 ## Tests
 

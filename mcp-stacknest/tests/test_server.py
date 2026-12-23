@@ -112,6 +112,11 @@ _CLI_FUNCS = sorted(_CLI_NONE | {
     "stamp_definitions_set", "label_get", "label_set", "library_open"})
 
 
+@pytest.fixture(autouse=True)
+def _no_server_url(monkeypatch):
+    monkeypatch.delenv("STACKNEST_URL", raising=False)
+
+
 @pytest.fixture
 def fake(monkeypatch):
     return FakeCli(monkeypatch)
@@ -756,3 +761,84 @@ def test_trash_of_a_root_in_the_other_unicode_form_is_refused(fake, root, root_n
     with pytest.raises(ToolError):
         _call(srv, "stacknest_remove", {"library": "L", "ids": [1], "trash": True})
     assert "remove" not in fake.names()
+
+
+# --- STACKNEST_URL naming a host other than this Mac ---
+
+_OTHER_HOST = "http://192.0.2.10:8723"
+_NOT_LOOPBACK = [_OTHER_HOST, "https://mac.example", "http://[2001:db8::1]:8723", "http://0.0.0.0:8723",
+                 "http://128.0.0.1", "http://localhost.example:8723", "http://127.0.0.1.example"]
+_UNREADABLE = ["192.0.2.10:8723", "localhost:8723", "http://", "http://[::1", "http://localhost:port",
+               "http://localhost:99999", "ftp://localhost", " ", " http://localhost", "http://localhost\n",
+               "http://user@localhost", "http://localhost\\@mac.example", "http://localhost?x", "http://localhost#x",
+               "http://127.1", "http://127.0.0.01", "http://127.0.0.256"]
+_LOOPBACK = ["", "http://localhost:8723", "HTTP://LocalHost", "https://127.0.0.1:8723/", "http://127.9.8.7",
+             "http://[::1]:8723", "http://[0:0:0:0:0:0:0:1]/", "http://localhost:8723/base"]
+
+
+def _path_calls(root):
+    path = os.path.join(root, "a.zip")
+    return {
+        "stacknest_add": {"library": "L", "paths": [path]},
+        "stacknest_relink": {"library": "L", "id": 1, "new_path": path},
+        "stacknest_watch_set": {"library": "L", "config": {"enabled": True, "folders": [{"id": "a", "path": root}]}},
+        "stacknest_library_open": {"path": path},
+        "stacknest_remove": {"library": "L", "ids": [1], "trash": True},
+    }
+
+
+_PATH_TOOLS = sorted(_path_calls("/"))
+
+
+@pytest.mark.parametrize("name", _PATH_TOOLS)
+@pytest.mark.parametrize("url", _NOT_LOOPBACK + _UNREADABLE)
+def test_path_tools_are_refused_unless_the_url_is_loopback(fake, root, monkeypatch, url, name):
+    fake.book_paths = {1: os.path.join(root, "a.zip")}
+    srv = server.build_server("admin", [root])
+    monkeypatch.setenv("STACKNEST_URL", url)        # read at each call, as the CLI does
+    with pytest.raises(ToolError) as e:
+        _call(srv, name, _path_calls(root)[name])
+    assert "can only be checked on this Mac" in str(e.value)
+    assert "use StackNest on that Mac" in str(e.value)
+    assert fake.names() == []
+
+
+@pytest.mark.parametrize("name", _PATH_TOOLS)
+@pytest.mark.parametrize("url", _LOOPBACK)
+def test_path_tools_work_when_the_url_is_loopback_or_empty(fake, root, monkeypatch, url, name):
+    fake.book_paths = {1: os.path.join(root, "a.zip")}
+    monkeypatch.setenv("STACKNEST_URL", url)
+    _payload(_call(server.build_server("admin", [root]), name, _path_calls(root)[name]))
+    assert fake.calls
+
+
+def test_the_refusal_does_not_repeat_the_url(fake, root, monkeypatch):
+    monkeypatch.setenv("STACKNEST_URL", "http://name:marker@192.0.2.10")
+    with pytest.raises(ToolError) as e:
+        _call(server.build_server("write", [root]), "stacknest_add", _path_calls(root)["stacknest_add"])
+    assert "marker" not in str(e.value)
+
+
+def test_trash_on_another_mac_does_not_suggest_setting_roots(fake, monkeypatch):
+    monkeypatch.setenv("STACKNEST_URL", _OTHER_HOST)
+    with pytest.raises(ToolError) as e:
+        _call(server.build_server("write", []), "stacknest_remove", {"library": "L", "ids": [1], "trash": True})
+    assert "can only be checked on this Mac" in str(e.value)
+
+
+def test_watch_set_without_folders_works_on_another_mac(fake, root, monkeypatch):
+    monkeypatch.setenv("STACKNEST_URL", _OTHER_HOST)
+    config = {"enabled": False, "folders": []}
+    _payload(_call(server.build_server("admin", [root]), "stacknest_watch_set", {"library": "L", "config": config}))
+    (name, args, kwargs), = fake.calls
+    assert name == "watch_set" and args[1] == config
+
+
+def test_other_tools_are_unchanged_on_another_mac(fake, root, monkeypatch):
+    before = _registered(server.build_server("admin", [root]))
+    monkeypatch.setenv("STACKNEST_URL", _OTHER_HOST)
+    srv = server.build_server("admin", [root])
+    assert _registered(srv) == before
+    every = _all_args(root)       # stacknest_remove is called without trash here
+    for name in sorted(before - (set(_PATH_TOOLS) - {"stacknest_remove"})):
+        _payload(_call(srv, name, every[name]))
