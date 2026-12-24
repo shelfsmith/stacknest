@@ -900,6 +900,10 @@ class PublishReleaseTests(unittest.TestCase):
                 r = self.run_script("v0.18.4")
                 self.assertRefusedWithoutWrites(r)
                 self.assertIn(f"{name} に 0.18.2 の節がありません", r.stderr)
+                # What to do next: the heading's form, in both files, and a new tag (the tag's commit is read).
+                self.assertIn("## [0.18.2]", r.stderr)
+                self.assertIn("日英の両方", r.stderr)
+                self.assertIn("新しい版のタグ", r.stderr)
                 self.assertEqual(self.calls("generate_appcast"), [])
 
     def test_refusesAFeedWithRepeatedOrOddVersions(self):
@@ -916,8 +920,28 @@ class PublishReleaseTests(unittest.TestCase):
                               **changelogs(["0.18.4", "0.18.3", "0.18.2", "0.18.2-rc.1", "0.18"]))
                 r = self.run_script("v0.18.4")
                 self.assertRefusedWithoutWrites(r)
-                self.assertIn("公開中の appcast の版", r.stderr)
+                self.assertIn("公開中の appcast の版を説明に使えません", r.stderr)
                 self.assertEqual(self.calls("generate_appcast"), [])
+
+    def test_refusesWhenASectionIsCutShort(self):
+        # awk writes a part of the section and fails: what it wrote must not be published.
+        self.scenario()
+        awk = self.bin / "awk"
+        awk.write_text('#!/bin/bash\nif [[ "$1" != -v ]]; then exec /usr/bin/awk "$@"; fi\n'
+                       'echo "### cut short"\nexit 2\n')
+        awk.chmod(0o755)
+        r = self.run_script()
+        self.assertRefusedWithoutWrites(r)
+        self.assertIn("CHANGELOG.md", r.stderr)
+        self.assertEqual(self.calls("generate_appcast"), [])
+
+    def test_refusesWhenTheNotesScriptFails(self):
+        self.scenario()
+        (self.script.parent / "release-notes.py").write_text('import sys\nprint("<div>cut short")\nsys.exit(1)\n')
+        r = self.run_script()
+        self.assertRefusedWithoutWrites(r)
+        self.assertIn("リリースノートの HTML を作れませんでした", r.stderr)
+        self.assertEqual(self.calls("generate_appcast"), [])
 
     def test_firstReleaseNotesHaveOneSection(self):
         self.scenario(prev=None)

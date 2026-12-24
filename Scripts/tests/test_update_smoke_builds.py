@@ -6,6 +6,7 @@
   python3 -m unittest Scripts/tests/test_update_smoke_builds.py
 """
 
+import re
 import shutil
 import subprocess
 import sys
@@ -122,6 +123,17 @@ class ValidationTests(unittest.TestCase):
         run = text.index('"$GENERATE_APPCAST" --ed-key-file "$TEST_KEY"')
         self.assertLess(copy, run)
         self.assertIn("--embed-release-notes", text[run:].split("||", 1)[0])
+
+    def test_changelog_section_fails_when_awk_fails(self):
+        # Called on the left of "||", where set -e is off: awk's own failure must reach the caller.
+        body = re.search(r"^changelog_section\(\) \{\n.*?^\}\n", SCRIPT.read_text(), re.M | re.S).group()
+        out = self.tmp / "section"
+        for status, want in ((0, "ok"), (2, "failed")):
+            with self.subTest(status=status):
+                code = (f"set -euo pipefail\nawk() {{ echo part; return {status}; }}\n{body}"
+                        f'changelog_section x 1.2.3 "{out}" && echo ok || echo failed\n')
+                r = subprocess.run(["/bin/bash", "-c", code], capture_output=True, text=True)
+                self.assertEqual(r.stdout.strip(), want, r.stderr)
 
     def test_script_is_executable(self):
         self.assertTrue(SCRIPT.stat().st_mode & 0o111)

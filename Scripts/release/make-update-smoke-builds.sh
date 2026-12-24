@@ -99,8 +99,7 @@ changelog_section() {
       inside && /^## / { exit }
       inside && /^\[[^]]+\]: / { next }
       inside { print }
-    ' "$1" > "$3"
-    [[ -s "$3" ]]
+    ' "$1" > "$3" && [[ -s "$3" ]]     # "&&": set -e is off when the caller uses "||"
 }
 NOTES_HTML="$WORK/release-notes.html"
 NOTE_VERSIONS="$(sed -nE 's/^## \[([0-9]+\.[0-9]+\.[0-9]+)\].*/\1/p' "$REPO/CHANGELOG.md" | sed -n '1,3p')"

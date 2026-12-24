@@ -316,7 +316,7 @@ for b, v in found[:int(limit)]:
 PY
 }
 
-# Write one version's section of a changelog to a file; fails when there is none.
+# Write one version's section of a changelog to a file; fails when there is none or awk fails.
 # Same extraction as release.yml's "Compose release notes".
 #   changelog_section <changelog> <version> <output>
 changelog_section() {
@@ -325,8 +325,7 @@ changelog_section() {
       inside && /^## / { exit }
       inside && /^\[[^]]+\]: / { next }
       inside { print }
-    ' "$1" > "$3"
-    [[ -s "$3" ]]
+    ' "$1" > "$3" && [[ -s "$3" ]]     # "&&": set -e is off when the caller uses "||"
 }
 
 PREV="$WORK/prev-appcast.xml"
@@ -393,7 +392,7 @@ if (( PRERELEASE == 0 )); then
     # after the checks above).
     note_args=("$VERSION" "$build")
     (( HAVE_PREV == 0 )) || note_args+=("$PREV")
-    note_list="$(note_versions "${note_args[@]}")" || die "公開中の appcast の版を読めません（理由は上の行）。説明を作らずに止めます"
+    note_list="$(note_versions "${note_args[@]}")" || die "公開中の appcast の版を説明に使えません（理由は上の行）。説明を作らずに止めます"
     for cl in CHANGELOG.md CHANGELOG.en.md; do
         gh api "repos/${REPO}/contents/${cl}?ref=${TAG_COMMIT}" -H "Accept: application/vnd.github.raw" \
             > "$WORK/$cl" || die "タグ $TAG のコミット $TAG_COMMIT の $cl を取れませんでした"
@@ -404,7 +403,7 @@ if (( PRERELEASE == 0 )); then
         html_args+=("$note_build")
         for cl in CHANGELOG.md CHANGELOG.en.md; do
             changelog_section "$WORK/$cl" "$note_version" "$WORK/section-${note_version}-$cl" \
-                || die "$cl に $note_version の節がありません（リリースのコミットには、今回の版と、公開中の appcast にある版の、日英の両方の節が要ります）"
+                || die "$cl に $note_version の節がありません（または取り出せません）。行頭が「## [${note_version}]」の見出しが、CHANGELOG.md と CHANGELOG.en.md の日英の両方に要ります。CHANGELOG はタグのコミットから読むので、直した後は新しい版のタグで出し直してください（タグは作り直せません）"
             html_args+=("$WORK/section-${note_version}-$cl")
         done
         note_builds="${note_builds:+$note_builds,}$note_build"

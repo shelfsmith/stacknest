@@ -327,6 +327,7 @@ class AllWorkflowsTests(unittest.TestCase):
         self.assertIn("python3 -m unittest Scripts/tests/test_third_party_notices.py", text)
         self.assertIn("python3 -m unittest Scripts/tests/test_update_smoke_builds.py", text)
         self.assertIn("python3 -m unittest Scripts/tests/test_publish_release.py", text)
+        self.assertIn("python3 -m unittest Scripts/tests/test_release_notes.py", text)
         self.assertIn("python3 -m unittest Scripts/tests/test_package_resolved.py", text)
 
     def test_ci_checks_third_party_notices(self):

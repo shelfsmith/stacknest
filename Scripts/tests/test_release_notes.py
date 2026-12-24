@@ -14,7 +14,8 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-SCRIPT = Path(__file__).resolve().parents[1] / "release" / "release-notes.py"
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "Scripts" / "release" / "release-notes.py"
 STYLE = "<style>.sparkle-installed-version, .sparkle-installed-version ~ section { display: none }</style>"
 
 
@@ -112,6 +113,15 @@ class ReleaseNotesTests(unittest.TestCase):
                 self.assertNotEqual(r.returncode, 0)
                 self.assertEqual(r.stdout, "")
                 self.assertIn("release-notes:", r.stderr)     # its own message, not a traceback
+
+
+class ChangelogTests(unittest.TestCase):
+    def test_both_changelogs_have_the_same_versions(self):
+        # publish-release.sh reads both at the tag's commit and stops when a section is missing; see it before tagging.
+        ja, en = (re.findall(r"^## \[([0-9]+\.[0-9]+\.[0-9]+)\]", (ROOT / name).read_text(encoding="utf-8"), re.M)
+                  for name in ("CHANGELOG.md", "CHANGELOG.en.md"))
+        self.assertTrue(ja)
+        self.assertEqual(ja, en)
 
 
 if __name__ == "__main__":
