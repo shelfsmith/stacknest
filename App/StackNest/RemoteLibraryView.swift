@@ -236,7 +236,7 @@ struct RemoteLibraryView: View {
                 Task { await state.setRemoteCover(bookID: id, coverImageName: nil, setName: false, cropJSON: json, setCrop: true) }
             },
             onJump: { field, value in Task { await state.jumpToFilter(field: field, value: value) } },
-            onError: { _ in },
+            onError: { state.presentDetailPaneError($0) },
             coverImage: { id in await state.coverImage(id) },
             remoteCoverCandidates: { id in await state.coverCandidates(bookID: id) },
             remoteEntryImage: { id, name in await state.entryImage(bookID: id, name: name) },

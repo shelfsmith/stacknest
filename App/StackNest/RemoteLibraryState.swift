@@ -2230,6 +2230,11 @@ final class RemoteLibraryState {
         }
     }
 
+    /// 詳細ペインからの失敗を一覧の上の帯に出す。使えない PDF だけを扱い、ほかは今までどおり出さない。
+    func presentDetailPaneError(_ error: AppError) {
+        if case .unusableCoverPDF = error { errorText = error.localizedDescription }
+    }
+
     /// スタンプ定義を削除 → サーバ PUT。ショートカット定義のみ除去（本メタは不変）。RW 必須。
     func deleteStampDefinition(field: StampField, value: String) {
         guard canEdit else { return }

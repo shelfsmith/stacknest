@@ -155,7 +155,7 @@ struct ConnectFormView: View {
                 .frame(height: 120)
             }
             TextField("サーバ URL（http://host:port/）", text: $urlText).textFieldStyle(.roundedBorder)
-            TextField("トークン", text: $tokenText).textFieldStyle(.roundedBorder)
+            SecureField("トークン", text: $tokenText).textFieldStyle(.roundedBorder)
             TextField("サーバ名（任意）", text: $nameText).textFieldStyle(.roundedBorder)
             if let error { Text(error).foregroundStyle(.red).font(.caption) }
             if let emptyMessage { Text(emptyMessage).foregroundStyle(.secondary).font(.caption) }

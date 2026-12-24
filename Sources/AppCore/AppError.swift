@@ -8,6 +8,8 @@ public enum AppError: Error, LocalizedError {
     case importFailed(ImportError)
     case launchFailed(path: String, reason: String)
     case titleRequired
+    /// 表紙に選んだ PDF が描けない（鍵付き・0 ページ・壊れている）。
+    case unusableCoverPDF
     case unexpected(Error)
 
     public var errorDescription: String? {
@@ -20,6 +22,8 @@ public enum AppError: Error, LocalizedError {
             return L10n.format("\"%@\"を開けませんでした: %@", path, reason)
         case .titleRequired:
             return L10n.text("タイトルは必須項目です")
+        case .unusableCoverPDF:
+            return L10n.text("この PDF は表紙に使えません")
         case .unexpected(let e):
             return L10n.format("予期しないエラー: %@", e.localizedDescription)
         }

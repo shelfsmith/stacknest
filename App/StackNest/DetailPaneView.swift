@@ -8,7 +8,7 @@ import ImageCache
 import ArchiveAdapter
 
 /// G4a: 外部表紙のクロップシートを `.sheet(item:)` で駆動するための下書き（画像＋バイト）。
-private struct ExternalCoverDraft: Identifiable {
+struct ExternalCoverDraft: Identifiable {
     let id = UUID()
     let image: NSImage
     let data: Data
@@ -107,6 +107,10 @@ struct DetailPaneView: View {
     /// G4a: 外部画像を表紙に設定する導線の state（D&D / NSOpenPanel → crop シート）。
     /// `.sheet(item:)` で駆動＝提示時に必ず画像を持つ（isPresented 方式の「初回だけ画像が出ない」レースを回避）。
     @State private var externalCoverDraft: ExternalCoverDraft?
+    /// 表紙のファイルを選んだ順の番号。読み込みの間に別の本や別のファイルを選ぶと進み、古い読み込みの結果を捨てる。
+    @State private var externalCoverRequest = 0
+    /// 今の下書き（または読み込み中のファイル）を選んだときの本。
+    @State private var externalCoverBookID: Int?
     @State private var externalCrop: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)
     @State private var externalCropWidth: Double = 1.0
     @State private var externalCropHeight: Double = 1.0
@@ -130,6 +134,11 @@ struct DetailPaneView: View {
                 onShiftTabPrev: { from in retreatField(from: from) }
             )
         )
+        .onChange(of: books.map(\.id)) { _, ids in
+            externalCoverRequest &+= 1
+            // 選択が空になっただけなら下書きは残す（同じ本に戻れば続けられる）。別の本には使わせない。
+            if !ids.isEmpty, ids != [externalCoverBookID] { externalCoverDraft = nil }
+        }
         .onChange(of: currentEditingField) { old, new in
             TabFocusController.logger.info("currentEditingField: \(String(describing: old), privacy: .public) → \(String(describing: new), privacy: .public)")
         }
@@ -652,10 +661,11 @@ struct DetailPaneView: View {
         guard let provider = providers.first(where: { $0.canLoadObject(ofClass: URL.self) }) else {
             return false
         }
+        let request = beginExternalCoverRequest()
         _ = provider.loadObject(ofClass: URL.self) { url, _ in
             guard let url else { return }
             DispatchQueue.main.async {
-                loadExternalImage(from: url)
+                loadExternalImage(from: url, request: request)
             }
         }
         return true
@@ -693,24 +703,54 @@ struct DetailPaneView: View {
         return ArchiveAdapter.coverExtractor(for: URL(fileURLWithPath: "x.\(ext)")) != nil
     }
 
+    /// 表紙にできるファイル。PDF は 1 ページ目を画像にして使う。
+    static let coverFileTypes: [UTType] = [.image, .pdf]
+
+    /// 画像としても PDF としても開けないファイル。
+    struct NotAnImage: Error {}
+
+    /// ファイルの中身から切り抜きの下書きを作る。PDF は 1 ページ目の画像に直す（描けなければ `UndrawablePDF`）。
+    /// 手元の書庫は受け取ったバイトを `thumbnail.jpg` に書きうるので、PDF のまま渡さない。
+    static func externalCoverDraft(from data: Data) async throws -> ExternalCoverDraft {
+        let bytes = try await RemoteCoverPayload.bytesToSend(for: data)
+        guard let image = NSImage(data: bytes) else { throw NotAnImage() }
+        return ExternalCoverDraft(image: image, data: bytes)
+    }
+
+    private func beginExternalCoverRequest() -> Int {
+        externalCoverRequest &+= 1
+        externalCoverBookID = books.first?.id
+        return externalCoverRequest
+    }
+
     private func presentExternalImagePanel() {
+        let request = beginExternalCoverRequest()
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.image]
+        panel.allowedContentTypes = Self.coverFileTypes
         if panel.runModal() == .OK, let url = panel.url {
-            loadExternalImage(from: url)
+            loadExternalImage(from: url, request: request)
         }
     }
 
-    /// 画像 URL を読み込み、画像なら state に保持してクロップシートを開く。非画像は no-op。
-    private func loadExternalImage(from url: URL) {
-        guard let data = try? Data(contentsOf: url), let img = NSImage(data: data) else { return }
-        externalCrop = CGRect(x: 0, y: 0, width: 1, height: 1)
-        externalCropWidth = 1.0
-        externalCropHeight = 1.0
-        externalCoverDraft = ExternalCoverDraft(image: img, data: data)   // .sheet(item:) が提示
+    /// 選んだ・ドロップしたファイルを読み込み、クロップシートを開く。描けない PDF は理由を出し、画像でも PDF でもなければ no-op。
+    private func loadExternalImage(from url: URL, request: Int) {
+        Task { @MainActor in
+            do {
+                let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
+                let draft = try await Self.externalCoverDraft(from: data)
+                guard request == externalCoverRequest else { return }
+                externalCrop = CGRect(x: 0, y: 0, width: 1, height: 1)
+                externalCropWidth = 1.0
+                externalCropHeight = 1.0
+                externalCoverDraft = draft   // .sheet(item:) が提示
+            } catch is RemoteCoverPayload.UndrawablePDF {
+                guard request == externalCoverRequest else { return }
+                onError(.unusableCoverPDF)
+            } catch {}
+        }
     }
 
     /// 外部画像のクロップ → 「設定」で onSetExternalCover を呼ぶシート。draft は必ず画像を持つ。
@@ -722,8 +762,9 @@ struct DetailPaneView: View {
             Text("表示する範囲を指定します（幅・高さで切り抜き量を調整。元のアーカイブは変更されません）")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            // idealHeight が無いと、大きい窓でもシートが最小の高さで開く。
             CoverCropPicker(image: draft.image, normalizedRect: $externalCrop)
-                .frame(minWidth: 420, minHeight: 320)
+                .frame(minWidth: 420, minHeight: 160, idealHeight: 320)
             // CoverCropPicker は矩形の移動のみ。幅/高さはスライダで調整する（CoverPickerSheet と同方式）。
             HStack {
                 Text("幅")
@@ -769,7 +810,7 @@ struct DetailPaneView: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 520, minHeight: 460)
+        .frame(minWidth: 520, minHeight: 380)
     }
 
     @ViewBuilder

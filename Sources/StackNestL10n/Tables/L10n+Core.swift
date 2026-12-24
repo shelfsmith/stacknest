@@ -10,6 +10,7 @@ extension L10nTable {
         "取り込みに失敗しました: %@": L10nEntry("Import failed: %@"),
         "\"%@\"を開けませんでした: %@": L10nEntry("Couldn't open \"%@\": %@"),
         "タイトルは必須項目です": L10nEntry("Title is required"),
+        "この PDF は表紙に使えません": L10nEntry("This PDF can't be used as a cover"),
         "予期しないエラー: %@": L10nEntry("Unexpected error: %@"),
 
         // MARK: - AppCore/BookCategory.swift
