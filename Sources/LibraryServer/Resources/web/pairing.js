@@ -143,7 +143,10 @@ export async function acceptPairingToken(token, ui, deps = {}) {
                     candidate = null;
                     return "abandoned";
                 }
+                break;   // もう一度確かめる
             }
+            default:
+                throw new Error(`unknown pairing decision: ${decision}`);
         }
     }
 }

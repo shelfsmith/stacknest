@@ -8,6 +8,7 @@ import { PrefetchEngine } from "./prefetch.js";
 import { readerPrefs, setReaderPref } from "./prefs.js";
 import { spring } from "./anim.js";
 import { t } from "./i18n.js";
+import { isReaderHash } from "./reader-hash.js";
 
 // 同時に存在するリーダーは 1 つ。再マウント前に前インスタンスを確実に teardown する。
 let activeReaderTeardown = null;
@@ -119,6 +120,8 @@ export function decideDragSettle({ trackX, velocity, width, forceCancel = false 
 /// リーダー画面を描画する。
 /// deps: { el, render, toast, appEl, onLibraryUnshared }
 /// query: parseRoute() の query（p=uiPage を含む）
+/// 呼ぶ時点で location.hash がこの本を指していること（isReaderHash）。指していなければ、
+/// 別の画面へ移った後とみなして何も描かない。
 export async function renderReader(uuid, bookId, query, deps) {
     const { el, toast, appEl, onLibraryUnshared, cancelActiveTransition } = deps;
     const maxw = 1600;
@@ -127,11 +130,7 @@ export async function renderReader(uuid, bookId, query, deps) {
     // 待ちの間に、別の本・別の画面へ移ったか、同じ本を開き直したか。そうなら遅れて届いた結果は捨てる
     // （描かない・文を出さない・hash を変えない）。hash は hashchange の配達より先に変わるので直に見る。
     const run = ++readerRun;
-    const readerHashPattern = new RegExp(
-        // 終端を閉じる（read/1 が read/12 に前方一致しないように。epub-reader.js と同じ形）
-        `^#/lib/${escapeRegExp(encodeURIComponent(uuid))}/read/${escapeRegExp(String(bookId))}(?=[/?#]|$)`
-    );
-    const superseded = () => run !== readerRun || !readerHashPattern.test(location.hash);
+    const superseded = () => run !== readerRun || !isReaderHash(location.hash, uuid, bookId);
 
     // 「戻る」先 hash。books.js openAt() が付与した from=（開いた時点の絞り込み一覧 hash）を
     // 優先し、直リンク/不正値のときのみ従来の #/lib/<uuid> にフォールバックする（G17 T2）。
@@ -546,8 +545,8 @@ export async function renderReader(uuid, bookId, query, deps) {
             } else {
                 // 施錠でない 403 は responseError の文（サーバの文か「サーバに断られました」）。
                 toast(e && e.status === 403 ? e.message : t("ページを読み込めませんでした"));
-                location.hash = backHash;
                 teardown();
+                location.hash = backHash;
             }
             return;
         }
@@ -976,7 +975,7 @@ export async function renderReader(uuid, bookId, query, deps) {
 
     // 17. hashchange 監視（リーダー離脱検出）
     function onHashChange() {
-        if (!readerHashPattern.test(location.hash)) {
+        if (!isReaderHash(location.hash, uuid, bookId)) {
             teardown();
         }
     }
@@ -1178,10 +1177,6 @@ export async function renderReader(uuid, bookId, query, deps) {
 }
 
 // ---- ユーティリティ ----------------------------------------------------------
-
-function escapeRegExp(s) {
-    return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
 
 /// リーダーの「戻る」先 hash を解決する（G17 T2）。
 /// query.from は books.js openAt() が付与した、リーダーを開いた時点の一覧 hash

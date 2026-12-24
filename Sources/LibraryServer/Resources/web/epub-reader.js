@@ -8,6 +8,7 @@ import { toLocator, restoreTarget, clampScale } from "./epub-locator.js";
 import { isImageOnlySection, layoutChanges, shouldToggleBar, imageChainAncestors, svgAspectRatioTargets }
     from "./epub-section.js";
 import { t } from "./i18n.js";
+import { isReaderHash } from "./reader-hash.js";
 import { installSanitizer, externalLinkTarget } from "./epub-sanitize.js";
 
 const SCALE_KEY = "stacknest.epubFontScale";
@@ -62,10 +63,6 @@ function styles(scale) {
             object-fit: contain !important;
         }
     `;
-}
-
-function escapeRegExp(s) {
-    return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /// テキスト EPUB を foliate-js で描画する。deps は renderReader と同じ形
@@ -157,12 +154,9 @@ export async function renderEPUBReader(uuid, bookId, query, deps, manifest, back
     function onPageHide() { flush(); }
 
     // このリーダーの route から離れたかどうかは reader.js と同じ判定（#/lib/<uuid>/read/<bookId>...）。
-    const readerHashPattern = new RegExp(
-        // 最終レビュー I2: 終端を閉じる（read/1 が read/12 に前方一致しないように）
-        `^#/lib/${escapeRegExp(encodeURIComponent(uuid))}/read/${escapeRegExp(String(bookId))}(?=[/?#]|$)`
-    );
+    // 最終レビュー I2: 本の番号は全体で比べる（read/1 が read/12 に一致しない）。
     function onHashChange() {
-        if (!readerHashPattern.test(location.hash)) teardown();
+        if (!isReaderHash(location.hash, uuid, bookId)) teardown();
     }
 
     // teardown は冪等。listener の解除・flush・root 除去のすべてをここに集約する。
@@ -301,7 +295,7 @@ export async function renderEPUBReader(uuid, bookId, query, deps, manifest, back
         // T4 レビュー Important #1: 401 は api.js が #/pair へ遷移済み（reader.js と同じ扱い）。誤った toast を出さない。
         if (e instanceof UnauthorizedError) return teardown;
         // 閉じた後の失敗では動かさない。hash は hashchange の配達より先に変わるので直に見る。
-        const closed = torn || !readerHashPattern.test(location.hash);
+        const closed = torn || !isReaderHash(location.hash, uuid, bookId);
         if (!closed && e?.locked) {
             toast(t("このライブラリはロックされています"));
             teardown();

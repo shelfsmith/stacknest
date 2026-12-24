@@ -84,7 +84,7 @@ const epub = () => manifest({ format: "epub", pageCount: 0 });
 let replies;    // 種類 → その要求への応答を作る関数（本の番号を受け取る）。Promise を返せば待たせられる
 let sent;       // 送った要求 { book, kind }
 globalThis.fetch = async (url) => {
-    const [, book, kind] = /\/books\/(\d+)\/([a-z-]+)/.exec(url);
+    const [, book, kind] = /\/books\/(\w+)\/([a-z-]+)/.exec(url);
     sent.push({ book: Number(book), kind });
     return (await replies[kind]?.(Number(book))) ?? new Response("{}");
 };
@@ -102,8 +102,8 @@ const root = new FakeElement();
 let toasts;
 let unshared;
 /// 本を開く（hash を変えてから描く。app.js の route と同じ順）。待たずに返す。
-function open(book) {
-    go(`#/lib/U/read/${book}?p=1`);
+function open(book, hash = `#/lib/U/read/${book}?p=1`) {
+    go(hash);
     return renderReader("U", book, { from: BACK }, {
         el, appEl: () => root, toast: (s) => toasts.push(s),
         onLibraryUnshared: () => { unshared += 1; location.hash = LIST; },
@@ -156,6 +156,7 @@ test("閉じた後に画像が壊れていると分かっても動かない", as
 
 test("閉じた後にページが届いたら、objectURL を解放し progress を送らない", async (ctx) => {
     const h = held();
+    const madeBefore = madeURLs;
     replies.pages = () => h.promise;
     open(1);
     await settle();
@@ -166,7 +167,8 @@ test("閉じた後にページが届いたら、objectURL を解放し progress 
     for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
     ctx.mock.timers.tick(5000);
     for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
-    assert.equal(madeURLs > 0 && liveURLs.size, 0);
+    assert.ok(madeURLs > madeBefore, "届いた画像の URL は作られた");
+    assert.equal(liveURLs.size, 0);
     assert.equal(progressOf(1), 1);
     nothingMoved(LIST);
 });
@@ -246,6 +248,48 @@ test("同じ本の hash の ? の後だけが変わっても閉じない", async
     await open(1);
     go("#/lib/U/read/1?p=2");
     assert.equal(readers(), 1);
+});
+
+// ---- hash の読み方（app.js の parseRoute と同じ） --------------------------------------
+
+for (const hash of ["#/lib/U/read/01", "#/lib/%55/read/1", "#lib/U//read/1/?p=1"]) {
+    test(`${hash} の直リンクで開け、? の後が変わっても閉じず、一覧へ移ると閉じる`, async () => {
+        await open(1, hash);
+        assert.equal(root.all((n) => n.classList.contains("reader-page")).length, 1);
+        go(`${hash.split("?")[0]}?p=2`);
+        assert.equal(readers(), 1);
+        go(LIST);
+        assert.equal(readers(), 0);
+        nothingMoved(LIST);
+    });
+    test(`${hash} の直リンクで電子書籍を開け、本体の失敗を知らせる`, async (ctx) => {
+        ctx.mock.method(console, "error", () => {});   // the reader logs the failure
+        replies.manifest = epub;
+        replies.file = () => fail(500);
+        await open(1, hash);
+        assert.equal(readers(), 1);
+        assert.deepEqual(toasts, ["本を開けませんでした"]);
+    });
+}
+
+test("番号でない本の直リンクは、今までどおり 404 の文を出して一覧へ", async () => {
+    replies.manifest = () => fail(404);
+    await open(NaN, "#/lib/U/read/abc");
+    assert.deepEqual(toasts, ["配信が停止されました"]);
+    assert.equal(unshared, 1);
+    assert.equal(location.hash, LIST);
+});
+
+test("isReaderHash: 書庫と本がルーターの読み方で一致するときだけ true", async () => {
+    const { isReaderHash } = await import(`${WEB}/reader-hash.js`);
+    for (const [hash, uuid, book, expected] of [
+        ["#/lib/U/read/1", "U", 1, true], ["#/lib/U/read/1?p=3&from=%", "U", 1, true],
+        ["#/lib/U/read/1/", "U", 1, true], ["#/lib/a%2Fb/read/1", "a/b", 1, true],
+        ["#/lib/U/read/abc", "U", NaN, true], ["#/lib/U/read/abc", "U", 1, false],
+        ["#/lib/U/read/12", "U", 1, false], ["#/lib/V/read/1", "U", 1, false],
+        ["#/lib/U/read", "U", NaN, false], ["#/lib/U", "U", 1, false], ["#/libraries", "U", 1, false],
+        ["", "U", 1, false], ["#/lib/%E0/read/1", "U", 1, false],
+    ]) assert.equal(isReaderHash(hash, uuid, book), expected, hash);
 });
 
 // ---- 巻末 ------------------------------------------------------------------------
