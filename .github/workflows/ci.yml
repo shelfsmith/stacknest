@@ -114,6 +114,7 @@ jobs:
       - name: Release signing scripts
         run: |
           python3 -m unittest Scripts/tests/test_release_scripts.py
+          python3 -m unittest Scripts/tests/test_release_notes.py
           python3 -m unittest Scripts/tests/test_publish_release.py
           python3 -m unittest Scripts/tests/test_update_smoke_builds.py
 

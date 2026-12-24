@@ -7,6 +7,7 @@
   - スクリプトがパスで呼ぶ部品（Scripts/gh-guarded.sh・Scripts/release/check-release-app.sh・
     Scripts/release/fetch-sparkle-tools.sh）: publish-release.sh を一時の Scripts/release/ に写し、その隣に
     偽物を置く。本番のスクリプトには差し替えの環境変数を設けない（番人を外す道を作らない）。
+隣の release-notes.py（HTML を作るだけ）は本物を写す。
 偽の gh-guarded.sh は STACKNEST_FAKE_GUARDED=1 を付けて偽の gh を呼ぶ。偽の gh はすべての呼び出しを
 calls.jsonl に記録するので、書き込みが番人を通ったかを確かめられる。
 
@@ -16,6 +17,7 @@ calls.jsonl に記録するので、書き込みが番人を通ったかを確�
 import json
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -26,6 +28,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 SCRIPT = Path(__file__).resolve().parents[1] / "release" / "publish-release.sh"
+NOTES_SCRIPT = SCRIPT.parent / "release-notes.py"
 REPO = "shelfsmith/stacknest"
 FEED = f"https://github.com/{REPO}/releases/latest/download/appcast.xml"
 PY = sys.executable
@@ -314,6 +317,9 @@ with zipfile.ZipFile(os.path.join(d, z)) as zf:
     info = plistlib.loads(zf.read("StackNest.app/Contents/Info.plist"))
 html_path = os.path.join(d, z[:-4] + ".html")
 notes = open(html_path).read() if os.path.exists(html_path) else ""
+for old_text, new_text in SC.get("ga_notes_replace", []):
+    assert old_text in notes, old_text
+    notes = notes.replace(old_text, new_text, 1)
 prefix = flag(argv, "--download-url-prefix") or ""
 full = flag(argv, "--full-release-notes-url")
 length = os.path.getsize(os.path.join(d, z))
@@ -373,6 +379,12 @@ def appcast(items):
             "<!-- sparkle-signatures:\nedSignature: OLDFEED==\nlength: 1\n-->\n")
 
 
+def changelogs(versions):
+    """CHANGELOG.md and CHANGELOG.en.md with one small section per version."""
+    return {key: "# Changelog\n\n" + "".join(f"## [{v}] - x\n\n- {item} {v}.\n\n" for v in versions)
+            for key, item in (("changelog", "項目"), ("changelog_en", "Item"))}
+
+
 class PublishReleaseTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="publish-release-test-"))
@@ -385,6 +397,8 @@ class PublishReleaseTests(unittest.TestCase):
         rel.mkdir(parents=True)
         if SCRIPT.exists():
             shutil.copy(SCRIPT, rel / "publish-release.sh")
+        if NOTES_SCRIPT.exists():
+            shutil.copy(NOTES_SCRIPT, rel / "release-notes.py")
         self.script = rel / "publish-release.sh"
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
@@ -845,6 +859,100 @@ class PublishReleaseTests(unittest.TestCase):
         self.assertNotIn("おとり", uploaded)
         self.assertIn("アップデートの確認", uploaded)
 
+    # -- release notes: the skipped versions (G88) -----------------------------------------------
+
+    def notes(self):
+        """The notes of the uploaded appcast's first item."""
+        uploaded = (self.state / "uploaded" / "appcast.xml").read_text()
+        return uploaded.split("<![CDATA[", 1)[1].split("]]>", 1)[0]
+
+    def marks(self):
+        """The build numbers marked in the notes: [Japanese, English]."""
+        return [re.findall(r'<section data-sparkle-version="([^"]*)">', half) for half in self.notes().split("<hr>")]
+
+    def test_notesHaveTheVersionsOfTheFeedNewestFirst(self):
+        # Ordered by build number (as numbers: 9 is older than 10), whatever the order in the feed.
+        self.scenario(tag="v0.18.4", build="23", prev=((9, "0.18.0"), (22, "0.18.3"), (10, "0.18.1")),
+                      **changelogs(["0.18.4", "0.18.3", "0.18.2", "0.18.1", "0.18.0"]))
+        r = self.run_script("v0.18.4")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.marks(), [["23", "22", "10", "9"]] * 2)
+        ja, en = self.notes().split("<hr>")
+        for half, item in ((ja, "項目"), (en, "Item")):
+            self.assertEqual(re.findall(item + r" ([0-9]+\.[0-9]+\.[0-9]+)\.", half), ["0.18.4", "0.18.3", "0.18.1", "0.18.0"])
+        self.assertNotIn("0.18.2", self.notes())             # in the changelog but never in the feed
+
+    def test_notesStopAtTenVersions(self):
+        # Ten with this version. The eleventh is left out, so its missing section does not matter.
+        prev = tuple((b, f"0.18.{b}") for b in range(20, 9, -1))
+        self.scenario(tag="v0.18.21", build="21", prev=prev, **changelogs([f"0.18.{b}" for b in range(21, 11, -1)]))
+        r = self.run_script("v0.18.21")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.marks(), [[str(b) for b in range(21, 11, -1)]] * 2)
+
+    def test_refusesWhenAListedVersionHasNoSection(self):
+        both = changelogs(["0.18.4", "0.18.3", "0.18.2"])
+        for key, name in (("changelog", "CHANGELOG.md"), ("changelog_en", "CHANGELOG.en.md")):
+            with self.subTest(key=key):
+                self.setUp()
+                self.scenario(tag="v0.18.4", build="23", prev=((22, "0.18.3"), (21, "0.18.2")),
+                              **{**both, key: changelogs(["0.18.4", "0.18.3"])[key]})
+                r = self.run_script("v0.18.4")
+                self.assertRefusedWithoutWrites(r)
+                self.assertIn(f"{name} に 0.18.2 の節がありません", r.stderr)
+                self.assertEqual(self.calls("generate_appcast"), [])
+
+    def test_refusesAFeedWithRepeatedOrOddVersions(self):
+        for label, prev in (("same version", ((22, "0.18.3"), (21, "0.18.3"))),
+                            ("same build", ((22, "0.18.3"), (22, "0.18.2"))),
+                            ("same build, leading zero", ((22, "0.18.3"), ("022", "0.18.2"))),
+                            ("this version", ((22, "0.18.4"), (21, "0.18.3"))),
+                            ("prerelease", ((22, "0.18.3"), (21, "0.18.2-rc.1"))),
+                            ("two numbers", ((22, "0.18.3"), (21, "0.18"))),
+                            ("no version", ((22, "0.18.3"), (21, "")))):
+            with self.subTest(label=label):
+                self.setUp()
+                self.scenario(tag="v0.18.4", build="23", prev=prev,
+                              **changelogs(["0.18.4", "0.18.3", "0.18.2", "0.18.2-rc.1", "0.18"]))
+                r = self.run_script("v0.18.4")
+                self.assertRefusedWithoutWrites(r)
+                self.assertIn("公開中の appcast の版", r.stderr)
+                self.assertEqual(self.calls("generate_appcast"), [])
+
+    def test_firstReleaseNotesHaveOneSection(self):
+        self.scenario(prev=None)
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.marks(), [["19"], ["19"]])
+
+    def test_feedSignatureIsCheckedBeforeTheChangelogIsRead(self):
+        for over in ({"verify_fail": "prev"}, {"keychain_pubkey": "ANOTHERKEY000000000000000000000000000000000="}):
+            with self.subTest(over=over):
+                self.setUp()
+                self.scenario(**over)
+                self.assertRefusedWithoutWrites(self.run_script())
+                self.assertEqual([c for c in self.gh_calls("api") if "/contents/" in " ".join(c["argv"])], [])
+
+    def test_prereleaseMakesNoNotes(self):
+        self.scenario(tag="v0.19.0-rc.1", build="20")
+        r = self.run_script("v0.19.0-rc.1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([c for c in self.gh_calls("api") if "/contents/" in " ".join(c["argv"])], [])
+        self.assertEqual(list(self.tmpdir.rglob("*.html")), [])
+
+    def test_refusesWhenTheNotesInTheAppcastDiffer(self):
+        ja_en = '<section data-sparkle-version="18">'
+        for label, change in (("Japanese mark", [[ja_en, '<section data-sparkle-version="17">']]),
+                              ("English mark only", [["<hr>", '<hr><section data-sparkle-version="1"></section>']]),
+                              ("no language split", [["<hr>", ""]])):
+            with self.subTest(label=label):
+                self.setUp()
+                self.scenario(ga_notes_replace=change)
+                r = self.run_script()
+                self.assertRefusedWithoutWrites(r)
+                self.assertIn("説明の版の並び", r.stderr)
+                self.assertEqual(len(self.calls("generate_appcast")), 1)
+
     # -- success paths ------------------------------------------------------------------------
 
     def test_stablePublishesWithAppcast(self):
@@ -930,7 +1038,7 @@ class PublishReleaseTests(unittest.TestCase):
         self.assertTrue(hrefs)
         for h in hrefs:
             self.assertTrue(h.startswith("https://"), h)               # no javascript: or other schemes
-        self.assertNotIn("前の版の項目", notes)                    # only this version's section
+        self.assertIn("前の版の項目", notes)                       # the versions of the published feed too
         self.assertNotIn("試しの版です", notes)
         self.assertNotIn("[0.18.0]: https", notes)                # link definitions dropped
         self.assertIn("CHANGELOG.en.md", notes)
@@ -987,7 +1095,7 @@ class PublishReleaseTests(unittest.TestCase):
         self.assertIn("<strong>Update checks</strong>", notes)
         self.assertIn("<code>Settings ▸ General</code>", notes)
         self.assertIn("&lt;i&gt;escaped&lt;/i&gt;", notes)
-        self.assertNotIn("Previous English item", notes)
+        self.assertIn("Previous English item", notes)
         self.assertLess(notes.index("アップデートの確認"), notes.index("Update checks"))
         self.assertIn("releases/tag/v0.18.0", notes)
 

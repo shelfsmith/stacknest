@@ -26,6 +26,8 @@
 #   → sign-app.sh（本物の identity）→ check-release-app.sh --allow-test-feed が 0、フラグなしでは
 #   SUFeedURL と SUPublicEDKey の 2 件だけで 1 → zip → generate_appcast --ed-key-file → 見本 2 つ
 #   → sign_update --verify で 5 つの期待（正しい 2 つが通り、拒まれるべき 2 つが落ちる、など）を確かめる。
+# 更新の画面の説明は、作業ツリーの CHANGELOG の新しい安定版 3 つの節に 9999・9998・9997 を当てて release-notes.py で作る。
+# 9998 を入れた Mac の更新の画面には、いちばん新しい版の節だけが出る（9998 とそれより古い節は隠れる）。
 # 鍵の中身は表示しない。Package.resolved はビルドの後に元へ戻す。
 
 set -euo pipefail
@@ -87,6 +89,34 @@ fi
 umask 077
 mkdir -p "$OUT" "$KEYS" "$WORK/logs" "$WORK/apps" "$WORK/gen"
 chmod 755 "$OUT"
+
+# --- 0. Release notes, before the long build: the newest three stable versions of the changelogs in the working
+# tree, marked with the builds 9999, 9998 and 9997 (the smoke versions have no section of their own).
+# Same extraction as publish-release.sh.
+changelog_section() {
+    awk -v v="$2" '
+      index($0, "## [" v "]") == 1 { sub(/^## /, "### "); print; inside = 1; next }
+      inside && /^## / { exit }
+      inside && /^\[[^]]+\]: / { next }
+      inside { print }
+    ' "$1" > "$3"
+    [[ -s "$3" ]]
+}
+NOTES_HTML="$WORK/release-notes.html"
+NOTE_VERSIONS="$(sed -nE 's/^## \[([0-9]+\.[0-9]+\.[0-9]+)\].*/\1/p' "$REPO/CHANGELOG.md" | sed -n '1,3p')"
+[[ "$(wc -l <<<"$NOTE_VERSIONS" | tr -d ' ')" == 3 ]] || die "CHANGELOG.md has fewer than three stable versions"
+NOTE_ARGS=("v${NOTE_VERSIONS%%$'\n'*}")
+note_build=9999
+while read -r note_version; do
+    NOTE_ARGS+=("$note_build")
+    for cl in CHANGELOG.md CHANGELOG.en.md; do
+        changelog_section "$REPO/$cl" "$note_version" "$WORK/section-$note_build-$cl" \
+            || die "$cl has no section for $note_version"
+        NOTE_ARGS+=("$WORK/section-$note_build-$cl")
+    done
+    note_build=$((note_build - 1))
+done <<<"$NOTE_VERSIONS"
+python3 -I "$SCRIPT_DIR/release-notes.py" "${NOTE_ARGS[@]}" >"$NOTES_HTML" || die "release-notes.py failed"
 
 # --- 1. Sparkle tools.
 SPARKLE_BIN="$("$SCRIPT_DIR/fetch-sparkle-tools.sh")"
@@ -193,13 +223,16 @@ mkdir -p "$ZIP_DIR"
 (cd "$WORK/apps/9999" && ditto -c -k --keepParent StackNest.app "$ZIP_DIR/StackNest-9999.zip")
 
 # --- 5. Signed appcast for 9999 (the app requires a signed feed: SURequireSignedFeed).
-"$GENERATE_APPCAST" --ed-key-file "$TEST_KEY" --download-url-prefix "$FEED_BASE" "$ZIP_DIR" \
+cp "$NOTES_HTML" "$ZIP_DIR/StackNest-9999.html"     # same base name as the zip: generate_appcast picks it up
+"$GENERATE_APPCAST" --ed-key-file "$TEST_KEY" --download-url-prefix "$FEED_BASE" --embed-release-notes "$ZIP_DIR" \
     >"$WORK/logs/generate_appcast.log" 2>&1 || die "generate_appcast failed (see $WORK/logs/generate_appcast.log)"
 if grep -qi 'warning' "$WORK/logs/generate_appcast.log"; then
     die "generate_appcast warned (e.g. the key differs from SUPublicEDKey); see $WORK/logs/generate_appcast.log"
 fi
 GOOD="$ZIP_DIR/appcast.xml"
 grep -q '<!-- sparkle-signatures:' "$GOOD" || die "generated appcast is not signed: $GOOD"
+[[ "$(grep -o '<section data-sparkle-version="9999">' "$GOOD" | wc -l | tr -d ' ')" == 2 ]] \
+    || die "generated appcast does not hold the release notes (Japanese and English): $GOOD"
 cp "$GOOD" "$OUT/appcast.xml"
 cp "$ZIP_DIR/StackNest-9999.zip" "$OUT/StackNest-9999.zip"
 

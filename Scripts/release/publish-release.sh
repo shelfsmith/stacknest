@@ -19,9 +19,11 @@
 #      CFBundleVersion が今の最新の appcast の sparkle:version より大きい（整数）。今の appcast が無い（404）のは
 #      Sparkle の最初の版（SPARKLE_FIRST_VERSION）で、appcast.xml を持つ公開済みのリリースが 1 つも無いときだけ
 #   4. 安定版: キーチェーンの公開鍵が Scripts/release/sparkle-public-key.txt と同じかを確かめ、今の最新の
-#      appcast.xml の署名を sign_update --verify で確かめてから履歴として渡し、タグのコミットの CHANGELOG.md（日）と
-#      CHANGELOG.en.md（英）の節から作った静的な HTML を同梱して generate_appcast で署名する。
-#      中身と署名（sign_update --verify）を確かめてから下書きに添付する
+#      appcast.xml の署名を sign_update --verify で確かめる。その後で、今回の版と、その appcast にある版
+#      （新しい順に合わせて 10 版まで）の節を、タグのコミットの CHANGELOG.md（日）と CHANGELOG.en.md（英）から取り、
+#      release-notes.py で静的な HTML にする（更新の画面は、入っている版とそれより古い版の節を隠す）。
+#      HTML を同梱し、今の appcast を履歴として渡して generate_appcast で署名する。
+#      中身（説明の版の並びを含む）と署名（sign_update --verify）を確かめてから下書きに添付する
 #   5. 下書きの id が変わっていないこと・添付が想定どおりであることを確かめてから公開する
 #   6. 公開したリリースを読み直し、同じ id・タグで、添付が想定どおり、zip の digest が照合した sha256 と同じかを
 #      確かめる。安定版は releases/latest/download/appcast.xml を取り直し、添付したものと同じかを確かめる
@@ -51,6 +53,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 GUARD="$(cd "$SCRIPT_DIR/.." && pwd)/gh-guarded.sh"
 CHECK_APP="$SCRIPT_DIR/check-release-app.sh"
 FETCH_TOOLS="$SCRIPT_DIR/fetch-sparkle-tools.sh"
+RELEASE_NOTES="$SCRIPT_DIR/release-notes.py"
+# How many versions the notes in the update window hold, this one included.
+NOTES_MAX_VERSIONS=10
 LOGIN_KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
 PLISTBUDDY=/usr/libexec/PlistBuddy
 
@@ -221,6 +226,7 @@ build="$("$PLISTBUDDY" -c "Print :CFBundleVersion" "$APP/Contents/Info.plist")" 
 [[ "$build" =~ ^[0-9]+$ ]] || die "CFBundleVersion（${build}）が整数ではありません"
 
 # Read an appcast and print key=value lines (items, max_version, top_*, signed, script).
+# top_notes: the build numbers marked in the first item's notes, "<Japanese>|<English>", each comma-separated.
 # The feed is downloaded data: parse it with the stdlib XML parser in isolated mode.
 appcast_info() {
     python3 -I - "$1" <<'PY'
@@ -248,7 +254,9 @@ if items:
             ("top_short", (top.findtext(SP + "shortVersionString") or "").strip()),
             ("top_url", enc.get("url", "") if enc is not None else ""),
             ("top_length", enc.get("length", "") if enc is not None else ""),
-            ("top_ed", "yes" if enc is not None and enc.get(SP + "edSignature") else "no")]
+            ("top_ed", "yes" if enc is not None and enc.get(SP + "edSignature") else "no"),
+            ("top_notes", "|".join(",".join(re.findall(r'<section data-sparkle-version="([0-9]+)">', part))
+                                   for part in (top.findtext("description") or "").split("<hr>")))]
 signed = re.search(r"<!-- sparkle-signatures:\s*\nedSignature: \S+", text) is not None
 # Active content: a script element, or a link/source that is not plain https (javascript:, data:, ...).
 links = re.findall(r"""(?:href|src)\s*=\s*["']([^"']*)""", text, re.I)
@@ -265,7 +273,7 @@ PY
 
 # Load appcast_info output into AC_<key> variables. Every known key is reset first (nothing is left over
 # from an earlier feed; empty, not unset, because of set -u), and only the known keys are accepted.
-AC_KEYS=(items max_version top_version top_short top_url top_length top_ed signed script)
+AC_KEYS=(items max_version top_version top_short top_url top_length top_ed top_notes signed script)
 load_appcast() {
     local out k v
     for k in "${AC_KEYS[@]}"; do
@@ -274,11 +282,51 @@ load_appcast() {
     out="$(appcast_info "$1")" || die "$2 を XML として読めません（または値に改行があります）"
     while IFS='=' read -r k v; do
         case "$k" in
-            items|max_version|top_version|top_short|top_url|top_length|top_ed|signed|script) ;;
+            items|max_version|top_version|top_short|top_url|top_length|top_ed|top_notes|signed|script) ;;
             *) die "$2 の読み取りに知らない項目（${k}）があります" ;;
         esac
         printf -v "AC_$k" '%s' "$v"
     done <<<"$out"
+}
+
+# Print "<build> <version>" for each version the release notes hold, newest (highest build number) first:
+# this version and those of the published feed, at most NOTES_MAX_VERSIONS.
+#   note_versions <version> <build> [<published appcast>]
+note_versions() {
+    python3 -I - "$NOTES_MAX_VERSIONS" "$@" <<'PY'
+import re, sys
+import xml.etree.ElementTree as ET
+SP = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+limit, version, build, *feeds = sys.argv[1:]
+found = [(build, version)]
+for feed in feeds:
+    for item in ET.parse(feed).getroot().findall("./channel/item"):
+        found.append(tuple((item.findtext(SP + tag) or "").strip() for tag in ("version", "shortVersionString")))
+builds, versions = set(), set()
+for b, v in found:
+    if not re.fullmatch(r"[0-9]+", b) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", v):
+        sys.exit(f"版（{v!r}）が X.Y.Z の形でないか、ビルド番号（{b!r}）が数字ではありません")
+    if int(b) in builds or v in versions:
+        sys.exit(f"同じ版か同じビルド番号が 2 件あります: {v} ({b})")
+    builds.add(int(b))
+    versions.add(v)
+found.sort(key=lambda e: int(e[0]), reverse=True)
+for b, v in found[:int(limit)]:
+    print(b, v)
+PY
+}
+
+# Write one version's section of a changelog to a file; fails when there is none.
+# Same extraction as release.yml's "Compose release notes".
+#   changelog_section <changelog> <version> <output>
+changelog_section() {
+    awk -v v="$2" '
+      index($0, "## [" v "]") == 1 { sub(/^## /, "### "); print; inside = 1; next }
+      inside && /^## / { exit }
+      inside && /^\[[^]]+\]: / { next }
+      inside { print }
+    ' "$1" > "$3"
+    [[ -s "$3" ]]
 }
 
 PREV="$WORK/prev-appcast.xml"
@@ -320,115 +368,6 @@ LOCAL_APPCAST="$WORK/archives/appcast.xml"
 if (( PRERELEASE == 0 )); then
     SPARKLE_BIN="$("$FETCH_TOOLS")" || die "Sparkle のツールを用意できません"
 
-    # Release notes: this version's section of CHANGELOG.md (Japanese) and CHANGELOG.en.md (English), read at the
-    # tag's commit (not the tag name, which could be moved after the checks above).
-    for cl in CHANGELOG.md CHANGELOG.en.md; do
-        gh api "repos/${REPO}/contents/${cl}?ref=${TAG_COMMIT}" -H "Accept: application/vnd.github.raw" \
-            > "$WORK/$cl" || die "タグ $TAG のコミット $TAG_COMMIT の $cl を取れませんでした"
-        # Same extraction as release.yml's "Compose release notes".
-        awk -v v="$VERSION" '
-          index($0, "## [" v "]") == 1 { sub(/^## /, "### "); print; inside = 1; next }
-          inside && /^## / { exit }
-          inside && /^\[[^]]+\]: / { next }
-          inside { print }
-        ' "$WORK/$cl" > "$WORK/section-$cl"
-        [[ -s "$WORK/section-$cl" ]] || die "$cl に $VERSION の節がありません（リリースのコミットには日英の両方の節が要ります）"
-    done
-
-    # Static HTML fragment (no DOCTYPE/body, no script): escaped text, a small Markdown subset, https links only.
-    # Japanese first, then English.
-    python3 -I - "$TAG" "$WORK/section-CHANGELOG.md" "$WORK/section-CHANGELOG.en.md" \
-        > "$WORK/archives/StackNest-${TAG}.html" <<'PY'
-import html, re, sys
-tag = sys.argv[1]
-
-def inline(s):
-    out, pos = [], 0
-    token = re.compile(r"`([^`]+)`|\*\*(.+?)\*\*|\[([^\]]+)\]\(([^)\s]+)\)")
-    for m in token.finditer(s):
-        out.append(html.escape(s[pos:m.start()]))
-        if m.group(1) is not None:
-            out.append(f"<code>{html.escape(m.group(1))}</code>")
-        elif m.group(2) is not None:
-            out.append(f"<strong>{inline(m.group(2))}</strong>")
-        else:
-            text, url = m.group(3), m.group(4)
-            if url.startswith("https://"):
-                out.append(f'<a href="{html.escape(url, quote=True)}">{inline(text)}</a>')
-            else:
-                out.append(inline(text))
-        pos = m.end()
-    out.append(html.escape(s[pos:]))
-    return "".join(out)
-
-out, para, quote, stack = [], [], [], []   # stack: list depths with an open <li>
-
-def close_para():
-    if para:
-        out.append("<p>" + " ".join(inline(p) for p in para) + "</p>")
-        para.clear()
-
-def close_quote():
-    if quote:
-        out.append("<blockquote><p>" + " ".join(inline(q) for q in quote) + "</p></blockquote>")
-        quote.clear()
-
-def close_lists(to=0):
-    while len(stack) > to:
-        stack.pop()
-        out.append("</li></ul>")
-
-def close_all():
-    close_para(); close_quote(); close_lists()
-
-def render(lines):
-  for raw in lines:
-    line = raw.rstrip()
-    if not line.strip():
-        close_all(); continue
-    h = re.match(r"^(#{2,6})\s+(.*)$", line)
-    if h:
-        close_all()
-        level = len(h.group(1))
-        out.append(f"<h{level}>{inline(h.group(2))}</h{level}>"); continue
-    q = re.match(r"^>\s?(.*)$", line)
-    if q:
-        close_para(); close_lists(); quote.append(q.group(1)); continue
-    li = re.match(r"^(\s*)[-*]\s+(.*)$", line)
-    if li:
-        close_para(); close_quote()
-        depth = len(li.group(1)) // 2 + 1
-        if depth > len(stack) + 1:
-            depth = len(stack) + 1
-        if depth <= len(stack):
-            close_lists(depth)
-            out.append("</li><li>" + inline(li.group(2)))
-        else:
-            out.append("<ul><li>" + inline(li.group(2)))
-            stack.append(depth)
-        continue
-    if stack and raw.startswith(" "):
-        out.append("<br>" + inline(line.strip())); continue
-    close_lists(); close_quote(); para.append(line.strip())
-  close_all()
-
-repo = "https://github.com/shelfsmith/stacknest"
-page = f"{repo}/releases/tag/{html.escape(tag)}"
-ja_path, en_path = sys.argv[2], sys.argv[3]
-render(open(ja_path, encoding="utf-8").read().splitlines())
-out.append(f'<p>全文は <a href="{repo}/blob/main/CHANGELOG.md">CHANGELOG.md</a> と '
-           f'<a href="{page}">リリースのページ</a>にあります。</p>')
-out.append("<hr>")
-render(open(en_path, encoding="utf-8").read().splitlines())
-out.append(f'<p>See <a href="{repo}/blob/main/CHANGELOG.en.md">CHANGELOG.en.md</a> and '
-           f'<a href="{page}">the release page</a> for the full history.</p>')
-print("\n".join(out))
-PY
-    [[ -s "$WORK/archives/StackNest-${TAG}.html" ]] || die "リリースノートの HTML を作れませんでした"
-
-    cp "$WORK/dl/$ZIP" "$WORK/archives/$ZIP"
-    (( HAVE_PREV == 0 )) || cp "$PREV" "$LOCAL_APPCAST"
-
     echo "publish-release: これからキーチェーンの鍵（アカウント ${KEY_ACCOUNT}）を使います（公開鍵の照合・前の appcast の署名の確かめ・generate_appcast の署名・作った appcast の確かめ）。" >&2
     echo "publish-release: キーチェーンの許可のダイアログが出たら、そのたびに「許可」（Allow）を選んでください。「常に許可」（Always Allow）は選ばないでください。" >&2
 
@@ -448,6 +387,34 @@ PY
             || die "公開中の appcast の署名がこの鍵で確かめられません。履歴として使わずに止めます"
         log "公開中の appcast の署名を確かめました"
     fi
+
+    # Release notes (Japanese, then English): this version and the versions of the published feed, whose signature
+    # was checked just above. The changelogs are read at the tag's commit (not the tag name, which could be moved
+    # after the checks above).
+    note_args=("$VERSION" "$build")
+    (( HAVE_PREV == 0 )) || note_args+=("$PREV")
+    note_list="$(note_versions "${note_args[@]}")" || die "公開中の appcast の版を読めません（理由は上の行）。説明を作らずに止めます"
+    for cl in CHANGELOG.md CHANGELOG.en.md; do
+        gh api "repos/${REPO}/contents/${cl}?ref=${TAG_COMMIT}" -H "Accept: application/vnd.github.raw" \
+            > "$WORK/$cl" || die "タグ $TAG のコミット $TAG_COMMIT の $cl を取れませんでした"
+    done
+    html_args=("$TAG")
+    note_builds=""
+    while read -r note_build note_version; do
+        html_args+=("$note_build")
+        for cl in CHANGELOG.md CHANGELOG.en.md; do
+            changelog_section "$WORK/$cl" "$note_version" "$WORK/section-${note_version}-$cl" \
+                || die "$cl に $note_version の節がありません（リリースのコミットには、今回の版と、公開中の appcast にある版の、日英の両方の節が要ります）"
+            html_args+=("$WORK/section-${note_version}-$cl")
+        done
+        note_builds="${note_builds:+$note_builds,}$note_build"
+    done <<<"$note_list"
+    python3 -I "$RELEASE_NOTES" "${html_args[@]}" > "$WORK/archives/StackNest-${TAG}.html" \
+        || die "リリースノートの HTML を作れませんでした"
+    log "説明に入れた版（ビルド番号）: ${note_builds}"
+
+    cp "$WORK/dl/$ZIP" "$WORK/archives/$ZIP"
+    (( HAVE_PREV == 0 )) || cp "$PREV" "$LOCAL_APPCAST"
 
     "$SPARKLE_BIN/generate_appcast" \
         --account "$KEY_ACCOUNT" \
@@ -469,6 +436,8 @@ PY
         || die "作った appcast の zip の URL が違います: $AC_top_url"
     [[ "$AC_top_length" == "$zip_len" ]] || die "作った appcast の長さ（${AC_top_length}）が zip（${zip_len}）と違います"
     [[ "$AC_top_ed" == yes ]] || die "作った appcast の zip に EdDSA の署名がありません"
+    [[ "$AC_top_notes" == "${note_builds}|${note_builds}" ]] \
+        || die "作った appcast の先頭の説明の版の並び（${AC_top_notes}）が期待（日英とも ${note_builds}）と違います"
     [[ "$AC_signed" == yes ]] || die "作った appcast に署名（sparkle-signatures）がありません"
     [[ "$AC_script" == no ]] || die "作った appcast に script か https 以外のリンクがあります"
     "$SPARKLE_BIN/sign_update" --account "$KEY_ACCOUNT" --verify "$LOCAL_APPCAST" \

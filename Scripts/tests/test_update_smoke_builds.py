@@ -115,6 +115,14 @@ class ValidationTests(unittest.TestCase):
             var = line.split("=", 1)[0]
             self.assertIn(f'[[ -n "${var}" ]] || die', text)
 
+    def test_release_notes_are_embedded(self):
+        # generate_appcast embeds <zip base name>.html, so the notes must be there before it runs.
+        text = SCRIPT.read_text()
+        copy = text.index('cp "$NOTES_HTML" "$ZIP_DIR/StackNest-9999.html"')
+        run = text.index('"$GENERATE_APPCAST" --ed-key-file "$TEST_KEY"')
+        self.assertLess(copy, run)
+        self.assertIn("--embed-release-notes", text[run:].split("||", 1)[0])
+
     def test_script_is_executable(self):
         self.assertTrue(SCRIPT.stat().st_mode & 0o111)
 
