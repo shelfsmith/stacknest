@@ -989,7 +989,21 @@ final class RemoteLibraryState {
     func selectBook(_ id: Int?) async {
         selection = id
         guard let id else { detail = nil; return }
-        detail = try? await client.bookDetail(libraryUUID: libraryUUID, bookID: id, libraryToken: libraryToken)
+        // 取得が終わるまでは前の詳細を出しておく（選び替えのたびに詳細が空になるちらつきを避ける）。
+        // 待つ間に別の本が選ばれていたら、結果は捨てる。
+        do {
+            let fetched = try await client.bookDetail(libraryUUID: libraryUUID, bookID: id, libraryToken: libraryToken)
+            guard selection == id else { return }
+            detail = fetched
+        } catch {
+            guard selection == id else { return }
+            // 本が無くなったときは空にする。一時的な失敗・取り消しでは、選んだ本の詳細なら残す。
+            if case RemoteClientError.notFound = error {
+                detail = nil
+            } else if detail?.id != id {
+                detail = nil
+            }
+        }
     }
 
     /// Phase 4.2b-3 Task 4: BookPatch をサーバへ PATCH し、詳細・一覧を更新する。
@@ -2120,11 +2134,14 @@ final class RemoteLibraryState {
         }
     }
 
+    /// ほかの端末の編集をまとめて反映した回数。`facetRefreshKey` に入れて、列ブラウザの値を取り直させる。
+    private(set) var facetLiveVersion = 0
+
     /// 共有ファセット pane の refreshKey。
     var facetRefreshKey: String {
         let s = browserPaneState
         let f = FacetRefreshKey.filterPart(filterState)
-        return "\(s.fields.map { $0?.sqlColumn ?? "" }.joined(separator: ","))|\(s.selections.map { $0 ?? "" }.joined(separator: ","))|\(acceptedSearchQuery)|\(f)|\(String(describing: sidebarSelection))"
+        return "\(s.fields.map { $0?.sqlColumn ?? "" }.joined(separator: ","))|\(s.selections.map { $0 ?? "" }.joined(separator: ","))|\(acceptedSearchQuery)|\(f)|\(String(describing: sidebarSelection))|\(facetLiveVersion)"
     }
 
     /// 共有 DetailPaneView の books（選択本の詳細 → BookRow 単一要素 or 空）。
@@ -3459,7 +3476,10 @@ final class RemoteLibraryState {
         pendingLiveReload = false
         pendingLiveStampReload = false
         pendingLiveSelectionRefresh = nil
-        if doReload { await liveReload() }   // .structureChanged/.bookChanged 反映も位置保持
+        if doReload {
+            facetLiveVersion &+= 1
+            await liveReload()   // .structureChanged/.bookChanged 反映も位置保持
+        }
         if let sel, selection == sel { await selectBook(sel) }
         if doStamps {
             await loadStampDefinitions()                 // スタンプ定義（observable）を即時反映
