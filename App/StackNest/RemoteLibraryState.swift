@@ -711,6 +711,7 @@ final class RemoteLibraryState {
         // 施錠の 403 が来たなら書庫は施錠されている。鍵を持たずに開いた窓（別の場所で施錠された）でも付け替える。
         lockIsSet = true
         forgetFacetValues()
+        forgetStampDefinitions()
         // 解錠フォームが既に出ている間に遅れて届いた 403 では、出ている文（「パスワードが違います」など）を替えない。
         guard !isLockedOut else { return }
         errorText = libraryToken == nil ? Self.lockedWithoutKeyMessage : Self.message(for: .libraryLocked)
@@ -1912,17 +1913,15 @@ final class RemoteLibraryState {
     // MARK: - 4.2c-6a: スタンプ（サーバ定義同期＋一括適用）
 
     /// サーバ常駐のスタンプ定義キャッシュ（dbColumn→値配列）。library open 時に GET、編集で PUT。
-    var stampDefinitions: [String: [String]] = [:]
+    private(set) var stampDefinitions: [String: [String]] = [:]
 
-    /// サーバからスタンプ定義を取得してキャッシュする。
+    /// サーバからスタンプ定義を取得してキャッシュする。取れなければ前の定義を残し、書庫を見る資格を失ったときだけ空にする。
     func loadStampDefinitions() async {
         do {
             guard try await rereadStampDefinitions() else { return }
             // 保存の間は、保存中の変更を画面に残す（最後の保存が終わったときに `savedStampDefinitions` へそろえる）。
             if stampSavesInFlight == 0 { stampDefinitions = savedStampDefinitions }
-        } catch {
-            stampDefinitions = [:]
-        }
+        } catch {}   // 空にする場合は `rereadStampDefinitions` が済ませている
     }
 
     // MARK: - 4.2c-9: レート（R 可・共有評価）
@@ -2064,34 +2063,109 @@ final class RemoteLibraryState {
     @ObservationIgnored private var stampRequestNumber = 0
     @ObservationIgnored private var lastStampSave = 0
     @ObservationIgnored private var lastStampFetch = 0
+    /// サーバの定義が取れているか（1 つも無い書庫でも、取れていれば true）。保存は一覧の全体を置き換えるので、
+    /// 取れていない間は保存しない。
+    @ObservationIgnored private var stampDefinitionsLoaded = false
+    /// 定義を捨てた回数。捨てる前に始めた取得と保存の結果を入れないために見る。
+    @ObservationIgnored private var stampDefinitionsGeneration = 0
+
+    /// 書庫を見る資格を失ったので、定義を捨てて「取れていない」に戻す。進んでいる保存は、もう画面の定義に関わらない。
+    private func forgetStampDefinitions() {
+        stampDefinitions = [:]
+        savedStampDefinitions = [:]
+        stampDefinitionsLoaded = false
+        stampSavesInFlight = 0
+        stampDefinitionsGeneration += 1
+    }
 
     /// サーバの定義を取り、`savedStampDefinitions` に入れる。古い結果（待つ間に別の保存が成功した・後から始めた取得が
-    /// 先に入った）は入れずに false を返す。
+    /// 先に入った・定義を捨てた）は入れずに false を返す。書庫を見る資格を失った失敗なら、定義を捨ててから投げる。
     private func rereadStampDefinitions() async throws -> Bool {
         stampRequestNumber += 1
-        let number = stampRequestNumber, saveBefore = lastStampSave
-        let current = try await client.fetchStampDefinitions(libraryUUID: libraryUUID, libraryToken: libraryToken)
-        guard lastStampSave == saveBefore, number > lastStampFetch else { return false }
+        let number = stampRequestNumber, saveBefore = lastStampSave, generation = stampDefinitionsGeneration
+        func isCurrent() -> Bool {
+            lastStampSave == saveBefore && number > lastStampFetch && generation == stampDefinitionsGeneration
+        }
+        let current: [String: [String]]
+        do {
+            current = try await client.fetchStampDefinitions(libraryUUID: libraryUUID, libraryToken: libraryToken)
+        } catch {
+            if isCurrent(), Self.lostLibraryAccess(error) {
+                lastStampFetch = number
+                forgetStampDefinitions()
+            }
+            throw error
+        }
+        guard isCurrent() else { return false }
         lastStampFetch = number
         savedStampDefinitions = current
+        stampDefinitionsLoaded = true
         return true
+    }
+
+    /// 定義が取れるのを待っている変更（頼まれた順）と、同時に送ったスタンプの適用。空でない間は、取り直しが 1 つ進んでいる。
+    @ObservationIgnored private var waitingStampEdits:
+        [(change: (inout [String: [String]]) -> Void, applyTask: Task<Void, Never>?)] = []
+
+    /// 定義を変えて保存する。取れていなければ 1 回だけ取り直し、取れた定義に変更を当てる。それでも取れなければ、
+    /// 保存も画面の変更もせずに文を出す（施錠なら解錠の画面）。
+    private func editStampDefinitions(alongside applyTask: Task<Void, Never>? = nil,
+                                      _ change: @escaping (inout [String: [String]]) -> Void) {
+        if stampDefinitionsLoaded {
+            var defs = stampDefinitions
+            change(&defs)
+            saveStampDefinitions(defs, alongside: [applyTask].compactMap(\.self))
+            return
+        }
+        waitingStampEdits.append((change, applyTask))
+        guard waitingStampEdits.count == 1 else { return }
+        Task {
+            var failure: (any Error)?
+            do {
+                if try await rereadStampDefinitions(), stampSavesInFlight == 0 { stampDefinitions = savedStampDefinitions }
+            } catch {
+                failure = error
+            }
+            let edits = waitingStampEdits, applyTasks = edits.compactMap(\.applyTask)
+            waitingStampEdits = []
+            // 待つ間に別の取得で取れていれば、この取り直しの結果によらず進める。
+            if stampDefinitionsLoaded {
+                // 1 回の保存にまとめる。同時に別々に送ると、届く順が入れ替わったときに後の変更を失う。
+                var defs = stampDefinitions
+                for edit in edits { edit.change(&defs) }
+                saveStampDefinitions(defs, alongside: applyTasks)
+                return
+            }
+            if case RemoteClientError.libraryLocked? = failure { presentRemoteError(.libraryLocked) }
+            guard !isLockedOut else { return }
+            let text = String(localized: "スタンプの一覧を読み込めていないため、保存できませんでした")
+            errorText = text
+            await showAgain(text, after: applyTasks)
+        }
+    }
+
+    /// 同時に送ったスタンプの適用は、終わりの一覧の取り直しで文を消す。終わるのを待ち、消えていたらもう一度出す。
+    private func showAgain(_ text: String, after applyTasks: [Task<Void, Never>]) async {
+        guard !applyTasks.isEmpty else { return }
+        for task in applyTasks { await task.value }
+        if errorText == nil, !isLockedOut { errorText = text }
     }
 
     /// 定義を画面に入れてからサーバへ保存する。失敗したら文を出し、サーバの定義を取り直す（取れなければ保存の前の定義）。
     /// 保存が重なっている間は画面を戻さず、最後の 1 つが終わったときにサーバの定義へそろえる。
-    /// `applying` は同時に送ったスタンプの適用。その取り直しが文を消すので、終わってからもう一度出す。
-    private func saveStampDefinitions(_ defs: [String: [String]], alongside applying: () -> Task<Void, Never>? = { nil }) {
+    /// 保存の間に定義を捨てたら（資格を失った）、結果を画面に入れない。
+    /// `applyTasks` は同時に送ったスタンプの適用。その取り直しが文を消すので、終わってからもう一度出す。
+    private func saveStampDefinitions(_ defs: [String: [String]], alongside applyTasks: [Task<Void, Never>]) {
         if stampSavesInFlight == 0 { savedStampDefinitions = stampDefinitions }
         stampSavesInFlight += 1
         stampDefinitions = defs
         stampRequestNumber += 1
-        let number = stampRequestNumber
-        let applyTask = applying()
+        let number = stampRequestNumber, generation = stampDefinitionsGeneration
         Task {
             var failure: String?
             do {
                 let saved = try await client.putStampDefinitions(defs, libraryUUID: libraryUUID, libraryToken: libraryToken)
-                if number > lastStampSave {
+                if number > lastStampSave, generation == stampDefinitionsGeneration {
                     lastStampSave = number
                     savedStampDefinitions = saved
                 }
@@ -2102,7 +2176,7 @@ final class RemoteLibraryState {
                     failure = Self.stampFailureMessage(for: error, fallback: String(localized: "スタンプの保存に失敗しました"))
                     if let failure, !isLockedOut { errorText = failure }
                 }
-                if !isLockedOut {
+                if !isLockedOut, generation == stampDefinitionsGeneration {
                     do {
                         _ = try await rereadStampDefinitions()
                     } catch RemoteClientError.libraryLocked {
@@ -2110,11 +2184,11 @@ final class RemoteLibraryState {
                     } catch {}   // 取れなければ `savedStampDefinitions` のまま戻す
                 }
             }
-            stampSavesInFlight -= 1
-            if stampSavesInFlight == 0 { stampDefinitions = savedStampDefinitions }
-            guard let failure, let applyTask else { return }
-            await applyTask.value
-            if errorText == nil, !isLockedOut { errorText = failure }
+            if generation == stampDefinitionsGeneration {
+                stampSavesInFlight -= 1
+                if stampSavesInFlight == 0 { stampDefinitions = savedStampDefinitions }
+            }
+            if let failure { await showAgain(failure, after: applyTasks) }
         }
     }
 
@@ -2123,12 +2197,11 @@ final class RemoteLibraryState {
         guard canEdit else { return }
         let trimmed = value.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return }
-        var defs = stampDefinitions
-        var fieldDefs = defs[field.dbColumn] ?? []
-        if !fieldDefs.contains(trimmed) {
-            fieldDefs.append(trimmed); defs[field.dbColumn] = fieldDefs
+        // 適用は、定義が取れるのを待たずに今の選択へ送る（定義を保存できなくても適用する）。
+        let applyTask = sendStamp(field: field, value: trimmed, clear: false)
+        editStampDefinitions(alongside: applyTask) { defs in
+            if defs[field.dbColumn]?.contains(trimmed) != true { defs[field.dbColumn, default: []].append(trimmed) }
         }
-        saveStampDefinitions(defs, alongside: { self.sendStamp(field: field, value: trimmed, clear: false) })
     }
 
     // MARK: - 4.2c-6b: リモート表紙/クロップ編集
@@ -2238,11 +2311,9 @@ final class RemoteLibraryState {
     /// スタンプ定義を削除 → サーバ PUT。ショートカット定義のみ除去（本メタは不変）。RW 必須。
     func deleteStampDefinition(field: StampField, value: String) {
         guard canEdit else { return }
-        var defs = stampDefinitions
-        if var fieldDefs = defs[field.dbColumn], let i = fieldDefs.firstIndex(of: value) {
-            fieldDefs.remove(at: i); defs[field.dbColumn] = fieldDefs
+        editStampDefinitions { defs in
+            if let i = defs[field.dbColumn]?.firstIndex(of: value) { defs[field.dbColumn]?.remove(at: i) }
         }
-        saveStampDefinitions(defs)
     }
 
     /// 混雑の後の取り直しの前の待ち（秒）。試験で差し替える。

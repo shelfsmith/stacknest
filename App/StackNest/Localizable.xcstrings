@@ -3346,6 +3346,16 @@
         }
       }
     },
+    "スタンプの一覧を読み込めていないため、保存できませんでした" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't save the stamps because the list hasn't loaded"
+          }
+        }
+      }
+    },
     "スタンプの保存に失敗しました" : {
       "localizations" : {
         "en" : {

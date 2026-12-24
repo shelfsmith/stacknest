@@ -789,8 +789,8 @@ final class RemoteLimitPresentationTests {
         await s.loadStampDefinitions()
         if deletes { s.deleteStampDefinition(field: field, value: "a") } else { s.addStampDefinition(field: field, value: "new") }
         #expect(shownDefinitions(s) == (deletes ? [] : ["a", "new"]))
-        // 施錠なら取り直せないので、保存の前の定義。
-        let expected = kind == "locked" ? ["a"] : ["a", "server"]
+        // 施錠なら、書庫を見る資格を失ったので空。
+        let expected = kind == "locked" ? nil : ["a", "server"]
         await waitFor { shownDefinitions(s) == expected }
         #expect(shownDefinitions(s) == expected)
         #expect(s.errorText == text)
@@ -826,6 +826,7 @@ final class RemoteLimitPresentationTests {
         let s = makeState([putStamps: [.init(status: 500)], stampRequest: [definitions("a")],
                            "POST /books/stamp": [RemoteRefusalStub.Reply(body: Data(#"{"updated":1}"#.utf8), hold: hold)],
                            "GET /books": [list(1)]])
+        await s.loadStampDefinitions()
         s.multiSelection = [1]
         s.addStampDefinition(field: StampField.allCases[0], value: "new")
         await waitFor { s.errorText != nil }
@@ -904,7 +905,7 @@ final class RemoteLimitPresentationTests {
         #expect(shownDefinitions(s) == ["a", "b"])
     }
 
-    @Test("定義の取り直しで施錠が分かったら、解錠の画面にして保存の前の定義に戻す")
+    @Test("定義の取り直しで施錠が分かったら、解錠の画面にして定義を空にする")
     func aLockFoundByTheStampRereadShowsTheUnlockForm() async {
         let s = makeState([putStamps: [.init(status: 500)], stampRequest: [definitions("a"), lockedReply]])
         s.libraryToken = "KEY"
@@ -913,7 +914,167 @@ final class RemoteLimitPresentationTests {
         await waitFor { s.stampSavesInFlight == 0 }
         #expect(isLockedOut(s))
         #expect(s.errorText == RemoteLibraryState.message(for: .libraryLocked))
+        #expect(s.stampDefinitions == [:])
+    }
+
+    private let stampsNotLoaded = "スタンプの一覧を読み込めていないため、保存できませんでした"
+    private func sentDefinitions() -> [String]? {
+        RemoteRefusalStub.lastBody(putStamps)
+            .flatMap { try? JSONDecoder().decode(StampDefinitionsDTO.self, from: $0) }?
+            .definitions[StampField.allCases[0].dbColumn]
+    }
+
+    @Test("定義の取り直しが一時の失敗なら、前の定義を残し、そのまま足せる", arguments: [
+        RemoteRefusalStub.Reply(status: 500), .init(failure: .notConnectedToInternet), .init(failure: .cancelled),
+        .init(body: Data("?".utf8)),
+    ])
+    func aFailedStampLoadKeepsTheDefinitions(_ reply: RemoteRefusalStub.Reply) async {
+        let s = makeState([putStamps: [definitions("a", "b")], stampRequest: [definitions("a"), reply]])
+        await s.loadStampDefinitions()
+        await s.loadStampDefinitions()
         #expect(shownDefinitions(s) == ["a"])
+        s.addStampDefinition(field: StampField.allCases[0], value: "b")
+        await waitFor { RemoteRefusalStub.count(putStamps) == 1 && s.stampSavesInFlight == 0 }
+        #expect(sentDefinitions() == ["a", "b"])
+        #expect(RemoteRefusalStub.count(stampRequest) == 2)
+    }
+
+    @Test("定義の取り直しで書庫を見る資格を失ったと分かったら、定義を空にする", arguments: lostAccessReplies)
+    func losingAccessClearsTheDefinitions(_ reply: RemoteRefusalStub.Reply) async {
+        let s = makeState([stampRequest: [definitions("a"), reply]])
+        await s.loadStampDefinitions()
+        await s.loadStampDefinitions()
+        #expect(s.stampDefinitions == [:])
+    }
+
+    @Test("施錠をほかの要求で知ったら定義を空にし、施錠の前に出した取得の答えも入れない")
+    func aLockSeenElsewhereClearsTheDefinitions() async {
+        let hold = RemoteRefusalStub.Hold()
+        var late = definitions("a")
+        late.hold = hold
+        let s = makeState([stampRequest: [definitions("a"), late]])
+        await s.loadStampDefinitions()
+        let loading = Task { await s.loadStampDefinitions() }
+        for await _ in hold.arrived { break }
+        s.invalidateLibraryToken()
+        #expect(s.stampDefinitions == [:])
+        hold.release()
+        await loading.value
+        #expect(s.stampDefinitions == [:])
+    }
+
+    @Test("保存の間に資格を失ったら、保存がどう終わっても、前の定義を画面に戻さない",
+          arguments: [200, 500], [false, true])
+    func aSaveEndingAfterLosingAccessRestoresNothing(_ status: Int, _ seenElsewhere: Bool) async {
+        let hold = RemoteRefusalStub.Hold()
+        var put = status == 200 ? definitions("a", "b") : .init(status: status)
+        put.hold = hold
+        let s = makeState([putStamps: [put], stampRequest: [definitions("a"), .init(status: 401), .init(status: 500)]])
+        await s.loadStampDefinitions()
+        s.addStampDefinition(field: StampField.allCases[0], value: "b")
+        for await _ in hold.arrived { break }
+        if seenElsewhere { s.invalidateLibraryToken() } else { await s.loadStampDefinitions() }
+        #expect(s.stampDefinitions == [:])
+        hold.release()
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(s.stampDefinitions == [:])
+        #expect(s.stampSavesInFlight == 0)
+    }
+
+    /// 定義が取れていない窓。`cleared` なら、一度取れた後に資格を失って空になった窓。
+    private func stateWithoutDefinitions(cleared: Bool, then reply: RemoteRefusalStub.Reply,
+                                         put: RemoteRefusalStub.Reply = .init(status: 500)) async -> RemoteLibraryState {
+        let first: [RemoteRefusalStub.Reply] = cleared ? [definitions("a"), .init(status: 401)] : [.init(status: 500)]
+        let s = makeState([putStamps: [put], stampRequest: first + [reply]])
+        for _ in first { await s.loadStampDefinitions() }
+        #expect(s.stampDefinitions == [:])
+        RemoteRefusalStub.reset([putStamps: [put], stampRequest: [reply]])
+        return s
+    }
+
+    @Test("定義が取れていなければ 1 回だけ取り直し、それも失敗なら保存せずに文を出す", arguments: [false, true], [false, true])
+    func stampsAreNotSavedBeforeTheyWereLoaded(_ cleared: Bool, _ deletes: Bool) async {
+        let field = StampField.allCases[0]
+        let s = await stateWithoutDefinitions(cleared: cleared, then: .init(status: 500))
+        if deletes { s.deleteStampDefinition(field: field, value: "a") } else { s.addStampDefinition(field: field, value: "b") }
+        await waitFor { s.errorText != nil }
+        #expect(s.errorText == stampsNotLoaded)
+        #expect(s.stampDefinitions == [:])
+        #expect(RemoteRefusalStub.count(stampRequest) == 1)
+        #expect(RemoteRefusalStub.count(putStamps) == 0)
+    }
+
+    @Test("定義が取れていないときの取り直しが成功したら、取れた定義に足し引きして保存する", arguments: [false, true], [false, true])
+    func stampsAreSavedAfterALateLoad(_ cleared: Bool, _ deletes: Bool) async {
+        let field = StampField.allCases[0], expected = deletes ? ["b"] : ["a", "b", "c"]
+        let s = await stateWithoutDefinitions(cleared: cleared, then: definitions("a", "b"),
+                                              put: .json(StampDefinitionsDTO(definitions: [field.dbColumn: expected])))
+        if deletes { s.deleteStampDefinition(field: field, value: "a") } else { s.addStampDefinition(field: field, value: "c") }
+        await waitFor { shownDefinitions(s) == expected && s.stampSavesInFlight == 0 }
+        #expect(shownDefinitions(s) == expected)
+        #expect(sentDefinitions() == expected)
+        #expect(RemoteRefusalStub.count(stampRequest) == 1)
+        #expect(s.errorText == nil)
+    }
+
+    @Test("取り直しの間に続けて足しても、取り直しは 1 回で、まとめて 1 回で保存し、どれも失わない")
+    func definitionsAddedDuringTheLateLoadAreAllSaved() async {
+        let field = StampField.allCases[0], hold = RemoteRefusalStub.Hold()
+        var late = definitions("a")
+        late.hold = hold
+        let s = makeState([putStamps: [definitions("a", "b", "c")], stampRequest: [late]])
+        s.addStampDefinition(field: field, value: "b")
+        await waitFor { RemoteRefusalStub.count(stampRequest) == 1 }
+        s.addStampDefinition(field: field, value: "c")
+        #expect(RemoteRefusalStub.count(putStamps) == 0)
+        hold.release()
+        await waitFor { RemoteRefusalStub.count(putStamps) > 0 && s.stampSavesInFlight == 0 }
+        #expect(sentDefinitions() == ["a", "b", "c"])
+        #expect(shownDefinitions(s) == ["a", "b", "c"])
+        #expect(RemoteRefusalStub.count(stampRequest) == 1)
+        #expect(RemoteRefusalStub.count(putStamps) == 1)
+    }
+
+    @Test("定義が取れていないときの取り直しで施錠が分かったら、文ではなく解錠の画面")
+    func aLockFoundByTheLateLoadShowsTheUnlockForm() async {
+        let s = makeState([stampRequest: [lockedReply]])
+        s.libraryToken = "KEY"
+        s.addStampDefinition(field: StampField.allCases[0], value: "b")
+        await waitFor { s.errorText != nil }
+        #expect(isLockedOut(s))
+        #expect(s.errorText == RemoteLibraryState.message(for: .libraryLocked))
+        #expect(RemoteRefusalStub.count(putStamps) == 0)
+    }
+
+    @Test("定義を取れず保存できなくても、選んだ本への適用は送り、その取り直しの後も文が残る")
+    func theStampIsAppliedEvenIfTheDefinitionsDoNotLoad() async {
+        let hold = RemoteRefusalStub.Hold()
+        let s = makeState([stampRequest: [.init(status: 500)],
+                           "POST /books/stamp": [RemoteRefusalStub.Reply(body: Data(#"{"updated":1}"#.utf8), hold: hold)],
+                           "GET /books": [list(1)]])
+        s.multiSelection = [1]
+        s.addStampDefinition(field: StampField.allCases[0], value: "b")
+        await waitFor { s.errorText != nil }
+        #expect(s.errorText == stampsNotLoaded)
+        hold.release()
+        await waitFor { !s.books.isEmpty }
+        await waitFor { s.errorText != nil }
+        #expect(s.books.map(\.id) == [1])
+        #expect(s.errorText == stampsNotLoaded)
+        #expect(RemoteRefusalStub.count("POST /books/stamp") == 1)
+        #expect(RemoteRefusalStub.count(putStamps) == 0)
+    }
+
+    @Test("定義が 1 つも無い書庫では、取り直さずに足せる")
+    func theFirstDefinitionCanBeAdded() async {
+        let s = makeState([putStamps: [definitions("a")], stampRequest: [.json(StampDefinitionsDTO(definitions: [:]))]])
+        await s.loadStampDefinitions()
+        s.addStampDefinition(field: StampField.allCases[0], value: "a")
+        #expect(shownDefinitions(s) == ["a"])
+        await waitFor { RemoteRefusalStub.count(putStamps) == 1 && s.stampSavesInFlight == 0 }
+        #expect(sentDefinitions() == ["a"])
+        #expect(shownDefinitions(s) == ["a"])
+        #expect(RemoteRefusalStub.count(stampRequest) == 1)
     }
 
     // MARK: 読んだ日
