@@ -440,9 +440,9 @@ struct RemoteLiveUpdateTests {
         #expect(await s.facetValues("author", upper) == [])
     }
 
-    /// 一時的でない失敗（施錠・鍵の失効・権限なし・書庫が閉じた、そのほか）では、どの列の前の値も出し続けない。
-    @Test(arguments: [LiveUpdateStub.Answer.locked, .status(401), .status(403), .status(404), .status(400)])
-    func aLastingFailureForgetsEveryColumn(_ answer: LiveUpdateStub.Answer) async {
+    /// 書庫を見る資格を失った失敗（施錠・鍵の失効・権限なし・書庫が閉じた）では、どの列の前の値も出し続けない。
+    @Test(arguments: [LiveUpdateStub.Answer.locked, .status(401), .status(403), .status(404)])
+    func losingAccessForgetsEveryColumn(_ answer: LiveUpdateStub.Answer) async {
         let s = makeState()
         #expect(await s.facetValues("author", []) == ["値 author"])
         #expect(await s.facetValues("series", []) == ["値 series"])
@@ -451,6 +451,28 @@ struct RemoteLiveUpdateTests {
         LiveUpdateStub.answerFacets(with: .status(500))
         #expect(await s.facetValues("author", []) == [])
         #expect(await s.facetValues("series", []) == [])
+    }
+
+    /// 1 つの列だけの一時的でない失敗では、その列の値だけを捨て、並行で取っているほかの列はそのまま使う。
+    @Test func aFailureOfOneColumnKeepsTheOthers() async {
+        let s = makeState()
+        #expect(await s.facetValues("author", []) == ["値 author"])
+        #expect(await s.facetValues("genre", []) == ["値 genre"])
+        let gate = DispatchSemaphore(value: 0)
+        LiveUpdateStub.holdFacets(until: gate)
+        let series = Task { await s.facetValues("series", []) }
+        await waitUntil { LiveUpdateStub.facetRequests == 3 }
+
+        LiveUpdateStub.holdFacets(until: nil)
+        LiveUpdateStub.answerFacets(with: .status(400))
+        #expect(await s.facetValues("author", []) == [])
+        gate.signal()
+        #expect(await series.value == ["値 series"])
+
+        LiveUpdateStub.answerFacets(with: .status(500))
+        #expect(await s.facetValues("author", []) == [])
+        #expect(await s.facetValues("genre", []) == ["値 genre"])
+        #expect(await s.facetValues("series", []) == ["値 series"])
     }
 
     /// 施錠をほかの要求で知ったときも、列の前の値を捨てる（鍵を持たずに開いた窓でも）。

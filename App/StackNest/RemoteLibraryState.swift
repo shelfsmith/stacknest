@@ -2121,7 +2121,8 @@ final class RemoteLibraryState {
     /// 共有ファセット pane の facetValues クロージャ用。サーバが混み合っていたら、伝えられた秒数の後に 1 回だけ
     /// 取り直す。それでも取れない・ほかの失敗・待つ間の取り消しでは、同じ条件で最後に取れた値を返す
     /// （ほかの端末の編集のたびに取り直すので、一時的な失敗で列を空にしない）。無ければ空。
-    /// 一時的でない失敗（施錠・権限なしなど）では、全部の列の前の値を捨てて空にする。
+    /// 書庫を見る資格を失った失敗（施錠・権限なしなど）では全部の列の、ほかの一時的でない失敗ではこの列の
+    /// 前の値を捨てて空にする。
     func facetValues(_ columnSQL: String, _ upper: [(String, String)]) async -> [String] {
         let (scope, scopeId, recentDays) = scopeParams()
         let filter = filterState
@@ -2142,8 +2143,13 @@ final class RemoteLibraryState {
             lastFacetValues[columnSQL] = (condition, values)
             return values
         } catch {
-            guard Self.isTransientFailure(error) else {
+            if Self.lostLibraryAccess(error) {
                 forgetFacetValues()
+                return []
+            }
+            guard Self.isTransientFailure(error) else {
+                // この列だけの失敗（応答が大きすぎるなど）かもしれないので、ほかの列には触らない。
+                lastFacetValues[columnSQL] = nil
                 return []
             }
             guard let last = lastFacetValues[columnSQL], last.condition == condition else { return [] }
