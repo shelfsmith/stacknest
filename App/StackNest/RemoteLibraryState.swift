@@ -703,7 +703,7 @@ final class RemoteLibraryState {
     func invalidateLibraryToken() {
         // 施錠の 403 が来たなら書庫は施錠されている。鍵を持たずに開いた窓（別の場所で施錠された）でも付け替える。
         lockIsSet = true
-        lastFacetValues = [:]
+        forgetFacetValues()
         guard libraryToken != nil else { return }
         libraryToken = nil
         locked = true
@@ -998,12 +998,9 @@ final class RemoteLibraryState {
             detail = fetched
         } catch {
             guard selection == id else { return }
-            // 本が無くなったときは空にする。一時的な失敗・取り消しでは、選んだ本の詳細なら残す。
-            if case RemoteClientError.notFound = error {
-                detail = nil
-            } else if detail?.id != id {
-                detail = nil
-            }
+            // 一時的な失敗・取り消しでは、選んだ本の詳細なら残す。ほかの失敗（本が無い・施錠・権限なしなど）では空にする。
+            if Self.isTransientFailure(error), detail?.id == id { return }
+            detail = nil
         }
     }
 
@@ -1668,6 +1665,7 @@ final class RemoteLibraryState {
             lockStateNeedsRefetch = false
             guard let libraries = try? await client.listLibraries(),
                   let entry = libraries.first(where: { $0.id == libraryUUID }) else { return }
+            if entry.locked, !lockIsSet { forgetFacetValues() }
             lockIsSet = entry.locked
         } while lockStateNeedsRefetch
     }
@@ -2131,6 +2129,7 @@ final class RemoteLibraryState {
         let query = acceptedSearchQuery.isEmpty ? nil : acceptedSearchQuery
         let condition = FacetCondition(scope: scope, scopeId: scopeId, recentDays: recentDays, filter: filter,
                                        upper: upper.map { [$0.0, $0.1] }, query: query)
+        let generation = facetValuesGeneration
         do {
             let values = try await retryingOnceWhenBusy {
                 try await client.facetValues(
@@ -2138,11 +2137,13 @@ final class RemoteLibraryState {
                     filter: filter, browse: upper.map { BrowseConstraint(column: $0.0, value: $0.1) },
                     q: query, libraryToken: libraryToken)
             }
+            // 待つ間に捨てられていたら（施錠など）、その前に出した要求の値は覚えず、画面にも出さない。
+            guard generation == facetValuesGeneration else { return [] }
             lastFacetValues[columnSQL] = (condition, values)
             return values
         } catch {
-            guard Self.isTransientFacetFailure(error) else {
-                lastFacetValues = [:]
+            guard Self.isTransientFailure(error) else {
+                forgetFacetValues()
                 return []
             }
             guard let last = lastFacetValues[columnSQL], last.condition == condition else { return [] }
@@ -2150,8 +2151,9 @@ final class RemoteLibraryState {
         }
     }
 
-    /// 前の値を出し続けてよい、一時的な失敗か。知らない失敗は false（施錠・権限なしの後に前の値を見せない）。
-    private static func isTransientFacetFailure(_ error: any Error) -> Bool {
+    /// 前の内容（列の値・詳細）を出し続けてよい、一時的な失敗か。
+    /// 知らない失敗は false（施錠・権限なしの後に前の内容を見せない）。
+    private static func isTransientFailure(_ error: any Error) -> Bool {
         if error is CancellationError { return true }
         switch error as? RemoteClientError {
         case .offline, .timeout, .server, .limited, .cancelled: return true
@@ -2170,6 +2172,14 @@ final class RemoteLibraryState {
     }
     /// 列ごとに、最後に取れた値とその条件を 1 つだけ覚える。
     @ObservationIgnored private var lastFacetValues: [String: (condition: FacetCondition, values: [String])] = [:]
+    /// `lastFacetValues` を捨てるたびに進む。捨てる前に出した要求の値を見分ける。
+    @ObservationIgnored private var facetValuesGeneration = 0
+
+    /// 覚えた列の値を、全部の列で捨てる。
+    private func forgetFacetValues() {
+        lastFacetValues = [:]
+        facetValuesGeneration &+= 1
+    }
 
     /// ほかの端末の編集をまとめて反映した回数。`facetRefreshKey` に入れて、列ブラウザの値を取り直させる。
     private(set) var facetLiveVersion = 0
@@ -3477,7 +3487,8 @@ final class RemoteLibraryState {
             // 完了時の structureChanged は別途届き reload を誘発する（表紙更新）。progress/finished 自体は
             // reload を誘発しない（進捗 UI のみ）。
         }
-        scheduleLiveFlush()
+        // 予約を立てないイベント（保守の進み具合・接続）で、走っている反映を取り消さない。
+        if hasPendingLiveEvents { scheduleLiveFlush() }
     }
 
     private var pendingLiveReload = false
@@ -3514,12 +3525,12 @@ final class RemoteLibraryState {
         pendingLiveStampReload = false
         pendingLiveSelectionRefresh = nil
         if doReload {
-            facetLiveVersion &+= 1
             await liveReload()   // .structureChanged/.bookChanged 反映も位置保持
             if Task.isCancelled {
                 restorePendingLiveEvents(reload: true, selection: sel, stamps: doStamps)
                 return
             }
+            facetLiveVersion &+= 1   // 取り消された反映では進めない（やり直しの分と二重に列を取り直さない）
         }
         if let sel, selection == sel {
             await selectBook(sel)
