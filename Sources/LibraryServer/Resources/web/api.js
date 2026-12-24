@@ -3,7 +3,7 @@
 // デバイストークンは localStorage（端末永続）、ライブラリトークンは sessionStorage（タブ寿命）。
 
 import { LANG, t } from "./i18n.js";
-import { purgeLockedPages } from "./idb.js";
+import { deleteLibraryPages, retryPageRemovals } from "./idb.js";
 import { registerResetHook, resetSession } from "./session-reset.js";
 
 const TOKEN_KEY = "stacknest.token";
@@ -85,6 +85,12 @@ registerResetHook(invalidateSessionToken);
 export function libToken(uuid) { return sessionStorage.getItem(`stacknest.libtoken.${uuid}`); }
 export function saveLibToken(uuid, t) { sessionStorage.setItem(`stacknest.libtoken.${uuid}`, t); }
 
+// 施錠の印のある 403 を受けた書庫（このタブの間だけ覚える）。
+const lockedLibraries = new Set();
+registerResetHook(() => lockedLibraries.clear());
+/// ページと表紙の要求でブラウザの HTTP キャッシュを使わない書庫か。鍵がある書庫と、施錠の印のある 403 を受けた書庫。
+function bypassesHTTPCache(uuid) { return !!libToken(uuid) || lockedLibraries.has(uuid); }
+
 /// 401 はセッションを片付けてペアリング画面へ飛ばす際に投げる番兵エラー。
 export class UnauthorizedError extends Error {
     constructor() { super("unauthorized"); this.name = "UnauthorizedError"; }
@@ -100,10 +106,13 @@ export function isLockedResponse(res) {
     return res.status === 403 && res.headers?.get("X-Library-Locked") === "1";
 }
 
+/// Removes the saved pages of a library. A failure is noted by deleteLibraryPages and tried again later.
+function dropPages(uuid) { return deleteLibraryPages(uuid).catch(() => {}); }
+
 /// 認証付き fetch。`/api/v1` を自動付与し Bearer / X-Library-Token を載せる。
 /// 401 は UnauthorizedError、fetch 自体の失敗は NetworkError を投げる（signal による中断は AbortError のまま）。
 /// 403 は Response をそのまま返す（施錠かどうかは isLockedResponse、Error なら locked で見る）。施錠の印
-/// （`X-Library-Locked: 1`）が付いていれば、使えなくなった書庫の鍵とその書庫の保存済みのページを先に捨てる。
+/// （`X-Library-Locked: 1`）が付いていれば、使えなくなった書庫の鍵とその書庫の保存済みのページを先に全部捨てる。
 /// G55: `Accept-Language` に画面の言語（i18n.js の LANG）を載せ、`?lang=` で上書きしたときも
 /// サーバのエラー文が画面と同じ言語になるようにする（呼び出し側が明示したものは優先）。
 export async function api(path, { libraryUUID, ...options } = {}) {
@@ -130,12 +139,15 @@ export async function api(path, { libraryUUID, ...options } = {}) {
             : {});
         throw new UnauthorizedError();
     }
-    // The library refused the key this request carried. A key stored since then (unlocked again
-    // while the reply was on its way) is kept.
-    if (isLockedResponse(res) && sentLibToken
-        && libToken(libraryUUID) === sentLibToken) {
-        sessionStorage.removeItem(`stacknest.libtoken.${libraryUUID}`);
-        purgeLockedPages((uuid) => uuid !== libraryUUID).catch(() => {});   // not awaited
+    if (libraryUUID && isLockedResponse(res)) lockedLibraries.add(libraryUUID);
+    // The library is locked: drop the key this request carried and every saved page of the library
+    // (also when no key was sent). If the stored key has changed since the request was sent, nothing
+    // is dropped.
+    if (libraryUUID && isLockedResponse(res) && libToken(libraryUUID) === sentLibToken) {
+        if (sentLibToken) sessionStorage.removeItem(`stacknest.libtoken.${libraryUUID}`);
+        // Neither is awaited. The first is for removals that failed earlier.
+        retryPageRemovals();
+        dropPages(libraryUUID);
     }
     return res;
 }
@@ -235,9 +247,9 @@ export async function fetchPageBlob(uuid, bookId, apiIndex, maxw, signal, versio
     const q = pageQuery(maxw, version);
     const opts = { libraryUUID: uuid, signal };
     if (!version) opts.cache = "reload";   // 版不明フォールバック: 今日の URL 形のまま HTTP キャッシュだけ避ける
-    // 施錠した書庫のページはブラウザの HTTP キャッシュに残さない（版の有無より優先）。
+    // 施錠した書庫のページはブラウザの HTTP キャッシュに残さず、そこから読みもしない（版の有無より優先）。
     // 要求の側の指定なので、応答の no-store（版の食い違いの合図）の読み取りとはぶつからない。
-    if (libToken(uuid)) opts.cache = "no-store";
+    if (bypassesHTTPCache(uuid)) opts.cache = "no-store";
     const res = await api(`/libraries/${encodeURIComponent(uuid)}/books/${bookId}/pages/${apiIndex}${q}`, opts);
     if (!res.ok) throw await responseError(res);
     const noStore = (res.headers.get("cache-control") || "").toLowerCase().includes("no-store");
@@ -245,13 +257,13 @@ export async function fetchPageBlob(uuid, bookId, apiIndex, maxw, signal, versio
 }
 
 /// 表紙を取得する。鍵は api() がヘッダ（Authorization・X-Library-Token）で送り、URL には載せない。
-/// `?maxw=`・`?v=` は HTTP キャッシュのキー。施錠した書庫は `cache: "no-store"`（HTTP キャッシュに残さない）。
+/// `?maxw=`・`?v=` は HTTP キャッシュのキー。施錠した書庫は `cache: "no-store"`（HTTP キャッシュを使わない）。
 /// 戻り値は `{ blob, noStore }`（noStore は応答の `Cache-Control: no-store`＝版の食い違い。
 /// 呼び出し側はメモリのキャッシュに入れない）。!ok は status 付き Error。
 export async function fetchCoverBlob(uuid, bookId, { maxw, version, signal } = {}) {
     const q = pageQuery(maxw, version);
     const opts = { libraryUUID: uuid, signal };
-    if (libToken(uuid)) opts.cache = "no-store";
+    if (bypassesHTTPCache(uuid)) opts.cache = "no-store";
     const res = await api(`/libraries/${encodeURIComponent(uuid)}/books/${bookId}/cover${q}`, opts);
     if (!res.ok) throw await responseError(res);
     const noStore = (res.headers.get("cache-control") || "").toLowerCase().includes("no-store");
@@ -323,7 +335,7 @@ export function fetchFacet(uuid, field, { browse = [], q = "" } = {}) {
     return apiJSON(path, { libraryUUID: uuid });
 }
 
-/// ロック庫の解錠。成功で libraryToken を sessionStorage に保存する。
+/// ロック庫の解錠。成功で libraryToken を sessionStorage に保存し、その書庫の保存済みのページを捨てる。
 /// 認証失敗（パスワード違い）は false を返す。
 export async function unlockLibrary(uuid, password) {
     const res = await api(`/libraries/${encodeURIComponent(uuid)}/unlock`, {
@@ -340,6 +352,7 @@ export async function unlockLibrary(uuid, password) {
     const json = await res.json();
     if (json && typeof json.libraryToken === "string") {
         saveLibToken(uuid, json.libraryToken);
+        dropPages(uuid);   // not awaited
         return true;
     }
     return false;

@@ -52,56 +52,81 @@ export async function getPage(key) {
         return rec.blob;
     } catch { return null; }
 }
-/// locked: the page belongs to a library opened with a library token. Such pages are
-/// dropped when leaving the reader, on page hide and at startup (see purgeLockedPages).
+/// Pages of a library opened with a library token are not saved here (see memoryStore in prefetch.js).
 /// stillWanted is asked right before the write (after the database is open); false skips it.
-export async function putPage(key, book, blob, { locked = false } = {}, stillWanted = () => true) {
+export async function putPage(key, book, blob, stillWanted = () => true) {
     try {
         const db = await openDB();
         if (!stillWanted()) return;
-        await reqP(tx(db, "readwrite").put({ key, book, blob, bytes: blob.size, atime: Date.now(), locked: !!locked }));
+        await reqP(tx(db, "readwrite").put({ key, book, blob, bytes: blob.size, atime: Date.now() }));
     } catch {}
 }
-/// The library uuid of a cacheKey (its first field).
-export function uuidOfKey(key) {
-    const s = String(key);
-    const i = s.indexOf("|");
-    return i < 0 ? s : s.slice(0, i);
+/// Runs work(store) in one readwrite transaction and resolves once it has completed; rejects if it did not.
+async function inTransaction(work) {
+    const db = await openDB();
+    await new Promise((resolve, reject) => {
+        const t = db.transaction(STORE, "readwrite");
+        t.oncomplete = () => resolve();
+        t.onabort = () => reject(t.error);
+        t.onerror = () => reject(t.error);
+        work(t.objectStore(STORE));
+    });
 }
-/// Removes marked pages whose library is not kept by keep(uuid). Returns the number removed.
-export async function purgeLockedPages(keep) {
-    try {
-        const db = await openDB();
-        let removed = 0;
-        await new Promise((res) => {
-            const cur = tx(db, "readwrite").openCursor();
-            cur.onsuccess = () => {
-                const c = cur.result;
-                if (!c) return res();
-                const rec = c.value;
-                if (rec && rec.locked === true && !keep(uuidOfKey(rec.key))) { c.delete(); removed++; }
-                c.continue();
-            };
-            cur.onerror = () => res();
-        });
-        return removed;
-    } catch { return 0; }
+/// Removes the marked pages (locked: true). Returns the number removed; rejects if it failed.
+export async function purgeLockedPages() {
+    let removed = 0;
+    await inTransaction((store) => {
+        const cur = store.openCursor();
+        cur.onsuccess = () => {
+            const c = cur.result;
+            if (!c) return;
+            if (c.value.locked === true) { c.delete(); removed++; }
+            c.continue();
+        };
+    });
+    return removed;
 }
-/// Removes the marked pages of one book (unmarked pages of the book stay).
-export async function deleteLockedBook(uuid, bookId) {
+
+// Ids of the libraries whose pages are still to be removed: noted before a removal starts and taken
+// off when it completes, so one that failed or was cut short is done later (retryPageRemovals).
+const PAGE_REMOVALS_KEY = "stacknest.pageRemovals";
+function pageRemovals() {
     try {
-        const db = await openDB();
-        await new Promise((res) => {
-            const cur = tx(db, "readwrite").index("byBook").openCursor(IDBKeyRange.only(`${uuid}|${bookId}`));
-            cur.onsuccess = () => {
-                const c = cur.result;
-                if (!c) return res();
-                if (c.value && c.value.locked === true) c.delete();
-                c.continue();
-            };
-            cur.onerror = () => res();
-        });
+        const list = JSON.parse(localStorage.getItem(PAGE_REMOVALS_KEY) || "[]");
+        return Array.isArray(list) ? list.filter((u) => typeof u === "string") : [];
+    } catch { return []; }
+}
+function setPageRemovals(list) {
+    try {
+        if (list.length > 0) localStorage.setItem(PAGE_REMOVALS_KEY, JSON.stringify(list));
+        else localStorage.removeItem(PAGE_REMOVALS_KEY);
     } catch {}
+}
+
+const libraryDeletions = new Map();   // uuid -> how often deleteLibraryPages was called
+/// Advances each time the pages of the library are dropped. A page requested before that is not
+/// saved after it (prefetch.js compares the count).
+export function libraryDeletionCount(uuid) { return libraryDeletions.get(uuid) ?? 0; }
+/// Removes every page of one library, marked or not. Rejects if it failed; it is then tried again
+/// by retryPageRemovals().
+export async function deleteLibraryPages(uuid) {
+    const count = libraryDeletionCount(uuid) + 1;
+    libraryDeletions.set(uuid, count);
+    setPageRemovals([...new Set([...pageRemovals(), uuid])]);
+    // Every key of the library starts with "<uuid>|" (cacheKey).
+    await inTransaction((store) => store.delete(IDBKeyRange.bound(`${uuid}|`, `${uuid}|\uffff`)));
+    // A later call for the same library takes the id off itself.
+    if (libraryDeletionCount(uuid) === count) setPageRemovals(pageRemovals().filter((u) => u !== uuid));
+}
+/// Tries the removals again that did not complete. Never rejects.
+export async function retryPageRemovals() {
+    await Promise.allSettled(pageRemovals().map((uuid) => deleteLibraryPages(uuid)));
+}
+/// The cleanup at startup. Each step runs even if the one before it failed. Never rejects.
+export async function cleanUpSavedPages() {
+    await migrateUnmarkedCacheOnce();
+    try { await purgeLockedPages(); } catch {}
+    await retryPageRemovals();
 }
 const PAGE_CACHE_MARKED_KEY = "stacknest.pageCacheMarked";
 /// Pages saved before the mark existed cannot be told apart, so the cache is cleared once.
@@ -115,16 +140,10 @@ export async function migrateUnmarkedCacheOnce(storage = globalThis.localStorage
     try { storage.setItem(PAGE_CACHE_MARKED_KEY, "1"); } catch {}
     return true;
 }
-/// Clears every page and resolves once the transaction has completed; rejects if it did not.
+/// Clears every page, and with them the removals still to do. Rejects if it failed.
 async function clearStore() {
-    const db = await openDB();
-    await new Promise((resolve, reject) => {
-        const t = db.transaction(STORE, "readwrite");
-        t.oncomplete = () => resolve();
-        t.onabort = () => reject(t.error);
-        t.onerror = () => reject(t.error);
-        t.objectStore(STORE).clear();
-    });
+    await inTransaction((store) => store.clear());
+    setPageRemovals([]);
 }
 export async function totalBytes() {
     try {
@@ -168,7 +187,7 @@ export async function deleteBook(book) {
     } catch {}
 }
 export async function clearAll() {
-    try { const db = await openDB(); await reqP(tx(db, "readwrite").clear()); } catch {}
+    try { await clearStore(); } catch {}
 }
 export async function deletePage(key) {
     try { const db = await openDB(); await reqP(tx(db, "readwrite").delete(key)); } catch {}

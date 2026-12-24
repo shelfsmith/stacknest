@@ -49,6 +49,7 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 - If the library turns out to be locked while you are reading or loading more of the list, the unlock form now appears.
 - When the server refuses pairing, a message now says so (before, it was treated as if the token or link were wrong). On a device that isn't paired yet, you can try again.
 - A loading error that arrives after you close a book no longer changes the screen you are looking at.
+- Pages of books in a locked library are no longer saved on the device. Only the pages around the one you are reading are kept in memory, while the book is open. Even when "Full Prefetch (Tier 3)" is on in the reader settings, only nearby pages are loaded ahead in a locked library. If you leave while a page is loading and come back, that page is loaded again.
 
 **CLI and MCP**
 

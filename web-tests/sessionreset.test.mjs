@@ -29,7 +29,7 @@ globalThis.location = {
 
 const reset = await import("../Sources/LibraryServer/Resources/web/session-reset.js");
 const api = await import("../Sources/LibraryServer/Resources/web/api.js");
-const { PrefetchEngine } = await import("../Sources/LibraryServer/Resources/web/prefetch.js");
+const { PrefetchEngine, idbStore } = await import("../Sources/LibraryServer/Resources/web/prefetch.js");
 
 let clearAllCount = 0;
 reset.__setClearAllForTesting(async () => { clearAllCount += 1; });
@@ -61,6 +61,34 @@ test("resetRemovesCredentialsAndCache", async () => {
     assert.equal(clearAllCount, 1);
     assert.deepEqual(locCalls.replace, ["#/pair"]);
     assert.equal(locCalls.reload, 1);
+});
+
+test("resetForgetsThePageRemovalsToDo", async () => {
+    const idb = await import("../Sources/LibraryServer/Resources/web/idb.js");
+    globalThis.indexedDB = {
+        open: () => {
+            const r = {};
+            queueMicrotask(() => {
+                r.result = {
+                    transaction: () => {
+                        const t = {};
+                        t.objectStore = () => ({ clear: () => { setTimeout(() => t.oncomplete(), 0); return {}; } });
+                        return t;
+                    },
+                };
+                r.onsuccess();
+            });
+            return r;
+        },
+    };
+    localStorage.setItem("stacknest.pageRemovals", '["A"]');
+    reset.__setClearAllForTesting(idb.clearAll);
+    try { await reset.resetSession(); }
+    finally {
+        reset.__setClearAllForTesting(async () => { clearAllCount += 1; });
+        delete globalThis.indexedDB;
+    }
+    assert.equal(localStorage.getItem("stacknest.pageRemovals"), null);
 });
 
 test("resetNavigatesWithoutReloadWhenAsked", async () => {
@@ -147,7 +175,7 @@ function makeEngine(fetchPageBlob, puts) {
     return new PrefetchEngine({
         uuid: "U", bookId: 1, pageCount: 10, maxw: 800, book: "U|1", version: "v1",
         tier3Enabled: false, cacheLimitBytes: 1e9, fetchPageBlob,
-        putPage: async (key) => { puts.push(key); },
+        store: { ...idbStore, put: async (key) => { puts.push(key); } },
     });
 }
 
@@ -242,9 +270,12 @@ test("prefetchPumpStopsLookingUpAfterStop", async () => {
         uuid: "U", bookId: 1, pageCount: 10, maxw: 800, book: "U|1", version: "v1",
         tier3Enabled: false, cacheLimitBytes: 1e9,
         fetchPageBlob: async () => { fetches += 1; return { blob: "B", noStore: false }; },
-        putPage: async (key) => { puts.push(key); },
-        // The first cache lookup is still pending when stop() is called.
-        getPage: async () => { lookups += 1; engine.stop(); return null; },
+        store: {
+            ...idbStore,
+            put: async (key) => { puts.push(key); },
+            // The first cache lookup is still pending when stop() is called.
+            get: async () => { lookups += 1; engine.stop(); return null; },
+        },
     });
     engine.current = 0;
     engine._recompute();

@@ -3,8 +3,8 @@
 // Task R4。
 
 import { fetchManifest, fetchPageBlob, postProgress, postDirection, postPageLayout, fetchAdjacent, libToken, UnauthorizedError, NetworkError } from "./api.js";
-import { deleteBook, deleteLockedBook, clearAll, purgeExpired } from "./idb.js";
-import { PrefetchEngine } from "./prefetch.js";
+import { deleteBook, clearAll, purgeExpired } from "./idb.js";
+import { PrefetchEngine, idbStore, memoryStore } from "./prefetch.js";
 import { readerPrefs, setReaderPref } from "./prefs.js";
 import { spring } from "./anim.js";
 import { t } from "./i18n.js";
@@ -220,12 +220,14 @@ export async function renderReader(uuid, bookId, query, deps) {
     // 3. PrefetchEngine 構築
     purgeExpired();   // 7日以上アクセスの無いページキャッシュを掃除（await 不要・best-effort）
     const prefs = readerPrefs();
-    // Pages of a library opened with a library token are marked and dropped on leaving.
+    // Pages of a library opened with a library token are kept in memory, only while the reader is open.
     const locked = !!libToken(uuid);
+    const store = locked ? memoryStore() : idbStore;
     const engine = new PrefetchEngine({
         uuid, bookId, pageCount, maxw, book,
         version,
         locked,
+        store,
         tier3Enabled: prefs.tier3Enabled,
         cacheLimitBytes: prefs.cacheLimitBytes,
         fetchPageBlob,
@@ -504,12 +506,8 @@ export async function renderReader(uuid, bookId, query, deps) {
     async function show(apiIndex) {
         const my = ++renderToken;
         cur = Math.max(0, Math.min(pageCount - 1, apiIndex));
-        // Still in use after pagehide without a pageshow from the back/forward cache: the pages would
-        // no longer load, so resume here. Never while the document is hidden.
-        if (engine.suspended && !document.hidden) {
-            engine.resume();
-            loadingWhenHidden = false;
-        }
+        // Still in use after pagehide without a pageshow: failures are reported as usual again.
+        if (!document.hidden) away = false;
 
         // G17 Pack C: 進行中のドラッグ/リリーススプリングがあれば破棄する
         // （キーボード/スライダー/タップが drag と競合した場合の防御。通常のドラッグ
@@ -531,6 +529,8 @@ export async function renderReader(uuid, bookId, query, deps) {
         try {
             made = await decodeAll(indices);
         } catch (e) {
+            // 施錠した本で隠れている間の失敗: 画面を動かさず、読み込み中のまま残す（戻ったときに onReturn が読み直す）。
+            if (my === renderToken && locked && (away || document.hidden)) return;
             if (my === renderToken) loadingEl.classList.add("hidden");
             if (my !== renderToken || superseded()) return; // 古い描画・閉じた後の失敗は捨てる
             if (e && e.status === 404) {
@@ -917,36 +917,35 @@ export async function renderReader(uuid, bookId, query, deps) {
     document.addEventListener("keydown", onKeyDown);
 
     // 15. visibilitychange / pagehide で progress flush
+    let away = document.hidden;   // hidden or left (pagehide), and not back yet
     function onVisibilityChange() {
         if (document.hidden) {
+            away = true;
             flushProgress(cur);
             // G17 Pack C review: pointerup/pointercancel が来ないまま非表示になった場合の安全網
             // （進行中ドラッグが mid-transform で残り、次入力まで新規ドラッグがブロックされるのを防ぐ）。
             cancelActiveDrag();
+        } else {
+            onReturn();
         }
     }
-    let loadingWhenHidden = false;   // a page was still loading at pagehide (locked libraries)
     function onPageHide() {
+        away = true;
         flushProgress(cur);
-        // The reader stays alive here (the page may come back from the back/forward cache),
-        // so only the marked pages are dropped; they are fetched again if needed.
-        // Suspend first: nothing fetched so far may be saved after the pages are dropped.
-        if (locked) {
-            loadingWhenHidden = loadingWhenHidden || !loadingEl.classList.contains("hidden");
-            engine.suspend();
-            deleteLockedBook(uuid, bookId).catch(() => {});
-        }
     }
-    // Back from the back/forward cache: save and prefetch again. A page that was still loading when
-    // the reader was hidden was aborted, so it is loaded again; otherwise the shown page is kept.
-    function onPageShow(e) {
-        if (!locked || !e.persisted) return;
-        engine.resume();
-        if (loadingWhenHidden) { loadingWhenHidden = false; show(cur); } else { engine.setCurrentPage(cur); }
+    // Back after being hidden or left, whichever of pageshow and visibilitychange comes first. The
+    // browser may have cut the connection of a page that was still loading, and that failure may
+    // arrive before or after this, so the page is requested again (libraries with a lock only).
+    function onReturn() {
+        if (!away || document.hidden) return;
+        away = false;
+        if (!locked || loadingEl.classList.contains("hidden")) return;
+        engine.dropRequests();
+        show(cur);
     }
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("pagehide", onPageHide);
-    window.addEventListener("pageshow", onPageShow);
+    window.addEventListener("pageshow", onReturn);
 
     // 16. teardown（冪等。torn ガードで本体は 1 回だけ実行）
     let torn = false;
@@ -960,14 +959,11 @@ export async function renderReader(uuid, bookId, query, deps) {
         document.removeEventListener("keydown", onKeyDown);
         document.removeEventListener("visibilitychange", onVisibilityChange);
         window.removeEventListener("pagehide", onPageHide);
-        window.removeEventListener("pageshow", onPageShow);
+        window.removeEventListener("pageshow", onReturn);
         window.removeEventListener("hashchange", onHashChange);
         flushProgress(cur);          // 単一の flush ポイント（I2）
-        if (prefs.clearCacheOnExit) {
-            deleteBook(book).catch(() => {});
-        } else if (locked) {
-            deleteLockedBook(uuid, bookId).catch(() => {});
-        }
+        // 施錠した本のページは IndexedDB に無い（メモリの分は engine.stop() が捨てる）。
+        if (prefs.clearCacheOnExit && !locked) deleteBook(book).catch(() => {});
         readerEl.remove();
         document.documentElement.classList.remove("sn-scroll-lock");
         if (activeReaderTeardown === teardown) activeReaderTeardown = null;
@@ -1141,6 +1137,7 @@ export async function renderReader(uuid, bookId, query, deps) {
             text: t("今すぐキャッシュを消去"),
             onClick: async () => {
                 await clearAll();
+                await store.clear();   // the pages in memory, when this library has a lock
                 toast(t("キャッシュを消去しました"));
             },
         });

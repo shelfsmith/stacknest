@@ -16,7 +16,7 @@
 // フェッチ引数を検証する。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PrefetchEngine } from "../Sources/LibraryServer/Resources/web/prefetch.js";
+import { PrefetchEngine, idbStore } from "../Sources/LibraryServer/Resources/web/prefetch.js";
 
 function makeCtx(opts = {}) {
     const calls = [];
@@ -40,7 +40,7 @@ function makeCtx(opts = {}) {
         },
         // review follow-up Finding 1 のテスト容易化フック: 実 IndexedDB を経由せず
         // 「putPage が呼ばれたか」を直接観測する。
-        putPage: async (key, book, blob) => { putCalls.push({ key, book, blob }); },
+        store: { ...idbStore, put: async (key, book, blob) => { putCalls.push({ key, book, blob }); } },
     };
     return { ctx, calls, putCalls };
 }
