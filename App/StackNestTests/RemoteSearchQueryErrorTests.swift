@@ -681,6 +681,71 @@ struct RemoteSearchQueryErrorTests {
         #expect(s.books.map(\.id) == Array(1...200))
     }
 
+    @Test("追い越された古い取り直しが返らなくても、新しい一覧の続きを読める")
+    func anOvertakenReloadDoesNotBlockLoadingMore() async {
+        let s = await infiniteStateWithFirstChunk()
+        s.query = "/cd/"
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gate = gate
+        let before = G76RemoteSearchStub.queries.count
+        let overtaken = Task { await s.reload() }
+        await waitForRequests(before + 1)
+        G76RemoteSearchStub.gate = nil
+        s.query = "/ef/"
+        await s.reload()
+        await s.loadMore()
+        #expect(s.books.map(\.id) == Array(1...200))
+        #expect(s.page == 2)
+        gate.signal()
+        await overtaken.value
+        #expect(s.books.map(\.id) == Array(1...200))
+        #expect(Set(s.books.map(\.title)) == [title("/ef/")])
+        #expect(s.page == 2)
+    }
+
+    @Test("一覧を残す取り直しの間に断った続きの読み込みは、取れた後に 1 回だけ自動で始まる")
+    func aRefusedLoadMoreRunsAfterAReloadThatKeepsTheList() async {
+        let s = await infiniteStateWithFirstChunk()
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gate = gate
+        let before = G76RemoteSearchStub.queries.count
+        let pending = Task { await s.reload(clearFirst: false) }
+        await waitForRequests(before + 1)
+        G76RemoteSearchStub.gate = nil
+        await s.loadMore()
+        #expect(s.books.count == 100)
+        #expect(G76RemoteSearchStub.queries.count == before + 1)
+        gate.signal()
+        await pending.value
+        for _ in 0..<400 where s.books.count < 200 {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(s.books.map(\.id) == Array(1...200))
+        #expect(s.page == 2)
+        #expect(G76RemoteSearchStub.queries.count == before + 2)
+    }
+
+    @Test("先に空にする取り直しの後は、断った続きの読み込みを自動で始めない")
+    func aReloadThatClearsTheListDoesNotLoadTheSecondPage() async {
+        let s = await infiniteStateWithFirstChunk()
+        s.query = "plain"
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gate = gate
+        let before = G76RemoteSearchStub.queries.count
+        let pending = Task { await s.reload() }
+        await waitForRequests(before + 1)
+        G76RemoteSearchStub.gate = nil
+        await s.loadMore()
+        gate.signal()
+        await pending.value
+        #expect(s.books.map(\.id) == Array(1...100))
+        #expect(G76RemoteSearchStub.queries.count == before + 1)
+        // 自動の読み込みが始まっていれば、これは断られるか 3 ページ目を取るので、200 冊にならない。
+        await s.loadMore()
+        #expect(s.books.map(\.id) == Array(1...200))
+        #expect(G76RemoteSearchStub.queries.count == before + 2)
+    }
+
     /// ページ表示（500 冊・100 冊ずつ）の 3 ページ目で `/cd/` の検索を始め、1 ページ目の応答だけを止めた状態。
     private func pagedStateDuringARegexReload() async -> (RemoteLibraryState, Task<Void, Never>, DispatchSemaphore) {
         let s = makeState()

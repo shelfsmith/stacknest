@@ -172,10 +172,15 @@ final class RemoteLibraryState {
     /// infinite スクロールの多重 loadMore を防ぐガード。
     private var isLoadingMore = false
 
-    /// G86: reload() が 1 ページ目を取りに行っている数。その間は loadMore を始めない
+    /// G86: 1 ページ目を取りに行っている reload() の世代（いなければ nil）。それが今の世代の間は loadMore を始めない
     /// （正規表現の検索は一覧を残したまま取り直すので、続きの 2 ページ目が先に入ると page だけが進み、
     /// 後から 1 ページ目で置き換えた一覧から 2 ページ目が抜ける）。
-    @ObservationIgnored private var reloadsInFlight = 0
+    /// 新しい読み込みに追い越された reload は、返ってこなくても続きを止めない。
+    @ObservationIgnored private var firstPageReloadGeneration: Int?
+
+    /// G86: 上の理由で loadMore を断った印。一覧を残す取り直しの後は、画面が続きを求め直すとは限らないので、
+    /// reload(clearFirst: false) が取れた後に 1 回だけ呼び直す。
+    @ObservationIgnored private var refusedLoadMore = false
 
     /// reload()/load() のたびにインクリメントし、in-flight な loadMore を無効化するカウンタ。
     private var loadGeneration = 0
@@ -435,6 +440,7 @@ final class RemoteLibraryState {
         userLoadGeneration += 1
         let gen = loadGeneration
         let userGen = userLoadGeneration
+        refusedLoadMore = false
         // clearFirst=false: 一括編集後の再取得などで、旧リストを保持したまま差し替える
         // （books=[] による一瞬の空表示＝smoke A1 インラインを防ぐ）。
         // G76: 正規表現の書き方のときは先に空にしない（打ちかけ・壊れたパターンで一覧が消えて見えないように）。
@@ -453,8 +459,8 @@ final class RemoteLibraryState {
             // G86: 続きの読み込みを止めるのは、1 ページ目を取って反映するまで（後ろの /me や本を開く処理は待たせない）。
             // 失敗・取り消しでもここを抜けるときに戻る。外側の catch までに待ちは無いので、間に loadMore は入らない。
             do {
-                reloadsInFlight += 1
-                defer { reloadsInFlight -= 1 }
+                firstPageReloadGeneration = gen
+                defer { if firstPageReloadGeneration == gen { firstPageReloadGeneration = nil } }
                 // 先に一覧を空にしているので、混雑で断られたまま止まらないよう 1 回だけ取り直す。
                 let result = try await retryingOnceWhenBusy { try await fetchChunk(page: 1, size: fetchSize) }
                 // G76: より新しい読み込みが走った（検索欄・棚が変わった）→ 古い応答で一覧・件数を置き換えない
@@ -466,6 +472,12 @@ final class RemoteLibraryState {
                     total = result.total
                     errorText = nil
                 }
+            }
+            // G86: 断った続きを呼び直す（/me などを待たせない）。先頭へ戻る取り直しでは呼び直さない
+            // （先に空にした表は毎回 loadMore を呼ぶので、2 ページ目を余分に取ってしまう）。
+            if !clearFirst && refusedLoadMore {
+                refusedLoadMore = false
+                Task { await loadMore() }
             }
             // G76: 取れてから先頭へ。壊れた語で最後に通った語の一覧に戻ったときも求める
             // （page=1 から取り直して無限スクロールの窓が縮むので、位置を残すと空の末尾に取り残される・G16 E）。
@@ -630,10 +642,13 @@ final class RemoteLibraryState {
     /// infinite モードで末尾到達時に次チャンクを追記する。
     func loadMore() async {
         guard !isLoadingMore,
-              reloadsInFlight == 0,
               scrollMode == .infinite,
               remoteNeedsNextChunk(loadedCount: books.count, total: total)
         else { return }
+        if firstPageReloadGeneration == loadGeneration {
+            refusedLoadMore = true
+            return
+        }
         isLoadingMore = true
         defer { isLoadingMore = false }
         let gen = loadGeneration
