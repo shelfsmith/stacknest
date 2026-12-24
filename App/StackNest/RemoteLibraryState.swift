@@ -29,6 +29,8 @@ final class RemoteLibraryState {
     private static let openLog = Logger(subsystem: "app.shelfsmith.stacknest", category: "RemoteOpen")
     /// G54-S3e（spec §2.5）: リモートの表紙候補・項目画像の失敗を記録する（以前は try? で握り潰していた）。
     private static let coverLog = Logger(subsystem: "app.shelfsmith.stacknest", category: "RemoteCover")
+    /// この窓で施錠した後、鍵を受け取れなかった理由（`logSummary` の 1 行だけ。パスワードは出さない）。
+    private static let lockLog = Logger(subsystem: "app.shelfsmith.stacknest", category: "RemoteLock")
 
     /// G54-S3e: ログに出してよいエラーの要約。`RemoteClientError` は種類だけ（`badRequest` はサーバの文言を出さない）、
     /// それ以外は型・ドメイン・コードだけ（パス・題名を含みうる文字列化はしない）。
@@ -442,7 +444,8 @@ final class RemoteLibraryState {
         userLoadGeneration += 1
         let gen = loadGeneration
         let userGen = userLoadGeneration
-        refusedLoadMore = false
+        // 位置を保つ取り直しが重なったときは残す（前の取り直しが断った続きを、後の取り直しが呼び直す）。
+        if clearFirst { refusedLoadMore = false }
         // clearFirst=false: 一括編集後の再取得などで、旧リストを保持したまま差し替える
         // （books=[] による一瞬の空表示＝smoke A1 インラインを防ぐ）。
         // G76: 正規表現の書き方のときは先に空にしない（打ちかけ・壊れたパターンで一覧が消えて見えないように）。
@@ -473,6 +476,8 @@ final class RemoteLibraryState {
                     books = result.items
                     total = result.total
                     errorText = nil
+                    // 一覧を残していた間（正規表現の検索）に断った続きを、次の取り直しへ持ち越さない。
+                    if clearFirst { refusedLoadMore = false }
                 }
             }
             // G86: 断った続きを呼び直す（/me などを待たせない）。先頭へ戻る取り直しでは呼び直さない
@@ -680,12 +685,6 @@ final class RemoteLibraryState {
         await reload()
     }
 
-    /// G25d: 施錠ゲートの 403 を受けた＝**保持しているライブラリトークンが失効した**
-    /// （パスワード変更・施錠解除・TTL 切れ）。トークンを捨てて解錠フォームを出し直す。
-    ///
-    /// `RemoteLibraryView.isUnlockFormShown` は `locked && libraryToken == nil` で判定するため、
-    /// 失効した文字列を持ち続けるとフォームが出ず、利用者は拒否されたまま再認証できない
-    /// （窓を閉じて開き直すしかない）。**捨てることが復帰導線になる。**
     /// G25d: リモート呼び出しのエラーを一括処理する。**施錠ゲートの 403 はここで失効として拾う。**
     /// 経路ごとに手当てを足すと必ず漏れるため（本フェーズで何度も踏んだ構造）、
     /// エラー文言を出す入口を 1 つにして、そこで失効判定も行う。
@@ -702,6 +701,13 @@ final class RemoteLibraryState {
         errorText = Self.message(for: e)
     }
 
+    /// G25d: 施錠ゲートの 403 を受けた＝**保持しているライブラリトークンが失効した**
+    /// （パスワード変更・施錠解除・TTL 切れ）。トークンを捨てて解錠フォームを出し直す。
+    /// 鍵を持たない窓でも（別の場所で施錠された）、解錠フォームにする。
+    ///
+    /// `RemoteLibraryView.isUnlockFormShown` は `locked && libraryToken == nil` で判定するため、
+    /// 失効した文字列を持ち続けるとフォームが出ず、利用者は拒否されたまま再認証できない
+    /// （窓を閉じて開き直すしかない）。**捨てることが復帰導線になる。**
     func invalidateLibraryToken() {
         // この窓で施錠を設定している間は、鍵を受け取るまで断られて当然なので、終わってから決める（`setLibraryLock`）。
         if isSettingLock {
@@ -1718,9 +1724,9 @@ final class RemoteLibraryState {
                 continue
             }
             if entry.locked, !lockIsSet { forgetFacetValues() }
-            lockIsSet = entry.locked
-            // 解錠フォームの間は `watchForUnlock` が扱う。
+            // 解錠フォームの間は `watchForUnlock` が扱う（`lockIsSet` も、一覧へ戻すときに一緒に変える）。
             guard !isLockedOut else { continue }
+            lockIsSet = entry.locked
             // 鍵は残す。次に別のパスワードで施錠されたら、その鍵は断られて解錠フォームになる。
             locked = entry.locked
             // 施錠が外れたと分かったら、施錠の文だけを消す。
@@ -1811,11 +1817,12 @@ final class RemoteLibraryState {
             try await client.setLock(password: password, currentPassword: currentPassword,
                                      libraryUUID: libraryUUID, libraryToken: libraryToken)
             lockIsSet = true
-            if let token = try? await client.unlock(libraryUUID: libraryUUID, password: password) {
-                libraryToken = token
+            do {
+                libraryToken = try await client.unlock(libraryUUID: libraryUUID, password: password)
                 locked = true
                 lockSeenWhileSettingLock = false
-            } else {
+            } catch {
+                Self.lockLog.warning("unlock after setting the lock failed: \(Self.logSummary(error), privacy: .public)")
                 lockSeenWhileSettingLock = true   // 鍵が無いので解錠フォームにする
             }
             showEditSummary(String(localized: "ロックを設定しました"), kind: .success)
@@ -2153,7 +2160,7 @@ final class RemoteLibraryState {
 
     /// 定義を画面に入れてからサーバへ保存する。失敗したら文を出し、サーバの定義を取り直す（取れなければ保存の前の定義）。
     /// 保存が重なっている間は画面を戻さず、最後の 1 つが終わったときにサーバの定義へそろえる。
-    /// 保存の間に定義を捨てたら（資格を失った）、結果を画面に入れない。
+    /// 保存の間に定義を捨てたら（資格を失った）、結果を画面に入れない。その保存が成功していたら定義を取り直す。
     /// `applyTasks` は同時に送ったスタンプの適用。その取り直しが文を消すので、終わってからもう一度出す。
     private func saveStampDefinitions(_ defs: [String: [String]], alongside applyTasks: [Task<Void, Never>]) {
         if stampSavesInFlight == 0 { savedStampDefinitions = stampDefinitions }
@@ -2165,7 +2172,11 @@ final class RemoteLibraryState {
             var failure: String?
             do {
                 let saved = try await client.putStampDefinitions(defs, libraryUUID: libraryUUID, libraryToken: libraryToken)
-                if number > lastStampSave, generation == stampDefinitionsGeneration {
+                if generation != stampDefinitionsGeneration {
+                    // 捨てた後に取った定義は、この保存より前のものかもしれない。取り直すまで、それを元に保存しない。
+                    stampDefinitionsLoaded = false
+                    if !isLockedOut { await loadStampDefinitions() }
+                } else if number > lastStampSave {
                     lastStampSave = number
                     savedStampDefinitions = saved
                 }

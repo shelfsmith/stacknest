@@ -969,16 +969,52 @@ final class RemoteLimitPresentationTests {
         let hold = RemoteRefusalStub.Hold()
         var put = status == 200 ? definitions("a", "b") : .init(status: status)
         put.hold = hold
-        let s = makeState([putStamps: [put], stampRequest: [definitions("a"), .init(status: 401), .init(status: 500)]])
+        let lost: [RemoteRefusalStub.Reply] = seenElsewhere ? [] : [.init(status: 401)]
+        let s = makeState([putStamps: [put], stampRequest: [definitions("a")] + lost + [.init(status: 500)]])
         await s.loadStampDefinitions()
         s.addStampDefinition(field: StampField.allCases[0], value: "b")
         for await _ in hold.arrived { break }
         if seenElsewhere { s.invalidateLibraryToken() } else { await s.loadStampDefinitions() }
         #expect(s.stampDefinitions == [:])
         hold.release()
-        try? await Task.sleep(for: .milliseconds(200))
+        // 保存が成功していれば 1 回だけ取り直す（解錠の画面の間は取り直さない）。
+        let expected = 1 + lost.count + (status == 200 && !seenElsewhere ? 1 : 0)
+        await waitFor { RemoteRefusalStub.count(stampRequest) == expected }
+        // 取り直しの出ない場合も保存の終わりを見られるよう、後から出した要求が返るまで待つ（失敗なので何も変えない）。
+        await s.loadStampDefinitions()
+        #expect(RemoteRefusalStub.count(stampRequest) == expected + 1)
         #expect(s.stampDefinitions == [:])
         #expect(s.stampSavesInFlight == 0)
+    }
+
+    @Test("資格を失う前に出した保存が後から成功したら、定義を取り直してから次の変更を保存する")
+    func aSaveSucceedingAfterLosingAccessIsReadAgain() async {
+        let field = StampField.allCases[0]
+        let putHold = RemoteRefusalStub.Hold(), rereadHold = RemoteRefusalStub.Hold()
+        var put = definitions("a", "b"), reread = definitions("a", "b")
+        put.hold = putHold
+        reread.hold = rereadHold
+        let s = makeState([
+            putStamps: [put, definitions("a", "b", "c")],
+            stampRequest: [definitions("a"), .init(status: 401), definitions("a"), reread, definitions("a", "b")],
+        ])
+        await s.loadStampDefinitions()
+        s.addStampDefinition(field: field, value: "b")
+        for await _ in putHold.arrived { break }
+        await s.loadStampDefinitions()
+        #expect(s.stampDefinitions == [:])
+        // 保存がサーバに届く前の定義を取った。
+        await s.loadStampDefinitions()
+        #expect(shownDefinitions(s) == ["a"])
+        putHold.release()
+        await waitFor { RemoteRefusalStub.count(stampRequest) == 4 }
+        #expect(RemoteRefusalStub.count(stampRequest) == 4)
+        // 取り直しの間の追加も、前の保存を消さない。
+        s.addStampDefinition(field: field, value: "c")
+        await waitFor { RemoteRefusalStub.count(putStamps) == 2 && s.stampSavesInFlight == 0 }
+        #expect(sentDefinitions() == ["a", "b", "c"])
+        rereadHold.release()
+        #expect(shownDefinitions(s) == ["a", "b", "c"])
     }
 
     /// 定義が取れていない窓。`cleared` なら、一度取れた後に資格を失って空になった窓。
@@ -1408,6 +1444,20 @@ final class RemoteLimitPresentationTests {
         await waitFor { RemoteRefusalStub.count("GET /libraries") == 1 && !s.isLockStateRefreshInFlight }
         #expect(RemoteRefusalStub.count("GET /libraries") == 1)
         #expect(s.errorText == (kind == "別の文" ? text : nil))
+    }
+
+    @Test("解錠の画面の間に「施錠なし」の一覧が届いても、一覧へ戻るまでは施錠された書庫として扱う")
+    func theLockFlagFollowsTheUnlockForm() async {
+        let s = makeState([:])
+        s.invalidateLibraryToken()
+        RemoteRefusalStub.reset(["GET /libraries": [library(s, locked: false)]])
+        s.handleLiveEvent(.settingsChanged(library: s.libraryUUID))
+        await waitFor { RemoteRefusalStub.count("GET /libraries") == 1 && !s.isLockStateRefreshInFlight }
+        #expect(RemoteRefusalStub.count("GET /libraries") == 1)
+        #expect(isLockedOut(s))
+        // 施錠された書庫のイベントは数が 0 なので、件数を出さない。
+        s.handleLiveEvent(.maintenanceFinished(library: s.libraryUUID, job: "complete-metadata", outcome: "completed", count: 0))
+        #expect(s.maintenanceResult == String(localized: "メンテナンスが終わりました"))
     }
 
     private var stampRequest: String { "GET /stamp-definitions" }

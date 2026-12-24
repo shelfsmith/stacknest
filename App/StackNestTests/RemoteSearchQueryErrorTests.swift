@@ -703,6 +703,69 @@ struct RemoteSearchQueryErrorTests {
         #expect(s.page == 2)
     }
 
+    @Test("古い取り直しが先に返っても、新しい取り直しを待つ間は続きを読まない")
+    func anOlderReloadReturningFirstKeepsLoadingMoreStopped() async {
+        let s = await infiniteStateWithFirstChunk()
+        let older = await heldReload(s, query: "/cd/"), newer = await heldReload(s, query: "/ef/")
+        older.gate.signal()
+        await older.task.value
+        let before = G76RemoteSearchStub.queries.count
+        await s.loadMore()
+        #expect(G76RemoteSearchStub.queries.count == before)
+        #expect(s.books.map(\.title) == Array(repeating: title("/ab/"), count: 100))
+        newer.gate.signal()
+        await newer.task.value
+        #expect(s.books.map(\.id) == Array(1...100))
+        #expect(Set(s.books.map(\.title)) == [title("/ef/")])
+        #expect(s.page == 1)
+    }
+
+    /// 1 ページ目の応答だけを止めた取り直しを始める。
+    private func heldReload(_ s: RemoteLibraryState, query: String? = nil, clearFirst: Bool = true) async
+        -> (task: Task<Void, Never>, gate: DispatchSemaphore) {
+        if let query { s.query = query }
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gate = gate
+        let before = G76RemoteSearchStub.queries.count
+        let task = Task { await s.reload(clearFirst: clearFirst) }
+        await waitForRequests(before + 1)
+        G76RemoteSearchStub.gate = nil
+        return (task, gate)
+    }
+
+    @Test("位置を保つ取り直しが重なっても、断った続きの読み込みは失われない")
+    func aRefusedLoadMoreSurvivesAnotherReloadThatKeepsTheList() async {
+        let s = await infiniteStateWithFirstChunk()
+        let older = await heldReload(s, clearFirst: false)
+        await s.loadMore()
+        #expect(s.books.count == 100)
+        let newer = await heldReload(s, clearFirst: false)
+        newer.gate.signal()
+        await newer.task.value
+        for _ in 0..<400 where s.books.count < 200 {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(s.books.map(\.id) == Array(1...200))
+        older.gate.signal()
+        await older.task.value
+        #expect(s.books.map(\.id) == Array(1...200))
+    }
+
+    @Test("正規表現の取り直しの間に断った続きは、次の位置を保つ取り直しに持ち越さない")
+    func aRefusalDuringARegexReloadIsNotCarriedOver() async {
+        let s = await infiniteStateWithFirstChunk()
+        let regex = await heldReload(s, query: "/cd/")
+        await s.loadMore()
+        regex.gate.signal()
+        await regex.task.value
+        let before = G76RemoteSearchStub.queries.count
+        await s.reload(clearFirst: false)
+        // 自動の読み込みが始まっていれば、これは断られるか 3 ページ目を取るので、200 冊にならない。
+        await s.loadMore()
+        #expect(s.books.map(\.id) == Array(1...200))
+        #expect(G76RemoteSearchStub.queries.count == before + 2)
+    }
+
     @Test("一覧を残す取り直しの間に断った続きの読み込みは、取れた後に 1 回だけ自動で始まる")
     func aRefusedLoadMoreRunsAfterAReloadThatKeepsTheList() async {
         let s = await infiniteStateWithFirstChunk()

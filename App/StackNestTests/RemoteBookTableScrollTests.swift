@@ -40,7 +40,7 @@ private final class ScrollResetBooksStub: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
-/// リモートの一覧を空にしてから入れ直したとき、先頭の行が列見出しに隠れないこと。
+/// リセットの後に先頭の行が列見出しに隠れないこと、位置を保つ入れ替えでは動かないこと。
 @MainActor
 @Suite("リモートの一覧のスクロール位置")
 struct RemoteBookTableScrollTests {
@@ -149,17 +149,20 @@ struct RemoteBookTableScrollTests {
         let h = try makeHarness()
         h.show(books(1...200))
         scrollTo(row: 150, h)
+        h.scroll.contentView.scroll(to: NSPoint(x: 120, y: h.origin.y))
+        h.scroll.reflectScrolledClipView(h.scroll.contentView)
+        #expect(h.origin.x == 120)
 
         let version = h.state.listScrollResetVersion
         h.state.query = "/a/"
         await h.state.reload()
         #expect(h.state.listScrollResetVersion == version + 1)
         #expect(h.state.books.count == 200)
-        #expect(h.table.numberOfRows == 200)
         #expect(h.origin.y > 0, "同期の前はまだ動いていないこと")
 
         h.sync()
         #expect(h.origin.y == h.top)
+        #expect(h.origin.x == 120)
     }
 
     @Test("版を増やさない入れ替えでは動かない")
