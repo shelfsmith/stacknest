@@ -17,6 +17,7 @@ extension L10nTable {
         "エラー: サーバに接続できません。\nStackNest を起動し、設定 ▸ 一般 で「ローカルコントロールを許可（127.0.0.1）」を ON にしてください（または --url / --token）。\n": L10nEntry("Error: Could not connect to the server.\nMake sure StackNest is running, and turn on “Allow Local Control (127.0.0.1)” under Settings ▸ General (or pass --url / --token).\n"),
         "エラー: サーバ応答を解釈できませんでした。\n": L10nEntry("Error: Could not parse the server response.\n"),
         "エラー: 接続先を解決できませんでした。\nStackNest の 設定 ▸ 一般 で「ローカルコントロールを許可（127.0.0.1）」を ON にしてください。\n--url / --token で明示指定することもできます。\n": L10nEntry("Error: Could not resolve the server endpoint.\nIn StackNest, turn on “Allow Local Control (127.0.0.1)” under Settings ▸ General.\nYou can also specify --url / --token explicitly.\n"),
+        "エラー: 接続先（--url・STACKNEST_URL）が正しくありません。http:// か https:// で始まる URL を指定してください（例: http://127.0.0.1:8080）。\n": L10nEntry("Error: The server (--url or STACKNEST_URL) isn't valid. Specify a URL that starts with http:// or https:// (e.g. http://127.0.0.1:8080).\n"),
         "エラー: 接続先（--url・STACKNEST_URL）を指定したときは、トークンも STACKNEST_TOKEN か --token で指定してください。\n": L10nEntry("Error: When you specify the server (--url or STACKNEST_URL), also specify the token with STACKNEST_TOKEN or --token.\n"),
         "警告: --%1$@ をコマンド行で渡すと、同じ Mac のほかの利用者から見えることがあります。%2$@ を使ってください。\n": L10nEntry("Warning: Passing --%1$@ on the command line may let other users of this Mac see it. Use %2$@ instead.\n"),
         "エラー: 空の値や「.」「..」は、ここには指定できません。\n": L10nEntry("Error: An empty value, “.” or “..” can't be used here.\n"),

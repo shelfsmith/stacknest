@@ -74,6 +74,49 @@ struct EndpointResolverTests {
         #expect(r.token == "T")
     }
 
+    // MARK: - Malformed URLs
+
+    static let malformedURLs = [
+        "http://[", "http://ho st:1", "127.0.0.1:1", "localhost:8080", "abc", "ftp://127.0.0.1:1",
+        "http://", "http://:8080", "http://h:1/?a=b", "http://h:1/#x",
+    ]
+    static let wellFormedURLs = [
+        "http://127.0.0.1:1", "http://127.0.0.1:1/", "HTTP://h:1", "http://[::1]:8080/", "https://host.example/path/",
+    ]
+
+    @Test(arguments: malformedURLs)
+    func malformedURLFails(_ url: String) {
+        #expect(failure(url: url, token: "T") == .invalidURL)
+        #expect(failure(env: ["STACKNEST_URL": url, "STACKNEST_TOKEN": "ET"]) == .invalidURL)
+    }
+
+    /// The URL is reported before a missing token.
+    @Test(arguments: malformedURLs)
+    func malformedURLIsReportedBeforeAMissingToken(_ url: String) {
+        #expect(failure(url: url) == .invalidURL)
+        #expect(failure(env: ["STACKNEST_URL": url]) == .invalidURL)
+    }
+
+    @Test(arguments: wellFormedURLs)
+    func wellFormedURLPassesAndBuildsRequestURLs(_ url: String) throws {
+        let expected = url.hasSuffix("/") ? String(url.dropLast()) : url
+        for r in [try resolve(url: url, token: "T"),
+                  try resolve(env: ["STACKNEST_URL": url, "STACKNEST_TOKEN": "ET"])] {
+            #expect(r.baseURL == expected)
+            #expect(APIClient(endpoint: r).makeURL("/libraries").absoluteString == expected + "/api/v1/libraries")
+        }
+    }
+
+    /// The whole text is fixed, so it can't contain the given URL.
+    @Test func malformedURLMessageIsFixedText() {
+        L10nLang.$requestOverride.withValue(.ja) {
+            #expect(endpointResolutionErrorText(.invalidURL) == "エラー: 接続先（--url・STACKNEST_URL）が正しくありません。http:// か https:// で始まる URL を指定してください（例: http://127.0.0.1:8080）。\n")
+        }
+        L10nLang.$requestOverride.withValue(.en) {
+            #expect(endpointResolutionErrorText(.invalidURL) == "Error: The server (--url or STACKNEST_URL) isn't valid. Specify a URL that starts with http:// or https:// (e.g. http://127.0.0.1:8080).\n")
+        }
+    }
+
     // MARK: - The environment token goes with the environment URL
 
     @Test func urlArgumentDoesNotTakeTheTokenOfAnotherEnvironmentURL() {

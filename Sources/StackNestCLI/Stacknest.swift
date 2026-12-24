@@ -164,6 +164,9 @@ func serverUnreachableText() -> String {
 /// 接続先を解決できなかったときの標準エラーの文。
 func endpointResolutionErrorText(_ error: EndpointResolutionError) -> String {
     switch error {
+    case .invalidURL:
+        // The given value is left out: it can hold credentials or a host name.
+        return L10n.text("エラー: 接続先（--url・STACKNEST_URL）が正しくありません。http:// か https:// で始まる URL を指定してください（例: http://127.0.0.1:8080）。\n")
     case .explicitURLWithoutToken:
         return L10n.text("エラー: 接続先（--url・STACKNEST_URL）を指定したときは、トークンも STACKNEST_TOKEN か --token で指定してください。\n")
     case .missingURL, .missingToken:
