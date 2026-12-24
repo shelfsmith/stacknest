@@ -3,10 +3,11 @@ import Testing
 import Foundation
 import AppCore
 import LibraryServerAPI
+import LibraryStore
 import RemoteClient
 @testable import StackNest
 
-/// `/books`・`/books/<id>/detail`・`/books/<id>/direction`・`/facets/<列>` に答える URLProtocol。ほかの道は 404。
+/// `/books`・`/books/<id>`（PATCH）・`/books/<id>/detail`・`/books/<id>/direction`・`/facets/<列>` に答える URLProtocol。ほかの道は 404。
 /// 記録は URLSession のスレッドと main の両方から触るので `NSLock` で包む。
 final class LiveUpdateStub: URLProtocol, @unchecked Sendable {
     enum Answer {
@@ -47,6 +48,14 @@ final class LiveUpdateStub: URLProtocol, @unchecked Sendable {
     static var detailRequests: [Int] { lock.withLock { storedDetailRequests } }
     static var listRequests: Int { lock.withLock { storedListRequests } }
 
+    private static func detail(_ id: Int, _ title: String) -> BookDetailDTO {
+        BookDetailDTO(
+            id: id, title: title, author: nil, genre: nil, path: nil,
+            dateAdded: Date(timeIntervalSince1970: 0), playDate: nil, bookType: 0, fileType: 0, pages: 20,
+            rating: 0, unseen: true, keywordA: nil, keywordB: nil, keywordC: nil, neta: nil, memo: nil,
+            series: nil, volume: nil, coverImageName: nil, coverCropRectJSON: nil, pageDirection: nil)
+    }
+
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -70,11 +79,7 @@ final class LiveUpdateStub: URLProtocol, @unchecked Sendable {
             case .locked: (status, locked) = (403, true)
             case .ok:
                 status = 200
-                body = try! enc.encode(BookDetailDTO(
-                    id: id, title: title, author: nil, genre: nil, path: nil,
-                    dateAdded: Date(timeIntervalSince1970: 0), playDate: nil, bookType: 0, fileType: 0, pages: 20,
-                    rating: 0, unseen: true, keywordA: nil, keywordB: nil, keywordC: nil, neta: nil, memo: nil,
-                    series: nil, volume: nil, coverImageName: nil, coverCropRectJSON: nil, pageDirection: nil))
+                body = try! enc.encode(Self.detail(id, title))
             }
         } else if url.lastPathComponent == "books" {
             let answer = Self.lock.withLock { () -> Answer in
@@ -93,6 +98,9 @@ final class LiveUpdateStub: URLProtocol, @unchecked Sendable {
                     hasCover: false, coverVersion: nil, filename: "a.zip")
                 body = try! enc.encode(BookPageDTO(items: [book], total: 1, page: 1, perPage: 100))
             }
+        } else if request.httpMethod == "PATCH", let id = Int(url.lastPathComponent) {
+            status = 200
+            body = try! enc.encode(Self.detail(id, title))
         } else if url.lastPathComponent == "direction" {
             status = 200
         } else if url.path.contains("/facets/") {
@@ -298,6 +306,55 @@ struct RemoteLiveUpdateTests {
         await waitUntil { s.detail?.title == "後" }
         #expect(s.detail?.id == 2)
         #expect(s.detail?.title == "後")
+    }
+
+    // MARK: 一括編集の終わりの反映
+
+    /// 本 1 の一括編集を始め、終わりの詳細の取り直しで止めて、その間にほかの端末の編集を届ける。
+    /// 200ms 後の反映が一括編集の間として抑えられるまで待ってから返す（残りは一括編集の終わりが引き受ける）。
+    private func startBatchEditWithAPendingEvent(_ s: RemoteLibraryState, gate: DispatchSemaphore) async {
+        s.tier = .edit
+        await s.selectBook(1)
+        LiveUpdateStub.hold(1, until: gate)
+        s.startBatchEdit(ids: [1], patch: BookPatch(rating: 3))
+        await waitUntil { LiveUpdateStub.detailRequests == [1, 1] }
+        #expect(LiveUpdateStub.listRequests == 1)
+        s.handleLiveEvent(.bookChanged(library: s.libraryUUID, bookID: 1))
+        try? await Task.sleep(for: .milliseconds(500))
+        #expect(LiveUpdateStub.listRequests == 1)
+    }
+
+    /// 一括編集の終わりの反映が × で取り消されても、次のイベントを待たずに反映し直す。
+    @Test func aCancelledRefreshAfterABatchEditIsFinishedLater() async {
+        let s = makeState()
+        let gate = DispatchSemaphore(value: 0)
+        await startBatchEditWithAPendingEvent(s, gate: gate)
+        LiveUpdateStub.answerList(with: .never)
+        gate.signal()
+        await waitUntil { LiveUpdateStub.listRequests == 2 }
+
+        LiveUpdateStub.setTitle("後")
+        LiveUpdateStub.answerList(with: .ok)
+        gate.signal()   // 反映し直すときの詳細の分
+        s.cancelActiveBatch()
+        await waitUntil { s.detail?.title == "後" }
+        #expect(s.books.map(\.title) == ["後"])
+        #expect(s.detail?.title == "後")
+        #expect(LiveUpdateStub.listRequests == 3)
+    }
+
+    /// 普通に終わった一括編集では、間に届いた編集の反映は 1 回だけ。
+    @Test func aFinishedBatchEditRefreshesOnlyOnce() async {
+        let s = makeState()
+        let gate = DispatchSemaphore(value: 0)
+        await startBatchEditWithAPendingEvent(s, gate: gate)
+        gate.signal()
+        gate.signal()   // 反映での詳細の分
+        await waitUntil { LiveUpdateStub.detailRequests.count == 3 }
+        try? await Task.sleep(for: .milliseconds(500))   // 余分な反映（200ms 後）が来ないことを見る
+        #expect(LiveUpdateStub.listRequests == 2)        // 一括編集の終わりの 1 回と、反映の 1 回
+        #expect(LiveUpdateStub.detailRequests == [1, 1, 1])
+        #expect(s.facetLiveVersion == 1)
     }
 
     // MARK: 列の値

@@ -1401,7 +1401,11 @@ final class RemoteLibraryState {
         // 重複実行時に旧 batch の tail が抑止フラグを先にクリアしうる。参照カウントで直す。
         activeBatchCount += 1
         var didDecrementEarly = false
-        defer { if !didDecrementEarly { activeBatchCount -= 1 } }
+        // 終わりの flush が途中で取り消されて予約が残ったら、次の反映を予約する（削除と同じ）。
+        defer {
+            if !didDecrementEarly { activeBatchCount -= 1 }
+            if activeBatchCount == 0, hasPendingLiveEvents { scheduleLiveFlush() }
+        }
         let dto = Self.patchToDTO(patch)
         // G16 A2: 逆 patch は id ごとに PATCH 応答の previous（サーバ pre-image）から作る。
         // 旧サーバ（previous 非対応）向けにのみ、呼び出し前のキャッシュ値をフォールバックとして
