@@ -270,17 +270,12 @@ final class RemoteBookTableCoordinator: NSObject {
         // G16 E1: ユーザー操作由来のリセット（reload(clearFirst: true)）のときだけ先頭へ戻す。
         // liveReload/loadMore/reload(clearFirst: false)（位置保持経路）では version が不変のため
         // ここには入らない。reloadData() の後に判定することで、行数はフィルタ後の件数を反映する。
-        if state.listScrollResetVersion != lastScrollResetVersion {
+        // 行が 0 の間（reload 中の空の一覧）は版を記録せずに待ち、行が入った同期で先頭へ戻す。
+        // 空の間に動かすと、列見出しの余白を含まない位置に残って先頭の行が見出しに隠れる。
+        // scrollRowToVisible(0) は x（水平スクロール位置）を変えない。
+        if state.listScrollResetVersion != lastScrollResetVersion, table.numberOfRows > 0 {
             lastScrollResetVersion = state.listScrollResetVersion
-            if table.numberOfRows > 0 {
-                table.scrollRowToVisible(0)
-            } else if let scroll = scrollView ?? table.enclosingScrollView {
-                // G44 指摘A: y だけ 0 に戻し、x（水平スクロール位置）は保持する。
-                // ここで x も 0 にすると、reload 中の空の間に列トグルの横スクロール（installColumns 側）が
-                // 打ち消される（非空側の scrollRowToVisible(0) は水平位置を保持するため、2 分岐で挙動が揃う）。
-                scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.origin.x, y: 0))
-                scroll.reflectScrolledClipView(scroll.contentView)
-            }
+            table.scrollRowToVisible(0)
         }
         let pk = state.downloadProgress.map { "\($0.bookID):\(Int($0.fraction * 20))" } ?? ""
         if pk != lastProgressKey {
