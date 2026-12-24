@@ -877,8 +877,8 @@ def fake_header(version, name, extra=""):
 class FetchLibarchiveHeaders(unittest.TestCase):
     """fetch-libarchive-headers.sh を一時のツリーで動かす（本物の vendor/ にもネットワークにも触れない）。
 
-    表は試験が一時のツリーに書く架空の版（v9.8.7）のものを使う。CI の release-scripts の job は
-    vendor/ を取らないので、本物のヘッダに頼らない。本物の表は test_repo_table_is_well_formed で見る。
+    表は試験が一時のツリーに書く架空の版（v9.8.7）のものを使う。CI ではこの試験が
+    vendor/ を取る前に走るので、本物のヘッダに頼らない。本物の表は test_repo_table_is_well_formed で見る。
     """
 
     VERSION = "9008007"

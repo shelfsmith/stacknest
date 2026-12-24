@@ -94,18 +94,20 @@ jobs:
       - name: Web tests
         run: node --test web-tests/*.mjs
 
-  # G69: the release signing scripts (sign-app.sh / check-release-app.sh, on a fake app signed ad-hoc) and
-  # the shape of release.yml. A job of its own so the ~4 minutes run beside the other jobs instead of after them.
-  # The runner enforces library validation, so test_signed_app_launches_with_its_framework really checks
-  # that the app's disable-library-validation entitlement lets it load the bundled framework.
-  release-scripts:
+  build-app:
     runs-on: macos-26
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
+      # The release script tests run first, before anything is installed or built, so that they see the same
+      # fresh checkout as when they had a job of their own. They share this job, at the cost of ~4 minutes,
+      # because every job waits for its own macOS runner.
+      # G69: the signing scripts (sign-app.sh / check-release-app.sh) run on a fake app signed ad-hoc.
+      # The runner enforces library validation, so test_signed_app_launches_with_its_framework really checks
+      # that the app's disable-library-validation entitlement lets it load the bundled framework.
       - name: Release workflow shape
         run: python3 -m unittest Scripts/tests/test_release_workflow.py
 
@@ -124,14 +126,6 @@ jobs:
       # and the script that copies it into the generated project.
       - name: App package pins match the root
         run: python3 -m unittest Scripts/tests/test_package_resolved.py
-
-  build-app:
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
 
       - name: Install dependencies (xcodegen + libarchive)
         run: brew install xcodegen libarchive

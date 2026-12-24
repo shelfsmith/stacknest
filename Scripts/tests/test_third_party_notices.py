@@ -6,7 +6,7 @@
 
 上の 2 つは SwiftPM の checkouts（`swift package resolve` と App の `-resolvePackageDependencies`）が要るので、
 無い環境（CI）では飛ばす。見出しの版が Package.resolved・project.yml の版と合うことの検査（PinnedVersionsTests）は
-checkouts が要らず、CI の release-scripts ジョブでも走る。
+checkouts が要らず、CI の build-app ジョブ（ビルドの前）でも走る。
 
   python3 -m unittest Scripts/tests/test_third_party_notices.py
 """
@@ -76,7 +76,7 @@ class ThirdPartyNoticesTests(unittest.TestCase):
 
 
 class PinnedVersionsTests(unittest.TestCase):
-    """checkouts の要らない検査（CI の release-scripts ジョブで走る）。
+    """checkouts の要らない検査（CI では build-app ジョブのビルドの前に走る）。
 
     版を上げて ThirdPartyNotices.txt を作り直し忘れると、見出しの版が Package.resolved・project.yml と食い違う。
     """
