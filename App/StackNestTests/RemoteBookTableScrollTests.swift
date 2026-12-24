@@ -7,16 +7,29 @@ import LibraryStore
 import RemoteClient
 @testable import StackNest
 
-/// `/books` に 0 冊を返す URLProtocol。`reload()` で `listScrollResetVersion` を増やすためだけに使う（一覧の中身は試験が入れる）。
+private func books(_ ids: ClosedRange<Int>) -> [BookListItemDTO] {
+    ids.map { id in
+        BookListItemDTO(
+            id: id, title: "本 \(id)", author: nil, series: nil, volume: nil, rating: 0, unseen: true,
+            bookType: 0, pages: 20, lastPage: 0, lastReadAt: nil, dateAdded: Date(timeIntervalSince1970: 0),
+            hasCover: false, coverVersion: nil, filename: "a.zip")
+    }
+}
+
+/// `/books` に、検索語が無ければ 0 冊、あれば 200 冊を返す URLProtocol。`reload()` で `listScrollResetVersion` を増やすために使う。
 /// `G76RemoteSearchStub` は記録を static に持ち、並んで走る別の組と混ざるので使わない。
-private final class EmptyBooksStub: URLProtocol, @unchecked Sendable {
+private final class ScrollResetBooksStub: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let url = request.url!
         let isBooks = url.path.hasSuffix("/books")
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value
+        let items = (query ?? "").isEmpty ? [] : books(1...200)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
         let body = isBooks
-            ? try! JSONEncoder().encode(BookPageDTO(items: [], total: 0, page: 1, perPage: 100))
+            ? try! encoder.encode(BookPageDTO(items: items, total: items.count, page: 1, perPage: 200))
             : Data("{}".utf8)
         let resp = HTTPURLResponse(url: url, statusCode: isBooks ? 200 : 404, httpVersion: "HTTP/1.1",
                                    headerFields: ["Content-Type": "application/json"])!
@@ -63,18 +76,9 @@ struct RemoteBookTableScrollTests {
         }
     }
 
-    private func books(_ ids: ClosedRange<Int>) -> [BookListItemDTO] {
-        ids.map { id in
-            BookListItemDTO(
-                id: id, title: "本 \(id)", author: nil, series: nil, volume: nil, rating: 0, unseen: true,
-                bookType: 0, pages: 20, lastPage: 0, lastReadAt: nil, dateAdded: Date(timeIntervalSince1970: 0),
-                hasCover: false, coverVersion: nil, filename: "a.zip")
-        }
-    }
-
     private func makeHarness() throws -> Harness {
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.protocolClasses = [EmptyBooksStub.self]
+        cfg.protocolClasses = [ScrollResetBooksStub.self]
         let client = RemoteLibraryClient(baseURL: URL(string: "http://127.0.0.1:1/")!, deviceToken: "device",
                                          session: URLSession(configuration: cfg))
         let state = RemoteLibraryState(
@@ -137,6 +141,25 @@ struct RemoteBookTableScrollTests {
         await h.resetToEmpty()
         h.show(books(1...200))
         #expect(h.origin.x == 120)
+    }
+
+    /// 正規表現の検索は、取れるまで一覧を空にせず、入れ替えと同時に版を増やす。
+    @Test("空にせずに版が増えたときも先頭の行へ戻る")
+    func aResetWithoutAnEmptyListReturnsToTheFirstRow() async throws {
+        let h = try makeHarness()
+        h.show(books(1...200))
+        scrollTo(row: 150, h)
+
+        let version = h.state.listScrollResetVersion
+        h.state.query = "/a/"
+        await h.state.reload()
+        #expect(h.state.listScrollResetVersion == version + 1)
+        #expect(h.state.books.count == 200)
+        #expect(h.table.numberOfRows == 200)
+        #expect(h.origin.y > 0, "同期の前はまだ動いていないこと")
+
+        h.sync()
+        #expect(h.origin.y == h.top)
     }
 
     @Test("版を増やさない入れ替えでは動かない")
