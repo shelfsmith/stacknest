@@ -2294,6 +2294,16 @@
         }
       }
     },
+    "このライブラリは施錠されました。解錠してください。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This library is now locked. Unlock it to continue."
+          }
+        }
+      }
+    },
     "このライブラリは非配信（クリックで配信）" : {
       "localizations" : {
         "en" : {

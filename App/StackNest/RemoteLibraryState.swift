@@ -704,26 +704,55 @@ final class RemoteLibraryState {
         // 施錠の 403 が来たなら書庫は施錠されている。鍵を持たずに開いた窓（別の場所で施錠された）でも付け替える。
         lockIsSet = true
         forgetFacetValues()
-        guard libraryToken != nil else { return }
+        // 解錠フォームが既に出ている間に遅れて届いた 403 では、出ている文（「パスワードが違います」など）を替えない。
+        guard !isLockedOut else { return }
+        errorText = libraryToken == nil ? Self.lockedWithoutKeyMessage : Self.message(for: .libraryLocked)
         libraryToken = nil
         locked = true
-        errorText = String(localized: "ライブラリのパスワードが変更されました。解錠し直してください。")
+    }
+
+    /// 解錠フォームを出す状態か（`RemoteLibraryView.isUnlockFormShown` と同じ式）。
+    private var isLockedOut: Bool { locked && libraryToken == nil }
+
+    /// 鍵を持たずに開いた窓で、後から施錠されたときの文（鍵のある窓は `message(for: .libraryLocked)`）。
+    static var lockedWithoutKeyMessage: String {
+        String(localized: "このライブラリは施錠されました。解錠してください。")
+    }
+
+    /// 解錠フォームが出ている間、書庫の一覧で施錠が外れたかを `interval` ごとに見る。外れたら一覧の画面へ戻す。
+    /// 取れないとき・施錠が続いている間は何も変えない。フォームの `.task` から呼び、フォームが消えれば取り消しで終わる。
+    /// 一覧・棚・ライブ同期は、出てくる一覧の側の `.task` が始めるので、ここでは取らない。
+    func watchForUnlock(every interval: Duration = .seconds(10)) async {
+        while isLockedOut {
+            do { try await Task.sleep(for: interval) } catch { return }
+            let entry = try? await client.listLibraries().first { $0.id == libraryUUID }
+            // 待つ間に解錠できた・フォームが消えたなら、遅れて届いた答えは使わない。
+            guard !Task.isCancelled, isLockedOut else { return }
+            guard let entry, !entry.locked else { continue }
+            lockIsSet = false
+            locked = false
+            errorText = nil
+        }
     }
 
     func unlock(password: String) async {
         do {
             let token = try await client.unlock(libraryUUID: libraryUUID, password: password)
             libraryToken = token
+            // 待つ間に `watchForUnlock` が一覧へ戻していても、鍵が出たなら書庫は施錠されている。
+            locked = true
+            lockIsSet = true
             errorText = nil
             await reload()
-        } catch RemoteClientError.forbidden {
-            errorText = String(localized: "パスワードが違います")
-        } catch RemoteClientError.server(429) {
-            errorText = Self.passwordAttemptsLimitedMessage
-        } catch let e as RemoteClientError {
-            presentRemoteError(e)
         } catch {
-            errorText = String(localized: "解錠に失敗しました")
+            // 待つ間に解錠フォームが消えていたら（施錠が外れたなど）、解錠の失敗の文を一覧に出さない。
+            guard isLockedOut else { return }
+            switch error as? RemoteClientError {
+            case .forbidden?: errorText = String(localized: "パスワードが違います")
+            case .server(429)?: errorText = Self.passwordAttemptsLimitedMessage
+            case let e?: presentRemoteError(e)
+            case nil: errorText = String(localized: "解錠に失敗しました")
+            }
         }
     }
 
@@ -914,12 +943,13 @@ final class RemoteLibraryState {
     @ObservationIgnored private var shelvesApplied = 0
 
     /// 棚の一覧を取り直す。混雑なら 1 回だけ取り直し、それでも取れない・通信などの一時の失敗では、
-    /// 今の棚・選択・お気に入りの集合を残す。書庫を見る資格を失ったときは棚を消す。
+    /// 今の棚・選択・お気に入りの集合を残す。書庫を見る資格を失ったときは棚とお気に入りの集合だけを空にし、
+    /// 選択は変えない（変えるとブラウズの状態として保存され、解錠した後に元の棚へ戻れない）。
     /// より新しい取得が先に結果を入れていたら、こちらの結果は捨てる。
     func loadShelves() async {
         shelvesRequested += 1
         let number = shelvesRequested
-        let fetched: [ShelfDTO]
+        let fetched: [ShelfDTO]?   // nil は、書庫を見る資格を失った
         do {
             fetched = try await retryingOnceWhenBusy {
                 guard number > shelvesApplied else { throw CancellationError() }
@@ -931,10 +961,15 @@ final class RemoteLibraryState {
                 await refreshCounts()
                 return
             }
-            fetched = []
+            fetched = nil
         }
         guard number > shelvesApplied, !Task.isCancelled else { return }
         shelvesApplied = number
+        guard let fetched else {
+            shelves = []
+            favoriteBookIDs = []
+            return
+        }
         shelves = fetched
         // 4.2c-7: 復元した sidebar が現存しないシェルフを指す場合は library に戻す。
         // loadShelves と reload は NavigationSplitView の兄弟 task で順序保証が無く、reload が
@@ -1349,7 +1384,7 @@ final class RemoteLibraryState {
         // books に残る（catch で removeAll に到達しない）。所有している今だけ liveReload で自己補正する
         // （guard を通っている＝editCancel === cancel。後続バッチがあればそちらが最新化を担当）。
         if libraryLocked {
-            presentRefusal(.libraryLocked, whenSilent: Self.message(for: .libraryLocked))
+            presentRemoteError(.libraryLocked)
         } else if let refusal {
             // 一覧の取り直しは成功すると errorText を消す。取り直しの間に届いた変更の分もここで済ませ、理由はその後に
             // 出す（編集と同じ順）。待つ間に別のまとめ操作が始まっていたら、その表示を上書きしない。
@@ -1667,6 +1702,11 @@ final class RemoteLibraryState {
                   let entry = libraries.first(where: { $0.id == libraryUUID }) else { return }
             if entry.locked, !lockIsSet { forgetFacetValues() }
             lockIsSet = entry.locked
+            // 一覧の画面で施錠が外れたと分かったら、施錠の文だけを消す（解錠フォームの間は `watchForUnlock` が扱う）。
+            if !entry.locked, !isLockedOut,
+               errorText == Self.lockedWithoutKeyMessage || errorText == Self.message(for: .libraryLocked) {
+                errorText = nil
+            }
         } while lockStateNeedsRefetch
     }
 
@@ -2442,7 +2482,7 @@ final class RemoteLibraryState {
             case .fetched(let manifest):
                 m = manifest
             case .refused(let e):
-                self.presentOpenRefusal(e)
+                self.presentRemoteError(e)
                 ViewerWindowRegistry.shared.cancelOpen(identity)
                 return
             case .unavailable:
@@ -2743,7 +2783,7 @@ final class RemoteLibraryState {
         }
         if let refusal {
             // 内蔵へ倒しても同じ拒否に当たるだけなので、何も開かずに理由を出す（施錠なら解錠のフォームへ戻す）。
-            presentOpenRefusal(refusal)
+            presentRemoteError(refusal)
             return
         }
         guard let manifest = fetched else {
@@ -3226,24 +3266,10 @@ final class RemoteLibraryState {
         }
     }
 
-    /// 本を開くのを断られたときの表示。
-    private func presentOpenRefusal(_ e: RemoteClientError) {
-        presentRefusal(e, whenSilent: String(localized: "本を開けませんでした"))
-    }
-
-    /// 断られたことの表示。鍵を持たずに開いた窓で後から施錠されたときは `presentRemoteError` が何も出さないので、
-    /// `text` を出す（前の文があっても替える）。解錠のフォームが出ている窓（`locked`）では、先に断られた操作が
-    /// 出した施錠の文を残す。
-    private func presentRefusal(_ e: RemoteClientError, whenSilent text: String) {
-        let openedWithoutKey = libraryToken == nil && !locked
-        presentRemoteError(e)
-        if case .libraryLocked = e, openedWithoutKey { errorText = text }
-    }
-
     /// `manifestForOpening` の結果。取り消しは分けない（呼び手が `Task.isCancelled` を先に見る）。
     private enum OpeningManifest {
         case fetched(ManifestDTO)
-        /// 書庫の施錠か、取り直しても続いた混雑。呼び手は `presentOpenRefusal` に渡し、本を開かない。
+        /// 書庫の施錠か、取り直しても続いた混雑。呼び手は `presentRemoteError` に渡し、本を開かない。
         case refused(RemoteClientError)
         case unavailable
     }

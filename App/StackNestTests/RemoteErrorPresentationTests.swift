@@ -37,12 +37,12 @@ struct RemoteErrorPresentationTests {
         RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil)
     }
 
-    private func makeState(libraryToken: String?,
+    private func makeState(libraryToken: String?, locked: Bool = true,
                            coverCache: RemoteCoverCache? = nil) -> RemoteLibraryState {
         RemoteLibraryState(
             client: RemoteLibraryClient(baseURL: URL(string: "http://127.0.0.1:1/")!, deviceToken: "device"),
             serverID: UUID(), libraryUUID: "LIB-\(UUID().uuidString)",
-            libraryName: "テスト", locked: true, libraryToken: libraryToken,
+            libraryName: "テスト", locked: locked, libraryToken: libraryToken,
             coverCache: coverCache ?? makeMemoryOnlyCache())
     }
 
@@ -98,13 +98,23 @@ struct RemoteErrorPresentationTests {
         #expect(s.errorText != nil)
     }
 
-    @Test("既にトークンが無ければ失効処理は何もしない")
-    func invalidateIsNoOpWithoutToken() {
-        let s = makeState(libraryToken: nil)
-        s.errorText = nil
+    @Test("鍵を持たずに開いた窓でも、後から施錠されたら解錠フォームを出す", arguments: [nil, "前の文"])
+    func aLockWithoutATokenShowsTheUnlockForm(_ earlier: String?) {
+        let s = makeState(libraryToken: nil, locked: false)
+        s.errorText = earlier
         s.presentRemoteError(.libraryLocked)
         #expect(s.libraryToken == nil)
-        #expect(s.errorText == nil)      // 余計なエラー表示を出さない
+        #expect(s.locked == true)
+        #expect(s.errorText == RemoteLibraryState.lockedWithoutKeyMessage)
+    }
+
+    @Test("解錠フォームが出ている間に届いた施錠の 403 は、出ている文を替えない", arguments: [nil, "パスワードが違います"])
+    func aLockRefusalOnTheUnlockFormKeepsItsText(_ shown: String?) {
+        let s = makeState(libraryToken: nil)
+        s.errorText = shown
+        s.presentRemoteError(.libraryLocked)
+        #expect(s.locked == true)
+        #expect(s.errorText == shown)
     }
 
     @Test("施錠の変更・解除の 429 はパスワードの試行の文、403 は現在のパスワードの文、ほかは渡した文")
@@ -129,6 +139,8 @@ final class RemoteRefusalStub: URLProtocol, @unchecked Sendable {
         var body = Data()
         /// 非 nil なら、届いたことを `arrived` で知らせ、`release` まで応答を止める。
         var hold: Hold?
+        /// 非 nil なら、応答せずにこの通信の失敗にする。
+        var failure: URLError.Code?
 
         static func refused(_ status: Int, code: String?, message: String, retryAfter: String? = nil) -> Reply {
             var inner = ["message": message]
@@ -187,6 +199,10 @@ final class RemoteRefusalStub: URLProtocol, @unchecked Sendable {
         let response = HTTPURLResponse(url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1",
                                        headerFields: reply.headers)!
         let respond: @Sendable () -> Void = {
+            if let failure = reply.failure {
+                self.client?.urlProtocol(self, didFailWithError: URLError(failure))
+                return
+            }
             self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             self.client?.urlProtocol(self, didLoad: reply.body)
             self.client?.urlProtocolDidFinishLoading(self)
@@ -494,7 +510,8 @@ final class RemoteLimitPresentationTests {
         let s = makeState(["DELETE /books/1": [lockedReply]])
         s.startBatchDelete(ids: [1], trash: true)
         await waitFor { s.editSummary != nil }
-        #expect(s.errorText == RemoteLibraryState.message(for: .libraryLocked))
+        #expect(s.locked)
+        #expect(s.errorText == RemoteLibraryState.lockedWithoutKeyMessage)
     }
 
     @Test("複数の削除: 書庫が施錠されていたら残りを送らず、解錠のフォームへ戻す")
@@ -641,10 +658,11 @@ final class RemoteLimitPresentationTests {
         return s
     }
 
-    @Test("鍵を持たずに開いた窓で後から施錠された本を開くと、開けなかったことを出す", arguments: [false, true])
-    func lockedOpenWithoutAKeySaysItCouldNotOpen(_ byReference: Bool) async {
+    @Test("鍵を持たずに開いた窓で後から施錠された本を開くと、施錠の文を出して解錠のフォームにする", arguments: [false, true])
+    func lockedOpenWithoutAKeyShowsTheUnlockForm(_ byReference: Bool) async {
         let s = await openLockedBook(byReference: byReference, libraryToken: nil)
-        #expect(s.errorText == String(localized: "本を開けませんでした"))
+        #expect(s.locked)
+        #expect(s.errorText == RemoteLibraryState.lockedWithoutKeyMessage)
     }
 
     @Test("鍵のある窓では、施錠の文を出して解錠のフォームへ戻す", arguments: [false, true])
@@ -655,12 +673,13 @@ final class RemoteLimitPresentationTests {
         #expect(s.locked)
     }
 
-    @Test("鍵を持たずに開いた窓では、前の文が残っていても、開けなかったことに替える")
+    @Test("鍵を持たずに開いた窓では、前の文が残っていても、施錠の文に替える")
     func lockedOpenWithoutAKeyReplacesAnEarlierMessage() async {
         let (s, _, book) = openState([lockedReply])
         s.errorText = "前の文"
         await openBuiltIn(s, book)
-        #expect(s.errorText == String(localized: "本を開けませんでした"))
+        #expect(s.locked)
+        #expect(s.errorText == RemoteLibraryState.lockedWithoutKeyMessage)
     }
 
     @Test("鍵のある窓で続けて断られても、後の 1 つが施錠の文を替えない")
@@ -833,7 +852,128 @@ final class RemoteLimitPresentationTests {
         #expect(RemoteRefusalStub.count("GET /facets/author") == 1)
     }
 
+    // MARK: 別の場所での施錠と、その解除
+
+    /// 解錠の画面が出ている窓。`libraries` は書庫の一覧の応答（この書庫の施錠の有無、または失敗）。
+    private func lockedOutState(_ libraries: (RemoteLibraryState) -> [RemoteRefusalStub.Reply],
+                                unlock: RemoteRefusalStub.Reply = .init(status: 403)) -> RemoteLibraryState {
+        let s = makeState([:])
+        s.locked = true
+        s.errorText = RemoteLibraryState.lockedWithoutKeyMessage
+        RemoteRefusalStub.reset(["GET /libraries": libraries(s), "POST /unlock": [unlock]])
+        return s
+    }
+    private func library(_ s: RemoteLibraryState, locked: Bool) -> RemoteRefusalStub.Reply {
+        .json([LibraryDTO(id: s.libraryUUID, name: "テスト", locked: locked, bookCount: 0)])
+    }
+
+    @Test("解錠の画面の間に施錠が外れたら、一覧へ戻る（施錠が続く間は待つ）")
+    func unlockedElsewhereReturnsToTheList() async {
+        let s = lockedOutState { [library($0, locked: true), library($0, locked: false)] }
+        await s.watchForUnlock(every: .milliseconds(5))
+        #expect(s.locked == false)
+        #expect(s.errorText == nil)
+        #expect(RemoteRefusalStub.count("GET /libraries") == 2)
+        // 一覧・棚は、出てくる一覧の側が自分で取る。
+        #expect(RemoteRefusalStub.count("GET /books") == 0)
+        #expect(RemoteRefusalStub.count("GET /shelves") == 0)
+    }
+
+    @Test("施錠が続く・取れない・一覧に書庫が無い間は、解錠の画面と文を変えない",
+          arguments: ["locked", "500", "offline", "missing"])
+    func anUnreachableServerKeepsTheUnlockForm(_ kind: String) async {
+        let s = lockedOutState { s in
+            switch kind {
+            case "locked": [library(s, locked: true)]
+            case "500": [.init(status: 500)]
+            case "offline": [.init(failure: .notConnectedToInternet)]
+            default: [.json([LibraryDTO]())]
+            }
+        }
+        let shown = String(localized: "パスワードが違います")
+        s.errorText = shown
+        let watch = Task { await s.watchForUnlock(every: .milliseconds(5)) }
+        await waitFor { RemoteRefusalStub.count("GET /libraries") >= 3 }
+        #expect(RemoteRefusalStub.count("GET /libraries") >= 3)
+        watch.cancel()
+        await watch.value   // 取り消しで終わる
+        #expect(s.locked)
+        #expect(s.errorText == shown)
+    }
+
+    @Test("解錠できた後に遅れて届いた「施錠なし」では、鍵も画面も変えない")
+    func aLateAnswerAfterUnlockingChangesNothing() async {
+        let hold = RemoteRefusalStub.Hold()
+        let s = lockedOutState { s in
+            var reply = library(s, locked: false)
+            reply.hold = hold
+            return [reply]
+        }
+        let watch = Task { await s.watchForUnlock(every: .milliseconds(5)) }
+        await waitFor { RemoteRefusalStub.count("GET /libraries") == 1 }
+        #expect(RemoteRefusalStub.count("GET /libraries") == 1)
+        s.libraryToken = "KEY"
+        s.errorText = "別の文"
+        hold.release()
+        await watch.value
+        #expect(s.locked)
+        #expect(s.libraryToken == "KEY")
+        #expect(s.errorText == "別の文")
+    }
+
+    @Test("解錠を待つ間に施錠が外れて一覧へ戻ったら、解錠の失敗の文を一覧に出さない", arguments: [403, 429, 500])
+    func aFailedUnlockAfterReturningToTheListStaysQuiet(_ status: Int) async {
+        let hold = RemoteRefusalStub.Hold()
+        let s = lockedOutState({ [library($0, locked: false)] }, unlock: .init(status: status, hold: hold))
+        let unlock = Task { await s.unlock(password: "x") }
+        for await _ in hold.arrived { break }
+        await s.watchForUnlock(every: .milliseconds(5))
+        #expect(s.locked == false)
+        hold.release()
+        await unlock.value
+        #expect(s.locked == false)
+        #expect(s.libraryToken == nil)
+        #expect(s.errorText == nil)
+    }
+
+    @Test("一覧へ戻った後に解錠が通ったら、鍵のある施錠された書庫として続ける")
+    func aLateSuccessfulUnlockKeepsTheKeyAndTheLock() async {
+        let hold = RemoteRefusalStub.Hold()
+        var reply = RemoteRefusalStub.Reply.json(["libraryToken": "KEY"])
+        reply.hold = hold
+        let s = lockedOutState({ [library($0, locked: false)] }, unlock: reply)
+        let unlock = Task { await s.unlock(password: "x") }
+        for await _ in hold.arrived { break }
+        await s.watchForUnlock(every: .milliseconds(5))
+        hold.release()
+        await unlock.value
+        #expect(s.libraryToken == "KEY")
+        #expect(s.locked)
+        #expect(s.errorText == nil)
+    }
+
+    @Test("一覧の画面で施錠が外れたと分かったら、施錠の文だけを消す", arguments: ["鍵なし", "鍵あり", "別の文"])
+    func onlyTheLockMessageIsCleared(_ kind: String) async {
+        let text = switch kind {
+        case "鍵なし": RemoteLibraryState.lockedWithoutKeyMessage
+        case "鍵あり": RemoteLibraryState.message(for: .libraryLocked)
+        default: kind
+        }
+        let s = makeState([:])
+        RemoteRefusalStub.reset(["GET /libraries": [library(s, locked: false)]])
+        s.errorText = text
+        s.handleLiveEvent(.settingsChanged(library: s.libraryUUID))
+        await waitFor { RemoteRefusalStub.count("GET /libraries") == 1 && !s.isLockStateRefreshInFlight }
+        #expect(RemoteRefusalStub.count("GET /libraries") == 1)
+        #expect(s.errorText == (kind == "別の文" ? text : nil))
+    }
+
     // MARK: サイドバーの棚
+
+    private nonisolated static let lostAccessReplies: [RemoteRefusalStub.Reply] = [
+        .init(status: 403, headers: [RemoteClientError.libraryLockedHeader: "1"]),
+        .init(status: 401), .init(status: 403), .init(status: 404),
+    ]
 
     private let favorites = ShelfDTO(id: 1, title: "お気に入り", kind: "favorites", isSmart: false)
     private func shelf(_ id: Int64) -> ShelfDTO { ShelfDTO(id: id, title: "棚 \(id)", kind: "playlist", isSmart: false) }
@@ -894,16 +1034,24 @@ final class RemoteLimitPresentationTests {
         #expect(RemoteRefusalStub.count("GET /shelves") == 1)
     }
 
-    @Test("書庫を見る資格を失ったら、今までどおり棚を消してライブラリに戻す", arguments: [
-        RemoteRefusalStub.Reply(status: 403, headers: [RemoteClientError.libraryLockedHeader: "1"]),
-        .init(status: 401), .init(status: 403), .init(status: 404),
-    ])
+    @Test("書庫を見る資格を失ったら、棚だけを消し、選択は変えない", arguments: lostAccessReplies)
     func lostAccessClearsTheShelves(_ reply: RemoteRefusalStub.Reply) async {
         let (s, _) = shelfState([reply])
         await s.loadShelves()
         #expect(s.shelves.isEmpty)
-        #expect(s.sidebarSelection == .library)
+        #expect(s.sidebarSelection == .shelf(3))
         #expect(s.favoriteBookIDs.isEmpty)
+        #expect(RemoteRefusalStub.count("GET /books") == 0)
+    }
+
+    @Test("書庫を見る資格を失った後に保存されるブラウズの状態は、元の棚のまま", arguments: lostAccessReplies)
+    func lostAccessDoesNotSaveAnotherSelection(_ reply: RemoteRefusalStub.Reply) async {
+        let (s, _) = shelfState([reply])
+        await s.loadShelves()
+        s.persistBrowseState()
+        let saved = RemoteBrowsePreferences(defaults: prefs.defaults)
+            .browseState(serverID: s.serverID, libraryUUID: s.libraryUUID)
+        #expect(saved?.sidebar == .shelf(3))
     }
 
     @Test("待つ間に取り消されたら何も変えない", arguments: [true, false])

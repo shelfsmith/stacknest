@@ -276,6 +276,8 @@ struct RemoteLibraryView: View {
             }
         }
         .padding(40)
+        // 別の場所で施錠が外れたら一覧へ戻す（フォームが出ている間だけ見る）。
+        .task { await state.watchForUnlock() }
     }
 
     // MARK: - Browse
