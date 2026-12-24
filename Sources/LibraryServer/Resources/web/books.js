@@ -389,18 +389,20 @@ export async function openLibraryRoute(uuid, query, deps) {
     const routeHash = deps.getHash();
     const searchStart = captureSearchStart(deps.doc);
     const run = ++routeRun;
+    // 後から始まった描き直しか、移った先の画面が引き受けている。
+    const takenOver = () => run !== routeRun || deps.getHash() !== routeHash;
     stopBusyWait();
     try {
         if (deps.isFreshEntry()) deps.showSkeleton();
         const res = await deps.probe();
+        if ((res.status === 403 || res.status === 404) && takenOver()) return undefined;
         if (isLockedResponse(res)) return deps.onLocked();
         if (res.status === 404) return deps.onUnshared();
         if (!res.ok) throw await responseError(res);
         return await deps.renderBooks(uuid, query, routeHash, searchStart);
     } catch (e) {
         if (!isBusyError(e) && !e?.locked) throw e;
-        // 後から始まった描き直しか、移った先の画面が引き受けている。
-        if (run !== routeRun || deps.getHash() !== routeHash) return undefined;
+        if (takenOver()) return undefined;
         if (e.locked) return deps.onLocked();
         if (!shownScreenFor(uuid)) throw e;
         keepShownScreen(e, query, deps);

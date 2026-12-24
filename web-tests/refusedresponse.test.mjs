@@ -155,6 +155,38 @@ test("openLibraryRoute: 印のない 403 は解錠にせず投げる", async () 
     assert.equal(log.locked, 0);
 });
 
+/// 1 本目の route を hold の所で待たせ、その間に change を行ってから、1 本目に reply を返す。
+async function lateReply(hold, reply, change) {
+    let respond;
+    let hash = "#/lib/U";
+    let unshared = 0;
+    const gate = new Promise((r) => { respond = r; });
+    const { log, deps } = routeDeps({
+        getHash: () => hash, onUnshared: () => { unshared += 1; },
+        probe: hold === "probe" ? () => gate : async () => new Response("{}"),
+        renderBooks: async () => { throw await api.responseError(await gate); },
+    });
+    const first = openLibraryRoute("U", {}, deps);
+    await settle();
+    if (change === "redraw") {
+        await openLibraryRoute("U", {}, { ...deps, probe: async () => new Response("{}"), renderBooks: async () => {} });
+    } else {
+        hash = "#/libraries";
+    }
+    respond(reply());
+    await first;
+    assert.deepEqual([log.locked, unshared], [0, 0]);
+}
+const missing = () => new Response(null, { status: 404 });
+for (const [change, label] of [["redraw", "後の描き直し"], ["leave", "別の画面"]]) {
+    test(`openLibraryRoute: ${label}が引き受けた後の確かめの 403・404 は何もしない`, async () => {
+        for (const reply of [locked, refused, missing]) await lateReply("probe", reply, change);
+    });
+    test(`openLibraryRoute: ${label}が引き受けた後の一覧の施錠は何もしない`, async () => {
+        await lateReply("list", locked, change);
+    });
+}
+
 // ---- リーダー ------------------------------------------------------------------
 
 const BACK = "#/lib/U?q=abc";
@@ -184,9 +216,10 @@ for (const [where, make] of [
     ["ページ", (r) => ({ manifest: manifest(), pages: r })],
 ]) {
     test(`リーダー: ${where} の印のある 403 は解錠の画面へ`, async () => {
-        const { toasts } = await openReader(make(locked));
+        const { root, toasts } = await openReader(make(locked));
         assert.equal(location.hash, "#/lib/U");
         assert.deepEqual(toasts, [LOCKED]);
+        assert.equal(root.childNodes.length, 0, "リーダーは片付いている");
     });
     test(`リーダー: ${where} の印のない 403 は文を出して戻る先へ`, async () => {
         const { toasts } = await openReader(make(refused));

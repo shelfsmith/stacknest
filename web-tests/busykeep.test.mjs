@@ -386,6 +386,7 @@ test("画面を離れた後に続きの読み込みが施錠で断られても�
 test("確かめが 403 で断られたら、断られた文と「やめる」「もう一度」を出す", async () => {
     const saved = localStorage.getItem("stacknest.token");
     localStorage.removeItem("stacknest.token");
+    const savedHistory = globalThis.history;
     globalThis.history = { replaceState: (_s, _t, url) => { hash = url.slice(url.indexOf("#")); } };
     answer = { me: [403, {}] };
     try {
@@ -405,6 +406,7 @@ test("確かめが 403 で断られたら、断られた文と「やめる」「
         assert.equal(localStorage.getItem("stacknest.token"), null);
     } finally {
         localStorage.setItem("stacknest.token", saved);
+        globalThis.history = savedHistory;
     }
 });
 

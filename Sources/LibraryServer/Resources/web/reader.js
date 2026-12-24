@@ -521,8 +521,8 @@ export async function renderReader(uuid, bookId, query, deps) {
                 typeof onLibraryUnshared === "function" && onLibraryUnshared();
             } else if (e && e.locked) {
                 toast(t("このライブラリはロックされています"));
-                location.hash = `#/lib/${encodeURIComponent(uuid)}`;   // 解錠の画面
                 teardown();
+                location.hash = `#/lib/${encodeURIComponent(uuid)}`;   // 解錠の画面
             } else if (e && e.name === "AbortError") {
                 return; // 中断は正常系
             } else {

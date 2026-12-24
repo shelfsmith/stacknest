@@ -131,7 +131,8 @@ export async function acceptPairingToken(token, ui, deps = {}) {
                     ? t("トークンが正しくありません")
                     : t("このペアリングのリンクは使えません"));
                 return "rejected";
-            default: {
+            case "refused":
+            case "retry": {
                 const refused = decision === "refused";
                 const message = refused ? t("サーバに断られました") : t("サーバに接続できません");
                 if (saved) {
