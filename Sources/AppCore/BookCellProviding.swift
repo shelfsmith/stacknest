@@ -2,7 +2,8 @@
 import SwiftUI
 
 /// リスト表のセル描画に必要な列値を供給する。BookRow（ローカル）と BookListItemDTO（リモート）が
-/// App ターゲットで適合する。playDate は供給元で意味が異なるため単一名 playDateValue に集約。
+/// App ターゲットで適合する。本を最後に開いた日は、供給元で名前が違う
+/// （BookRow は playDate、BookListItemDTO は lastReadAt）ので playDateValue にそろえる。
 /// それ以外は両者の既存プロパティ名と一致させる。
 public protocol BookCellProviding {
     var title: String { get }
