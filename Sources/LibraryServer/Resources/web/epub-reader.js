@@ -74,15 +74,16 @@ function escapeRegExp(s) {
 /// （resolveBackHash 自体は reader.js から export されているが、ここから import すると
 /// reader.js ⇄ epub-reader.js の循環になるため引数で受け取る）。
 ///
-/// 戻り値: teardown 関数（reader.js の activeReaderTeardown にそのまま登録できる）。
-/// 呼び出し側は `activeReaderTeardown = await renderEPUBReader(...)` の形で使うこと。
+/// onMounted(teardown): 画面に載せた直後（最初の await より前）に呼ぶ。呼び出し側はここで片付けの関数を
+/// 登録する（読み込みの終わりを待って登録すると、その間に開いた別の本の分を上書きするため）。
+/// 戻り値: 同じ teardown 関数。
 ///
 /// レース対策: hashchange の監視は本文取得（/file）より前、DOM をマウントした直後に
 /// 登録する。JS はここから最初の await まで同期実行されるため、ダウンロード中に
 /// hash が変わっても onHashChange が確実に発火し teardown() が walk する
 /// （root は既に appEl() 配下にあるので取りこぼしが無い）。以降の各 await の後でも
 /// torn を確認し、既に teardown 済みなら以降の処理（view.open 等）を行わない。
-export async function renderEPUBReader(uuid, bookId, query, deps, manifest, backHash) {
+export async function renderEPUBReader(uuid, bookId, query, deps, manifest, backHash, onMounted) {
     const { el, toast, appEl, cancelActiveTransition } = deps;
     document.title = "StackNest";
 
@@ -199,6 +200,7 @@ export async function renderEPUBReader(uuid, bookId, query, deps, manifest, back
     window.addEventListener("keydown", onKey);
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("hashchange", onHashChange);
+    onMounted?.(teardown);
 
     // 本を取得して開く。
     try {
@@ -298,14 +300,16 @@ export async function renderEPUBReader(uuid, bookId, query, deps, manifest, back
     } catch (e) {
         // T4 レビュー Important #1: 401 は api.js が #/pair へ遷移済み（reader.js と同じ扱い）。誤った toast を出さない。
         if (e instanceof UnauthorizedError) return teardown;
-        if (!torn && e?.locked) {
+        // 閉じた後の失敗では動かさない。hash は hashchange の配達より先に変わるので直に見る。
+        const closed = torn || !readerHashPattern.test(location.hash);
+        if (!closed && e?.locked) {
             toast(t("このライブラリはロックされています"));
             teardown();
             location.hash = `#/lib/${encodeURIComponent(uuid)}`;   // 解錠の画面
             return teardown;
         }
         // 施錠でない 403 は responseError の文（サーバの文か「サーバに断られました」）。
-        if (!torn) toast(e instanceof NetworkError ? t("サーバに接続できません")
+        if (!closed) toast(e instanceof NetworkError ? t("サーバに接続できません")
             : e?.status === 403 ? e.message : t("本を開けませんでした"));
         console.error(e);
     }

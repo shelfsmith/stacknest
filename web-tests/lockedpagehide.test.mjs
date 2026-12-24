@@ -155,9 +155,10 @@ let nextBook = 0;
 async function openReader({ locked }) {
     const uuid = locked ? "LOCKED" : "OPEN";
     if (locked) saveLibToken(uuid, "KEY");
+    location.hash = `#/lib/${uuid}/read/${++nextBook}`;
     const root = new FakeElement();
     const toasts = [];
-    const done = renderReader(uuid, ++nextBook, {}, {
+    const done = renderReader(uuid, nextBook, {}, {
         el, appEl: () => root, toast: (s) => toasts.push(s), onLibraryUnshared: () => toasts.push("unshared"),
     });
     return { root, toasts, done };
@@ -226,18 +227,18 @@ test("the current page is loaded again when the reader was hidden before it arri
 test("a reader hidden while a page is loading stays open and loads that page on return", async () => {
     abortHeld = true;
     holdPages = () => true;
-    location.hash = "#/reader";
     const { root, toasts, done } = await openReader({ locked: true });
+    const opened = location.hash;
     await settle();
     hide();
     await settle();
-    assert.equal(location.hash, "#/reader");
+    assert.equal(location.hash, opened);
     assert.deepEqual(toasts, []);
     holdPages = () => false;
     show(true);
     await done; await settle();
     assert.ok(root.find("reader-page"), "the page is shown");
-    assert.equal(location.hash, "#/reader");
+    assert.equal(location.hash, opened);
     assert.deepEqual(toasts, []);
 });
 

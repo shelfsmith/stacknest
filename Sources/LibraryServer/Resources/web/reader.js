@@ -11,6 +11,8 @@ import { t } from "./i18n.js";
 
 // 同時に存在するリーダーは 1 つ。再マウント前に前インスタンスを確実に teardown する。
 let activeReaderTeardown = null;
+// renderReader を呼ぶたびに進む番号。待ちの間に次の呼び出しが始まったかを見る。
+let readerRun = 0;
 
 // ---- G17 Pack C: ドラッグめくり定数 -------------------------------------------
 const DRAG_HYSTERESIS = 10;      // px。これ未満は方向未確定（タップ/縦スクロールと非衝突）
@@ -122,6 +124,15 @@ export async function renderReader(uuid, bookId, query, deps) {
     const maxw = 1600;
     const book = `${uuid}|${bookId}`;
 
+    // 待ちの間に、別の本・別の画面へ移ったか、同じ本を開き直したか。そうなら遅れて届いた結果は捨てる
+    // （描かない・文を出さない・hash を変えない）。hash は hashchange の配達より先に変わるので直に見る。
+    const run = ++readerRun;
+    const readerHashPattern = new RegExp(
+        // 終端を閉じる（read/1 が read/12 に前方一致しないように。epub-reader.js と同じ形）
+        `^#/lib/${escapeRegExp(encodeURIComponent(uuid))}/read/${escapeRegExp(String(bookId))}(?=[/?#]|$)`
+    );
+    const superseded = () => run !== readerRun || !readerHashPattern.test(location.hash);
+
     // 「戻る」先 hash。books.js openAt() が付与した from=（開いた時点の絞り込み一覧 hash）を
     // 優先し、直リンク/不正値のときのみ従来の #/lib/<uuid> にフォールバックする（G17 T2）。
     const backHash = resolveBackHash(uuid, query);
@@ -134,6 +145,7 @@ export async function renderReader(uuid, bookId, query, deps) {
     try {
         manifest = await fetchManifest(uuid, bookId);
     } catch (e) {
+        if (superseded()) return;
         if (e instanceof UnauthorizedError) return; // api.js が #/pair へ遷移済み
         if (e instanceof NetworkError) {
             toast(t("サーバに接続できません"));
@@ -157,12 +169,17 @@ export async function renderReader(uuid, bookId, query, deps) {
         return;
     }
 
+    if (superseded()) return;
+
     // G48-3: テキスト EPUB は foliate-js のリーダーへ。画像本 EPUB はページ経路
-    // （pageCount>0）を返すのでここには来ない。teardown は既存の activeReaderTeardown
-    // にそのまま登録し、次の renderReader 呼び出し冒頭の掃除（上の if 節）で拾えるようにする。
+    // （pageCount>0）を返すのでここには来ない。teardown は画面に載せた時点で
+    // （本体の読み込みを待たずに）activeReaderTeardown に登録し、次の renderReader 呼び出し冒頭の
+    // 掃除（上の if 節）で拾えるようにする。
     if (manifest.format === "epub") {
         const { renderEPUBReader } = await import("./epub-reader.js");
-        activeReaderTeardown = await renderEPUBReader(uuid, bookId, query, deps, manifest, backHash);
+        if (superseded()) return;
+        await renderEPUBReader(uuid, bookId, query, deps, manifest, backHash,
+            (teardown) => { activeReaderTeardown = teardown; });
         return;
     }
 
@@ -298,7 +315,8 @@ export async function renderReader(uuid, bookId, query, deps) {
         try {
             await postProgress(uuid, bookId, apiIndex, restartIntent);
         } catch (e) {
-            if (e && e.status === 404) {
+            // 閉じるときに送った分の失敗は必ず閉じた後に届くので、画面を動かさない。
+            if (e && e.status === 404 && !torn && !superseded()) {
                 typeof onLibraryUnshared === "function" && onLibraryUnshared();
             }
             // その他エラーは握り潰す（progress は best-effort）
@@ -515,7 +533,7 @@ export async function renderReader(uuid, bookId, query, deps) {
             made = await decodeAll(indices);
         } catch (e) {
             if (my === renderToken) loadingEl.classList.add("hidden");
-            if (my !== renderToken) return; // 古い描画は捨てる
+            if (my !== renderToken || superseded()) return; // 古い描画・閉じた後の失敗は捨てる
             if (e && e.status === 404) {
                 toast(t("配信が停止されました"));
                 typeof onLibraryUnshared === "function" && onLibraryUnshared();
@@ -534,8 +552,8 @@ export async function renderReader(uuid, bookId, query, deps) {
             return;
         }
 
-        // 古い描画になっていたら作った URL を破棄
-        if (my !== renderToken) { for (const m of made) URL.revokeObjectURL(m.url); return; }
+        // 古い描画になっていたら（閉じた後も）作った URL を破棄
+        if (my !== renderToken || superseded()) { for (const m of made) URL.revokeObjectURL(m.url); return; }
 
         // 読み込み完了 → インジケータを隠す
         loadingEl.classList.add("hidden");
@@ -936,6 +954,7 @@ export async function renderReader(uuid, bookId, query, deps) {
     function teardown() {
         if (torn) return;
         torn = true;
+        renderToken++;        // 取得中の show() の結果を捨てる
         engine.stop();
         cancelActiveDrag();   // G17 Pack C: 進行中のドラッグ/リリーススプリング・隣接 view を破棄
         destroyCurView();
@@ -956,9 +975,6 @@ export async function renderReader(uuid, bookId, query, deps) {
     }
 
     // 17. hashchange 監視（リーダー離脱検出）
-    const readerHashPattern = new RegExp(
-        `^#/lib/${escapeRegExp(encodeURIComponent(uuid))}/read/${escapeRegExp(String(bookId))}`
-    );
     function onHashChange() {
         if (!readerHashPattern.test(location.hash)) {
             teardown();
@@ -989,7 +1005,11 @@ export async function renderReader(uuid, bookId, query, deps) {
             close();
             let book = null;
             try { book = await fetchAdjacent(uuid, bookId, "next"); }
-            catch { toast(t("次の巻を取得できませんでした")); return; }
+            catch {
+                if (!torn && !superseded()) toast(t("次の巻を取得できませんでした"));
+                return;
+            }
+            if (torn || superseded()) return;
             if (!book) { toast(t("これが最後の巻です")); return; }
             openVolume(book);
         });
