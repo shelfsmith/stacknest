@@ -9,6 +9,10 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 ## [Unreleased]
 
+### Added
+
+- The update window now shows the notes of every version newer than the one you have. When you skip versions, you can read there what changed in between (up to the 10 newest versions).
+
 ### Fixed
 
 **Remote app**
@@ -33,6 +37,18 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 - You can now choose a PDF as a cover file (its first page becomes the cover). If the PDF can't be used, a message says so.
 - When you crop a cover in a small window, the buttons at the bottom are no longer hidden.
+
+**Web**
+
+- When the server refused a request for a reason other than a lock, the unlock form or "This library is locked" could appear. The unlock form now appears only when the library is locked; otherwise a message says that the server refused.
+- If the library turns out to be locked while you are reading or loading more of the list, the unlock form now appears.
+- When the server refuses pairing, a message now says so (before, it was treated as if the key were invalid). On a device that isn't paired yet, you can try again.
+- A loading error that arrives after you close a book no longer changes the screen you are looking at.
+
+**CLI and MCP**
+
+- The CLI could crash when the server (`--url` or `STACKNEST_URL`) wasn't written correctly. It now stops and shows the correct form.
+- When you remove several books at once, it now stops at a failure that would affect the remaining books too, such as a lost connection or missing permission. It then lists the IDs of the books that were removed, that failed, whose result is unknown, and that were not processed.
 
 ## [0.18.3] - 2026-12-23 — Security review and fixes (Phase G77–G84)
 
