@@ -56,6 +56,11 @@ _SEARCH_ERROR_PREFIX = re.compile(r"^(?:エラー|Error): ", re.MULTILINE)  # l1
 _PER_ID_ERROR_LINE = re.compile(r"^(?:エラー|Error) \(id=(?P<id>\d+)\): (?P<message>.*) \[(?P<code>[a-z_]+)\]$", re.MULTILINE)  # l10n:ignore parses the CLI's Japanese error prefix; never shown
 
 
+# `rm` prints this line before the error when it stops partway; it says which books were removed, so it is kept
+# in front of the rewritten error.
+_RM_SUMMARY_LINE = re.compile(r"^(?:中断しました。|Stopped\. )[^\n]*\n", re.MULTILINE)  # l10n:ignore parses the CLI's Japanese summary line; never shown
+
+
 def _limit_text(code: str, message: str) -> str | None:
     """The English text for a limit refusal, or None when the message lacks the number the text needs."""
     text = _LIMIT_ERRORS[code]
@@ -95,16 +100,18 @@ def _english_search_error(stderr: str) -> str:
     head = _SEARCH_ERROR_PREFIX.search(stderr, 0, tail.start())
     if not head:
         return stderr
+    summary_line = _RM_SUMMARY_LINE.search(stderr, 0, head.start())
+    summary = summary_line.group() if summary_line else ""
     code = tail.group("code")
     if code in _LIMIT_ERRORS:
         text = _limit_text(code, stderr[head.end():tail.start()])
-        return stderr if text is None else f"{text} [{code}]"
+        return stderr if text is None else f"{summary}{text} [{code}]"
     text = _SEARCH_QUERY_ERRORS[code]
     if code in ("invalid_pattern", "unknown_field"):
         # the server message is "<sentence>: <what the user wrote>" in either language
         _, sep, detail = stderr[head.end():tail.start()].partition(": ")
         text = f"{text}: {detail}" if sep and detail else f"{text}."
-    return f"{text} [{code}]"
+    return f"{summary}{text} [{code}]"
 
 
 # G74: add failure reasons. The server writes failures[].message in the CLI's language; MCP is English

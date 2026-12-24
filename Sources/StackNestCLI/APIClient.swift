@@ -20,6 +20,16 @@ enum APIError: Error, CustomStringConvertible {
     /// `refused` として読む 403 の code。
     static let refusedCodes: Swift.Set<String> = ["path_operations_disabled", "path_not_acceptable", "trash_not_acceptable"]
 
+    /// 続けて複数の本を扱うとき、ほかの本でも同じ結果になる失敗か（true なら残りを試さずに止める）。
+    var stopsBatch: Bool {
+        switch self {
+        case .network: return true
+        case .http(let s): return [401, 403, 429, 503].contains(s)
+        case .refused(let code, _): return RequestLimitCode(rawValue: code) != nil || code == "path_operations_disabled"
+        case .notFound, .decode, .searchQuery, .invalidPathSegment: return false
+        }
+    }
+
     var description: String {
         switch self {
         case .notFound: return L10n.text("HTTP 404: リソースが見つかりません")

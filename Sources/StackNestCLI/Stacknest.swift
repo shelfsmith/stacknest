@@ -375,13 +375,23 @@ struct Rm: ParsableCommand {
             let client = APIClient(endpoint: ep)
             let lib = try resolveLibrary(client: client, libArg: common.library)
 
+            var removedIDs: [Int] = []
             var failedIDs: [Int] = []
-            for id in ids {
+            for (index, id) in ids.enumerated() {
                 do {
                     try client.remove(uuid: lib.id, id: id, trash: trash)
+                    removedIDs.append(id)
                     if !common.json {
                         print(L10n.format("削除しました (id=%lld)", id))
                     }
+                } catch let e as APIError where e.stopsBatch {
+                    // A refused request removed nothing, so its book is still to do; a lost connection leaves it unknown.
+                    var unknownIDs: [Int] = []
+                    if case .network = e { unknownIDs = [id] }
+                    let remainingIDs = Array(ids[(unknownIDs.isEmpty ? index : index + 1)...])
+                    fputs(rmStoppedLine(removed: removedIDs, failed: failedIDs,
+                                        unknown: unknownIDs, remaining: remainingIDs), stderr)
+                    throw e
                 } catch {
                     fputs(L10n.format("エラー (id=%lld): %@\n", id, terminalSafe("\(error)")), stderr)
                     failedIDs.append(id)
@@ -392,6 +402,16 @@ struct Rm: ParsableCommand {
             }
         }
     }
+}
+
+/// `rm` を途中で止めたときの標準エラーの 1 行（どの本が消え、どの本が残っているか）。
+/// 英文の頭と日本語の頭は MCP（mcp-stacknest/cli.py の `_RM_SUMMARY_LINE`）が読む。
+func rmStoppedLine(removed: [Int], failed: [Int], unknown: [Int], remaining: [Int]) -> String {
+    func list(_ ids: [Int]) -> String {
+        ids.isEmpty ? L10n.text("なし") : terminalSafe(ids.map(String.init).joined(separator: ", "))
+    }
+    return L10n.format("中断しました。削除済み: %@／失敗: %@／結果不明: %@／未処理: %@\n",
+                       list(removed), list(failed), list(unknown), list(remaining))
 }
 
 // MARK: - set

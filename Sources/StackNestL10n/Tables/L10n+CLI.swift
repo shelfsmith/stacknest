@@ -52,6 +52,8 @@ extension L10nTable {
         "ゴミ箱に移動する（既定: DB から削除のみ）": L10nEntry("Move to Trash (default: remove from the database only)"),
         "削除しました (id=%lld)": L10nEntry("Removed (id=%lld)"),
         "エラー (id=%lld): %@\n": L10nEntry("Error (id=%lld): %@\n"),
+        "中断しました。削除済み: %@／失敗: %@／結果不明: %@／未処理: %@\n": L10nEntry("Stopped. Removed: %@ / Failed: %@ / Unknown: %@ / Not processed: %@\n"),
+        "なし": L10nEntry("none"),
         "書籍のメタデータを更新する": L10nEntry("Update a book's metadata"),
         "対象書籍の ID": L10nEntry("Target book ID"),
         // "タイトル" "ジャンル" "キーワード A" "キーワード B" "メモ" live in `core` only (shared keys; L10nTable.all merges both tables).

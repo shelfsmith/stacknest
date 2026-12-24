@@ -1084,6 +1084,40 @@ def test_rm_line_with_an_unknown_code_is_unchanged(monkeypatch):
     assert e.value.stderr == stderr
 
 
+# --- `rm` stops on a failure that affects every book and prints one summary line before the error ---
+
+_RM_SUMMARIES = [
+    ("エラー", "中断しました。削除済み: 1／失敗: なし／結果不明: なし／未処理: 2, 3"),
+    ("Error", "Stopped. Removed: 1 / Failed: none / Unknown: none / Not processed: 2, 3"),
+]
+
+
+@pytest.mark.parametrize("prefix, summary", _RM_SUMMARIES)
+def test_rm_stopped_by_exit_3_keeps_the_summary_and_the_hint(monkeypatch, prefix, summary):
+    _fake_failing_run(monkeypatch, f"{summary}\n{prefix}: x (HTTP 403).\n", returncode=3)
+    with pytest.raises(cli.StacknestError) as e:
+        cli.remove("M", [1, 2, 3])
+    assert e.value.exit_code == 3
+    assert summary in str(e.value)
+    assert cli._LOCKED_HINT in str(e.value)
+
+
+@pytest.mark.parametrize("prefix, summary", _RM_SUMMARIES)
+def test_rm_stopped_by_a_coded_refusal_keeps_the_summary(monkeypatch, prefix, summary):
+    _fake_failing_run(monkeypatch, f"warn: x\n{summary}\n{prefix}: x [busy]\n")
+    with pytest.raises(cli.StacknestError) as e:
+        cli.remove("M", [1, 2, 3])
+    assert e.value.stderr == f"{summary}\nThe server is busy. Wait a moment and try again. [busy]"
+
+
+@pytest.mark.parametrize("prefix, summary", _RM_SUMMARIES)
+def test_rm_stopped_by_too_many_attempts_keeps_the_summary(monkeypatch, prefix, summary):
+    _fake_failing_run(monkeypatch, f"{summary}\n{prefix}: x (HTTP 429).\n")
+    with pytest.raises(cli.StacknestError) as e:
+        cli.remove("M", [1, 2, 3])
+    assert e.value.stderr == f"{summary}\n{cli._RATE_LIMITED_TEXT}\n"
+
+
 # --- unlock and per-library tokens ---
 
 _LIBS = [{"id": "U1", "name": "Secret", "locked": True, "bookCount": 1},

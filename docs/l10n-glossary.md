@@ -182,6 +182,7 @@ App の文字列カタログは **1 つの日本語キーに 1 つの英訳**し
 | ローカルコントロールの受け口（127.0.0.1） | Local Control endpoint (127.0.0.1) | G60。エラーの理由の中では小文字始まり（the Local Control endpoint …） |
 | この Mac の中だけの受け口 | 127.0.0.1 (this Mac only) | G60。設定とヘルプの説明文 |
 | 接続先（CLI の --url・STACKNEST_URL） | server | G81。CLI の誤りの文（When you specify the server (--url or STACKNEST_URL) …）。既存の「接続先を解決できませんでした」は server endpoint |
+| 中断しました。削除済み／失敗／結果不明／未処理（CLI の rm） | Stopped. Removed / Failed / Unknown / Not processed | G87。途中で止めたときの要約の行。空の所の「なし」は none |
 | コマンド行で渡す | pass on the command line | G81。CLI の警告（Passing --token on the command line …） |
 | この接続は暗号化されません。Tailscale のアドレスを選んでください。 | This connection isn't encrypted. Choose a Tailscale address. | G82。共有トークンの QR の画面で、選んだ接続先が Tailscale でも loopback でもないときの注意。接続の一覧の印の説明（ツールチップ）にも使う |
 | 印の付いた接続は暗号化されません。Tailscale のアドレスを使ってください。 | Connections marked with a warning aren't encrypted. Use a Tailscale address. | G82。共有の設定 ▸ 接続の一覧の下の注記 |
