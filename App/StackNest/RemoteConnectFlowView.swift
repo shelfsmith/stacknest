@@ -163,7 +163,7 @@ struct ConnectFormView: View {
                 Spacer()
                 Button(connecting ? "接続中…" : "接続") { Task { await connectNew() } }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(connecting || urlText.isEmpty || tokenText.isEmpty)
+                    .disabled(connecting || urlText.isEmpty || Self.trimmedToken(tokenText).isEmpty)
             }
         }
         .padding(20)
@@ -200,6 +200,11 @@ struct ConnectFormView: View {
         renaming = nil
     }
 
+    /// 入力したトークンから前後の空白と改行を落とす（伏せて表示するので、貼り付けで付いても画面では分からない）。
+    static func trimmedToken(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     @MainActor private func connectNew() async {
         guard let base = URL(string: urlText) else { error = String(localized: "URL が不正です"); return }
         connecting = true
@@ -207,7 +212,8 @@ struct ConnectFormView: View {
         // サーバ名: 入力があればそれを、なければ host にフォールバック（改名と同一規則）。
         let displayName = ServerConnection.normalizedDisplayName(input: nameText, host: base.host)
         await attempt(
-            ServerConnection(id: UUID(), displayName: displayName, baseURL: urlText, token: tokenText),
+            ServerConnection(id: UUID(), displayName: displayName, baseURL: urlText,
+                             token: Self.trimmedToken(tokenText)),
             base: base)
     }
 

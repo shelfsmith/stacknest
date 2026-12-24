@@ -724,15 +724,15 @@ struct DetailPaneView: View {
     }
 
     private func presentExternalImagePanel() {
-        let request = beginExternalCoverRequest()
+        let requestBeforePanel = externalCoverRequest
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = Self.coverFileTypes
-        if panel.runModal() == .OK, let url = panel.url {
-            loadExternalImage(from: url, request: request)
-        }
+        // 番号は選んだ後に進める（キャンセルで、読み込み中のファイルを捨てない）。パネルの間に本が変わっていたら使わない。
+        guard panel.runModal() == .OK, let url = panel.url, requestBeforePanel == externalCoverRequest else { return }
+        loadExternalImage(from: url, request: beginExternalCoverRequest())
     }
 
     /// 選んだ・ドロップしたファイルを読み込み、クロップシートを開く。描けない PDF は理由を出し、画像でも PDF でもなければ no-op。
@@ -803,7 +803,8 @@ struct DetailPaneView: View {
                     let crop = externalCrop
                     Task {
                         await onSetExternalCover?(data, crop, bookID)
-                        externalCoverDraft = nil
+                        // 送っている間に選び直した新しい下書きは閉じない。
+                        if externalCoverDraft?.id == draft.id { externalCoverDraft = nil }
                     }
                 }
                 .keyboardShortcut(.defaultAction)

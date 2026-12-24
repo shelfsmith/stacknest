@@ -278,6 +278,8 @@ struct RemoteLibraryView: View {
         .padding(40)
         // 別の場所で施錠が外れたら一覧へ戻す（フォームが出ている間だけ見る）。
         .task { await state.watchForUnlock() }
+        // 次に解錠の画面が出たとき、前に入力したパスワードを残さない。
+        .onDisappear { password = "" }
     }
 
     // MARK: - Browse
