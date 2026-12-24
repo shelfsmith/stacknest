@@ -19,6 +19,8 @@ final class G76RemoteSearchStub: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) private static var storedTotalBooks = 1
     nonisolated(unsafe) private static var storedFailFromPage: [String: Int] = [:]
     nonisolated(unsafe) private static var storedFacetQueries: [String] = []
+    nonisolated(unsafe) private static var storedMeGate: DispatchSemaphore?
+    nonisolated(unsafe) private static var storedMeRequests = 0
 
     static var failing: Set<String> {
         get { lock.withLock { storedFailing } }
@@ -63,6 +65,17 @@ final class G76RemoteSearchStub: URLProtocol, @unchecked Sendable {
         set { lock.withLock { storedFacetQueries = newValue } }
     }
 
+    /// 非 nil の間、`/me` の応答をこの合図まで止める。
+    static var meGate: DispatchSemaphore? {
+        get { lock.withLock { storedMeGate } }
+        set { lock.withLock { storedMeGate = newValue } }
+    }
+    /// `/me` に来た要求の数。
+    static var meRequests: Int {
+        get { lock.withLock { storedMeRequests } }
+        set { lock.withLock { storedMeRequests = newValue } }
+    }
+
     static func message(for q: String) -> String { "壊れたパターン: \(q)" }
 
     /// 題名から「どの q・scope で取ったか」を読む形。
@@ -82,6 +95,9 @@ final class G76RemoteSearchStub: URLProtocol, @unchecked Sendable {
             let q = items.first { $0.name == "q" }?.value ?? ""
             Self.lock.withLock { Self.storedFacetQueries.append(q) }
             body = Data("[]".utf8)
+        } else if url.path.hasSuffix("/me") {
+            heldBy = Self.meGate
+            Self.lock.withLock { Self.storedMeRequests += 1 }
         } else if url.path.hasSuffix("/books") {
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             let value: (String) -> String = { name in items.first { $0.name == name }?.value ?? "" }
@@ -143,6 +159,8 @@ struct RemoteSearchQueryErrorTests {
         G76RemoteSearchStub.totalBooks = 1
         G76RemoteSearchStub.failFromPage = [:]
         G76RemoteSearchStub.facetQueries = []
+        G76RemoteSearchStub.meGate = nil
+        G76RemoteSearchStub.meRequests = 0
         let cfg = URLSessionConfiguration.ephemeral
         cfg.protocolClasses = [G76RemoteSearchStub.self]
         let client = RemoteLibraryClient(baseURL: URL(string: "http://127.0.0.1:1/")!, deviceToken: "device",
@@ -639,6 +657,72 @@ struct RemoteSearchQueryErrorTests {
         await s.reload()
         await s.loadMore()
         #expect(s.books.map(\.id) == Array(1...200))
+        #expect(Set(s.books.map(\.title)) == [title("/cd/")])
+    }
+
+    @Test("続きの読み込みは、取り直しの後ろの /me を待たない")
+    func loadingMoreDoesNotWaitForTheTierCheck() async {
+        let s = makeState()
+        G76RemoteSearchStub.totalBooks = 250
+        s.scrollMode = .infinite
+        s.query = "/ab/"
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.meGate = gate
+        let pending = Task { await s.reload() }
+        for _ in 0..<2000 where G76RemoteSearchStub.meRequests < 1 {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(G76RemoteSearchStub.meRequests == 1)
+        await s.loadMore()
+        #expect(s.books.map(\.id) == Array(1...200))
+        G76RemoteSearchStub.meGate = nil
+        gate.signal()
+        await pending.value
+        #expect(s.books.map(\.id) == Array(1...200))
+    }
+
+    /// ページ表示（500 冊・100 冊ずつ）の 3 ページ目で `/cd/` の検索を始め、1 ページ目の応答だけを止めた状態。
+    private func pagedStateDuringARegexReload() async -> (RemoteLibraryState, Task<Void, Never>, DispatchSemaphore) {
+        let s = makeState()
+        G76RemoteSearchStub.totalBooks = 500
+        s.scrollMode = .paged
+        s.per = 100
+        s.query = "/ab/"
+        await s.reload()
+        s.page = 3
+        await s.load()
+        #expect(s.books.first?.id == 201)
+        s.query = "/cd/"
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gate = gate
+        let before = G76RemoteSearchStub.queries.count
+        let pending = Task { await s.reload() }
+        await waitForRequests(before + 1)
+        G76RemoteSearchStub.gate = nil
+        return (s, pending, gate)
+    }
+
+    @Test("ページ表示: 正規表現の検索がライブ同期に追い越されても、新しい検索の 1 ページ目を出す")
+    func aLiveRefreshDuringARegexReloadShowsTheFirstPage() async {
+        let (s, pending, gate) = await pagedStateDuringARegexReload()
+        await s.liveReload()
+        gate.signal()
+        await pending.value
+        #expect(s.page == 1)
+        #expect(s.books.map(\.id) == Array(1...100))
+        #expect(Set(s.books.map(\.title)) == [title("/cd/")])
+    }
+
+    @Test("ページ表示: 正規表現の検索の取り直しの間に「次へ」を押すと、新しい検索の 2 ページ目になる")
+    func nextPageDuringARegexReloadGoesToPageTwo() async {
+        let (s, pending, gate) = await pagedStateDuringARegexReload()
+        // ページャの「次へ」と同じ操作。
+        s.page += 1
+        await s.load()
+        gate.signal()
+        await pending.value
+        #expect(s.page == 2)
+        #expect(s.books.map(\.id) == Array(101...200))
         #expect(Set(s.books.map(\.title)) == [title("/cd/")])
     }
 

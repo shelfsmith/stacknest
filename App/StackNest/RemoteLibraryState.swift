@@ -440,7 +440,9 @@ final class RemoteLibraryState {
         // G76: 正規表現の書き方のときは先に空にしない（打ちかけ・壊れたパターンで一覧が消えて見えないように）。
         // 取れてから差し替え、先頭へのスクロールもそのときに求める。
         let regexSearch = RegexSearchQuery.looksLikeRegex(query.trimmingCharacters(in: .whitespacesAndNewlines))
-        // page は一覧と一緒に 1 へ戻す（一覧を残している間は、その一覧のページのまま）。
+        // ページ表示はすぐ 1 へ戻す（取り直しの間に追い越すライブ同期・ページ送りが、新しい検索の 1 ページ目から数えるように）。
+        // 無限スクロールは一覧を入れ替えるか空にするときに戻す（page が、残している一覧の冊数と対応しているため）。
+        if scrollMode == .paged { page = 1 }
         if clearFirst && !regexSearch {
             books = []
             page = 1
