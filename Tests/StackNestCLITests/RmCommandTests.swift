@@ -21,10 +21,8 @@ private final class RemovalServer: @unchecked Sendable {
     private let replies: [Int: Reply]
     private(set) var port: UInt16 = 0
 
-    /// The ids asked to be removed, without repeats (a dropped request may be sent again).
-    var removedIDs: [Int] {
-        lock.withLock { seen.reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
-    }
+    /// The ids asked to be removed, one entry per request.
+    var removedIDs: [Int] { lock.withLock { seen } }
 
     init(replies: [Int: Reply]) throws {
         self.replies = replies
@@ -179,7 +177,8 @@ struct RmCommandTests {
     @Test func droppedConnectionLeavesThatBookUnknown() throws {
         let r = try rm([1, 2, 3], replies: [2: .drop])
         #expect(r.exitCode == 2)
-        #expect(r.requested == [1, 2])
+        // URLSession may send a dropped request again, so repeats are ignored here only.
+        #expect(Swift.Set(r.requested) == [1, 2])
         #expect(r.stderr.hasPrefix("中断しました。削除済み: 1／失敗: なし／結果不明: 2／未処理: 3\nエラー: サーバに接続できません。"))
     }
 

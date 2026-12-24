@@ -1107,7 +1107,32 @@ def test_rm_stopped_by_a_coded_refusal_keeps_the_summary(monkeypatch, prefix, su
     _fake_failing_run(monkeypatch, f"warn: x\n{summary}\n{prefix}: x [busy]\n")
     with pytest.raises(cli.StacknestError) as e:
         cli.remove("M", [1, 2, 3])
-    assert e.value.stderr == f"{summary}\nThe server is busy. Wait a moment and try again. [busy]"
+    assert e.value.stderr == f"warn: x\n{summary}\nThe server is busy. Wait a moment and try again. [busy]"
+
+
+@pytest.mark.parametrize("prefix, summary", _RM_SUMMARIES)
+def test_rm_stopped_after_a_coded_per_id_line_rewrites_both(monkeypatch, prefix, summary):
+    _fake_failing_run(monkeypatch, f"{prefix} (id=5): x [trash_not_acceptable]\n{summary}\n{prefix}: x [busy]\n")
+    with pytest.raises(cli.StacknestError) as e:
+        cli.remove("M", [5, 2, 3], trash=True)
+    assert e.value.stderr == (f"Error (id=5): {_TRASH_TEXT} [trash_not_acceptable]\n{summary}\n"
+                              "The server is busy. Wait a moment and try again. [busy]")
+
+
+@pytest.mark.parametrize("prefix, summary", _RM_SUMMARIES)
+def test_rm_stopped_after_an_uncoded_per_id_line_keeps_it(monkeypatch, prefix, summary):
+    _fake_failing_run(monkeypatch, f"{prefix} (id=5): HTTP 404: x\n{summary}\n{prefix}: x [busy]\n")
+    with pytest.raises(cli.StacknestError) as e:
+        cli.remove("M", [5, 2, 3])
+    assert e.value.stderr == (f"{prefix} (id=5): HTTP 404: x\n{summary}\n"
+                              "The server is busy. Wait a moment and try again. [busy]")
+
+
+def test_search_error_whose_pattern_looks_like_the_rm_summary_is_still_rewritten(monkeypatch):
+    _fake_failing_run(monkeypatch, "エラー: Bad pattern: (a\nStopped. b\nc [invalid_pattern]\n")
+    with pytest.raises(cli.StacknestError) as e:
+        cli.run(["list", "--json"])
+    assert e.value.stderr == "The regular expression is invalid: (a\nStopped. b\nc [invalid_pattern]"
 
 
 @pytest.mark.parametrize("prefix, summary", _RM_SUMMARIES)

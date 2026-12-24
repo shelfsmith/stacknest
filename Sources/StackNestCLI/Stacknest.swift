@@ -408,7 +408,7 @@ struct Rm: ParsableCommand {
 /// 英文の頭と日本語の頭は MCP（mcp-stacknest/cli.py の `_RM_SUMMARY_LINE`）が読む。
 func rmStoppedLine(removed: [Int], failed: [Int], unknown: [Int], remaining: [Int]) -> String {
     func list(_ ids: [Int]) -> String {
-        ids.isEmpty ? L10n.text("なし") : terminalSafe(ids.map(String.init).joined(separator: ", "))
+        ids.isEmpty ? L10n.text("なし") : ids.map(String.init).joined(separator: ", ")
     }
     return L10n.format("中断しました。削除済み: %@／失敗: %@／結果不明: %@／未処理: %@\n",
                        list(removed), list(failed), list(unknown), list(remaining))

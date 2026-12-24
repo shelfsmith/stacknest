@@ -57,7 +57,7 @@ _PER_ID_ERROR_LINE = re.compile(r"^(?:エラー|Error) \(id=(?P<id>\d+)\): (?P<m
 
 
 # `rm` prints this line before the error when it stops partway; it says which books were removed, so it is kept
-# in front of the rewritten error.
+# together with the per-id lines above it, and only the error below it is rewritten as a whole.
 _RM_SUMMARY_LINE = re.compile(r"^(?:中断しました。|Stopped\. )[^\n]*\n", re.MULTILINE)  # l10n:ignore parses the CLI's Japanese summary line; never shown
 
 
@@ -90,6 +90,12 @@ def _english_per_id_line(m: re.Match) -> str:
 
 def _english_search_error(stderr: str) -> str:
     """Rewrite a coded CLI error to English using its code; anything else is returned unchanged."""
+    # When `rm` stopped partway: per-id lines, the summary line, then one error. An error line before the summary
+    # means the "summary" is part of a multi-line search pattern instead.
+    summary = _RM_SUMMARY_LINE.search(stderr)
+    if summary and not _SEARCH_ERROR_PREFIX.search(stderr, 0, summary.start()):
+        return (_PER_ID_ERROR_LINE.sub(_english_per_id_line, stderr[:summary.start()]) + summary.group()
+                + _english_search_error(stderr[summary.end():]))
     # Per-id lines are taken only when at least one of them has a code rewritten per id; otherwise the text
     # (for example a search pattern that happens to contain such a line) goes through the handling below.
     if any(_per_id_text(m) is not None for m in _PER_ID_ERROR_LINE.finditer(stderr)):
@@ -100,18 +106,16 @@ def _english_search_error(stderr: str) -> str:
     head = _SEARCH_ERROR_PREFIX.search(stderr, 0, tail.start())
     if not head:
         return stderr
-    summary_line = _RM_SUMMARY_LINE.search(stderr, 0, head.start())
-    summary = summary_line.group() if summary_line else ""
     code = tail.group("code")
     if code in _LIMIT_ERRORS:
         text = _limit_text(code, stderr[head.end():tail.start()])
-        return stderr if text is None else f"{summary}{text} [{code}]"
+        return stderr if text is None else f"{text} [{code}]"
     text = _SEARCH_QUERY_ERRORS[code]
     if code in ("invalid_pattern", "unknown_field"):
         # the server message is "<sentence>: <what the user wrote>" in either language
         _, sep, detail = stderr[head.end():tail.start()].partition(": ")
         text = f"{text}: {detail}" if sep and detail else f"{text}."
-    return f"{summary}{text} [{code}]"
+    return f"{text} [{code}]"
 
 
 # G74: add failure reasons. The server writes failures[].message in the CLI's language; MCP is English
