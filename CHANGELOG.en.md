@@ -9,6 +9,30 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 ## [Unreleased]
 
+### Fixed
+
+**Remote app**
+
+- The first row is no longer hidden behind the column headers when you go back from a filter or a shelf to the whole list.
+- Scrolling to the end of the list during a regular expression search no longer skips some of the books.
+- When a book is edited on another device, the columns above the list (such as Genre and Author) are now updated too.
+- The detail pane no longer goes blank while edits keep arriving from another device or when the connection fails for a moment.
+- When the library you have open is locked on another device, the unlock form now appears. When the lock is removed, the list comes back.
+- When sharing or the library's key stops working, the selected shelf no longer changes to the whole library.
+- When a stamp can't be applied, or the list of stamps can't be saved, the reason is now shown.
+- Adding a stamp to the list after the list had failed to load could erase the existing stamps. This no longer happens.
+- Books that couldn't be opened are no longer marked as read in the list.
+- The token you enter on the connection screen is now hidden.
+
+**Date Read in the list**
+
+- In the remote app and on the Web, the date read shown in the list is now the date the book was last opened, the same as in the detail pane. Sorting by it uses the same date. This takes effect when the Mac that shares the books is updated.
+
+**Covers**
+
+- You can now choose a PDF as a cover file (its first page becomes the cover). If the PDF can't be used, a message says so.
+- When you crop a cover in a small window, the buttons at the bottom are no longer hidden.
+
 ## [0.18.3] - 2026-12-23 — Security review and fixes (Phase G77–G84)
 
 > The whole StackNest code base was reviewed for security, and the problems found are fixed in this version. **If you use the shared server, the Web, the CLI or MCP, updating soon is recommended.**

@@ -154,7 +154,7 @@ struct BooksQuery {
                 rating: row.rating, unseen: row.unseen, bookType: row.bookType,
                 pages: row.pages,
                 lastPage: progress[row.id]?.lastPage,
-                lastReadAt: progress[row.id]?.updatedAt,
+                lastReadAt: row.playDate,
                 dateAdded: row.dateAdded,
                 hasCover: coverIDs.contains(row.id),
                 coverVersion: nil,   // スライス後に表紙ありの本のみ埋める

@@ -361,6 +361,7 @@ components:
         lastReadAt:
           type: [string, 'null']
           format: date-time
+          description: 本を最後に開いた日時（未読は null）
         dateAdded:
           type: string
           format: date-time

@@ -30,7 +30,7 @@ struct BooksEndpointTests {
         struct Item: Decodable {
             let id: Int; let title: String; let series: String?
             let volume: Double?; let rating: Int; let unseen: Bool
-            let pages: Int?; let lastPage: Int?; let hasCover: Bool
+            let pages: Int?; let lastPage: Int?; let lastReadAt: Date?; let hasCover: Bool
             let coverVersion: String?
             let dateAdded: Date
             // 動的フィールド（&fields= 検証用・既定 nil）
@@ -161,6 +161,57 @@ struct BooksEndpointTests {
                 #expect(book2.lastPage == nil)
             }
         }
+    }
+
+    /// 一覧を取り、本の並びを返す（読んだ日の試験で共用）。
+    private func listItems(_ fixture: TestLibraryFixture, query: String) async throws -> [Page.Item] {
+        let lib = fixture.servedLibrary()
+        let app = LibraryServerCore(
+            config: .init(port: 0, token: "tk"),
+            dataSource: StaticLibraryDataSource(libraries: [lib])
+        ).buildApplication()
+        return try await app.test(.router) { client in
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/books?\(query)", method: .get,
+                headers: [.authorization: "Bearer tk"]
+            ) { response in
+                try Self.makeDecoder().decode(Page.self, from: Data(buffer: response.body)).items
+            }
+        }
+    }
+
+    /// 一覧の「読んだ日」は、詳細と同じ「本を最後に開いた日」。位置を保存した時刻ではない。
+    @Test func lastReadAtIsTheDateTheBookWasOpened() async throws {
+        let fixture = try TestLibraryFixture(name: "L", bookCount: 1)
+        defer { fixture.cleanup() }
+        let opened = Date(timeIntervalSince1970: 1_700_000_000)
+        try fixture.db.markAsRead(bookID: 1, at: opened)
+        try fixture.db.updateLastPage(bookID: 1, lastPage: 7)   // stamps updated_at with the current time
+        let book = try #require(try await listItems(fixture, query: "per=100").first)
+        #expect(book.lastReadAt == opened)
+        #expect(book.lastPage == 7)
+    }
+
+    /// 開いていない本は、表示の設定だけを保存していても「読んだ日」を持たない。
+    @Test func aBookWithoutAPlayDateHasNoLastReadAt() async throws {
+        let fixture = try TestLibraryFixture(name: "L", bookCount: 1)
+        defer { fixture.cleanup() }
+        try fixture.db.saveViewerState(bookID: 1, spreadEnabled: true, coverOffset: true, lastPage: 0)
+        let book = try #require(try await listItems(fixture, query: "per=100").first)
+        #expect(book.lastReadAt == nil)
+        #expect(book.lastPage == 0)
+    }
+
+    @Test func sortingByLastReadUsesTheSameDate() async throws {
+        let fixture = try TestLibraryFixture(name: "L", bookCount: 3)
+        defer { fixture.cleanup() }
+        // Opened in the order 2, 3, 1; the positions are saved in a different order (1, 2, 3).
+        for (id, seconds) in [(2, 1_700_000_000.0), (3, 1_700_000_100.0), (1, 1_700_000_200.0)] {
+            try fixture.db.markAsRead(bookID: id, at: Date(timeIntervalSince1970: seconds))
+        }
+        for id in 1...3 { try fixture.db.updateLastPage(bookID: id, lastPage: 1) }
+        #expect(try await listItems(fixture, query: "per=100&sort=lastRead&order=asc").map(\.id) == [2, 3, 1])
+        #expect(try await listItems(fixture, query: "per=100&sort=lastRead&order=desc").map(\.id) == [1, 3, 2])
     }
 
     /// hasCover は Thumbnails/<id>/thumbnail.jpg の存在を反映する（実規約）。
