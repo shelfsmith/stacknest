@@ -701,6 +701,11 @@ final class RemoteLibraryState {
     }
 
     func invalidateLibraryToken() {
+        // この窓で施錠を設定している間は、鍵を受け取るまで断られて当然なので、終わってから決める（`setLibraryLock`）。
+        if isSettingLock {
+            lockSeenWhileSettingLock = true
+            return
+        }
         // 施錠の 403 が来たなら書庫は施錠されている。鍵を持たずに開いた窓（別の場所で施錠された）でも付け替える。
         lockIsSet = true
         forgetFacetValues()
@@ -710,6 +715,10 @@ final class RemoteLibraryState {
         libraryToken = nil
         locked = true
     }
+
+    /// この窓で施錠を設定している途中か（設定の要求から、鍵を受け取るまで）と、その間に施錠が分かったか。
+    @ObservationIgnored private var isSettingLock = false
+    @ObservationIgnored private var lockSeenWhileSettingLock = false
 
     /// 解錠フォームを出す状態か（`RemoteLibraryView.isUnlockFormShown` と同じ式）。
     private var isLockedOut: Bool { locked && libraryToken == nil }
@@ -1700,10 +1709,19 @@ final class RemoteLibraryState {
             lockStateNeedsRefetch = false
             guard let libraries = try? await client.listLibraries(),
                   let entry = libraries.first(where: { $0.id == libraryUUID }) else { return }
+            if entry.locked, libraryToken == nil {
+                // 別の場所で施錠された。操作を待たずに解錠フォームを出す。
+                invalidateLibraryToken()
+                continue
+            }
             if entry.locked, !lockIsSet { forgetFacetValues() }
             lockIsSet = entry.locked
-            // 一覧の画面で施錠が外れたと分かったら、施錠の文だけを消す（解錠フォームの間は `watchForUnlock` が扱う）。
-            if !entry.locked, !isLockedOut,
+            // 解錠フォームの間は `watchForUnlock` が扱う。
+            guard !isLockedOut else { continue }
+            // 鍵は残す。次に別のパスワードで施錠されたら、その鍵は断られて解錠フォームになる。
+            locked = entry.locked
+            // 施錠が外れたと分かったら、施錠の文だけを消す。
+            if !entry.locked,
                errorText == Self.lockedWithoutKeyMessage || errorText == Self.message(for: .libraryLocked) {
                 errorText = nil
             }
@@ -1774,12 +1792,29 @@ final class RemoteLibraryState {
     /// G27a Task6: `currentPassword` は既存ロックの変更時のみ必須（サーバが既存ハッシュの
     /// 有無で要否を判定する）。誤り/未指定で拒否されたら 403 を「現在のパスワードが違います」
     /// として区別する（他の失敗と混同させない）。
+    /// 設定できたら同じパスワードで解錠して鍵を受け取り、この窓は一覧のまま使い続ける。鍵を取れなくても施錠は
+    /// 成功なので true を返し、解錠フォームを出す。
     func setLibraryLock(password: String, currentPassword: String? = nil) async -> Bool {
         guard canDelete else { return false }   // lock=admin
+        isSettingLock = true
+        lockSeenWhileSettingLock = false
+        defer {
+            isSettingLock = false
+            if lockSeenWhileSettingLock { invalidateLibraryToken() }
+            // 待たせていた変更の通知を反映する。
+            if !isLockedOut, hasPendingLiveEvents { scheduleLiveFlush() }
+        }
         do {
             try await client.setLock(password: password, currentPassword: currentPassword,
                                      libraryUUID: libraryUUID, libraryToken: libraryToken)
             lockIsSet = true
+            if let token = try? await client.unlock(libraryUUID: libraryUUID, password: password) {
+                libraryToken = token
+                locked = true
+                lockSeenWhileSettingLock = false
+            } else {
+                lockSeenWhileSettingLock = true   // 鍵が無いので解錠フォームにする
+            }
             showEditSummary(String(localized: "ロックを設定しました"), kind: .success)
             return true
         } catch {
@@ -3550,6 +3585,8 @@ final class RemoteLibraryState {
         // G12b-3b Task 1: batch 実行中は自エコー reload を抑止（batch 末尾で自前 reload するため冗長かつ有害）。
         // pending は落とさず、batch 終了後の flush で 1 回だけ反映する。
         if activeBatchCount > 0 { return }
+        // この窓で施錠を設定している間も、鍵を受け取るまで待つ（鍵なしで取ると断られ、スタンプやラベルが消える）。
+        if isSettingLock { return }
         let doReload = pendingLiveReload
         let doStamps = pendingLiveStampReload
         let sel = pendingLiveSelectionRefresh

@@ -968,6 +968,107 @@ final class RemoteLimitPresentationTests {
         #expect(s.errorText == (kind == "別の文" ? text : nil))
     }
 
+    private var stampRequest: String { "GET /stamp-definitions" }
+    private func isLockedOut(_ s: RemoteLibraryState) -> Bool { s.locked && s.libraryToken == nil }
+
+    @Test("何もしていない窓でも、施錠の知らせやつなぎ直しで解錠の画面にする", arguments: ["settingsChanged", "connected"])
+    func aLockSeenInTheLibraryListShowsTheUnlockForm(_ kind: String) async {
+        let s = makeState([:])
+        RemoteRefusalStub.reset(["GET /libraries": [library(s, locked: true)]])
+        s.handleLiveEvent(kind == "connected" ? .connected : .settingsChanged(library: s.libraryUUID))
+        await waitFor { isLockedOut(s) }
+        #expect(isLockedOut(s))
+        // つなぎ直しは一覧も取り直す（この stub では成功し、届く順によっては文を消す）ので、文は知らせの方だけで見る。
+        if kind == "settingsChanged" { #expect(s.errorText == RemoteLibraryState.lockedWithoutKeyMessage) }
+    }
+
+    @Test("鍵のある窓では、施錠の知らせが届いても鍵と画面を変えない")
+    func aLockSeenInTheLibraryListKeepsTheKey() async {
+        let s = makeState([:])
+        RemoteRefusalStub.reset(["GET /libraries": [library(s, locked: true)]])
+        s.locked = true
+        s.libraryToken = "KEY"
+        s.handleLiveEvent(.settingsChanged(library: s.libraryUUID))
+        await waitFor { RemoteRefusalStub.count("GET /libraries") == 1 && !s.isLockStateRefreshInFlight }
+        #expect(RemoteRefusalStub.count("GET /libraries") == 1)
+        #expect(s.libraryToken == "KEY")
+        #expect(s.locked)
+        #expect(s.errorText == nil)
+    }
+
+    @Test("鍵のある窓で施錠が外れたら施錠なしになり、その後の施錠の 403 で解錠の画面になる")
+    func aRemovedLockIsFollowedByALaterOne() async {
+        let s = makeState([:])
+        RemoteRefusalStub.reset(["GET /libraries": [library(s, locked: false)]])
+        s.locked = true
+        s.libraryToken = "KEY"
+        s.handleLiveEvent(.settingsChanged(library: s.libraryUUID))
+        await waitFor { !s.locked }
+        #expect(s.locked == false)
+        s.presentRemoteError(.libraryLocked)
+        #expect(isLockedOut(s))
+        #expect(s.errorText == RemoteLibraryState.message(for: .libraryLocked))
+    }
+
+    @Test("この窓で施錠したら鍵を受け取り、間に施錠の知らせと 403 が届いても解錠の画面にしない",
+          arguments: ["POST /lock", "POST /unlock"])
+    func lockingFromThisWindowKeepsTheList(_ held: String) async {
+        let hold = RemoteRefusalStub.Hold()
+        let s = makeState([:])
+        var replies: [String: [RemoteRefusalStub.Reply]] = [
+            "POST /lock": [.init(status: 204)], "POST /unlock": [.json(["libraryToken": "KEY"])],
+            "GET /libraries": [library(s, locked: true)],
+        ]
+        replies[held]![0].hold = hold
+        RemoteRefusalStub.reset(replies)
+        let setting = Task { await s.setLibraryLock(password: "x") }
+        await waitFor { RemoteRefusalStub.count(held) == 1 }
+        #expect(RemoteRefusalStub.count(held) == 1)
+        s.handleLiveEvent(.settingsChanged(library: s.libraryUUID))
+        await waitFor { RemoteRefusalStub.count("GET /libraries") == 1 && !s.isLockStateRefreshInFlight }
+        s.presentRemoteError(.libraryLocked)
+        #expect(!isLockedOut(s))
+        #expect(s.errorText == nil)
+        // 知らせの反映（スタンプ・ラベル）は、鍵を受け取るまで待つ。鍵なしで取ると断られ、今の内容が消える。
+        try? await Task.sleep(for: .milliseconds(400))
+        #expect(RemoteRefusalStub.count(stampRequest) == 0)
+        hold.release()
+        #expect(await setting.value)
+        #expect(s.libraryToken == "KEY")
+        #expect(s.locked)
+        #expect(s.errorText == nil)
+        #expect(s.editSummary == String(localized: "ロックを設定しました"))
+        #expect(RemoteRefusalStub.count("GET /books") == 0)
+        await waitFor { RemoteRefusalStub.count(stampRequest) == 1 }
+        #expect(RemoteRefusalStub.count(stampRequest) == 1)
+    }
+
+    @Test("この窓で施錠した後に鍵を取れなければ、施錠は成功のまま解錠の画面にする", arguments: [
+        RemoteRefusalStub.Reply(status: 429), .init(status: 403), .init(failure: .notConnectedToInternet),
+    ])
+    func lockingWithoutGettingAKeyShowsTheUnlockForm(_ reply: RemoteRefusalStub.Reply) async {
+        let s = makeState(["POST /lock": [.init(status: 204)], "POST /unlock": [reply]])
+        #expect(await s.setLibraryLock(password: "x"))
+        #expect(isLockedOut(s))
+        #expect(s.errorText == RemoteLibraryState.lockedWithoutKeyMessage)
+        #expect(s.editSummary == String(localized: "ロックを設定しました"))
+    }
+
+    @Test("施錠の設定に失敗したら鍵を求めない。間に別の場所の施錠が分かっていれば解錠の画面にする", arguments: [false, true])
+    func aFailedLockChangeStillFollowsAnotherLock(_ lockedElsewhere: Bool) async {
+        let hold = RemoteRefusalStub.Hold()
+        let s = makeState(["POST /lock": [.init(status: 409, hold: hold)]])
+        let setting = Task { await s.setLibraryLock(password: "x") }
+        for await _ in hold.arrived { break }
+        if lockedElsewhere { s.presentRemoteError(.libraryLocked) }
+        hold.release()
+        #expect(await setting.value == false)
+        #expect(RemoteRefusalStub.count("POST /unlock") == 0)
+        #expect(isLockedOut(s) == lockedElsewhere)
+        #expect(s.errorText == (lockedElsewhere ? RemoteLibraryState.lockedWithoutKeyMessage
+                                                : String(localized: "ロックの設定に失敗しました")))
+    }
+
     // MARK: サイドバーの棚
 
     private nonisolated static let lostAccessReplies: [RemoteRefusalStub.Reply] = [

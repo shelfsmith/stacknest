@@ -434,10 +434,8 @@ struct RemoteLibrarySettingsSheet: View {
         // （guard 済み）ため currentPassword は不要（既存ロックの変更 UI は本シートに無い）。
         let ok = await state.setLibraryLock(password: passwordInput)
         if ok {
-            // IMP-1 (G12b-2 whole-branch review): 現在のリモートセッションは continued 前提。
-            // state.locked を立てると RemoteLibraryView の isUnlockFormShown が真になり、
-            // 設定した瞬間に自分自身が解錠フォームへ落とされてしまう。
-            // ロックはサーバ側に保存済みなので、次回接続時から効く（現セッションは継続）。
+            // ロックはすぐに効く。`setLibraryLock` が同じパスワードで鍵を受け取っているので、この窓は一覧のまま続く
+            // （鍵を取れなかったときだけ、解錠フォームになる）。
             passwordInput = ""
             passwordConfirm = ""
             errorText = nil
