@@ -2,7 +2,7 @@
 // StackNest Web — books ブラウズ（list/grid・ページ切替・検索・ソート・表紙・詳細モーダル）。
 // 状態は URL（#/lib/<uuid>?page=&q=&sort=）に反映し、表示モード/per/sort は localStorage に記憶する。
 
-import { api, apiJSON, browseParam, fetchFacet, fetchManifest, isBusyError, isSearchError, responseError } from "./api.js";
+import { api, apiJSON, browseParam, fetchFacet, fetchManifest, isBusyError, isLockedResponse, isSearchError, responseError } from "./api.js";
 import { CoverCache, CoverLoader } from "./cover-loader.js";
 import { registerResetHook } from "./session-reset.js";
 import { retryLater, startLiveSync, stopLiveSync } from "./livesync.js";
@@ -379,7 +379,8 @@ export function carrySearchInput(state, input) {
 /// ライブラリの画面への route（app.js の renderLib）。route がこの画面を解いた時点の hash と検索欄を
 /// **最初に**控える（スケルトンの描画・鍵の確かめ（per=1）の待ちより前。その待ちの間に打った文字を
 /// 「取得の間に打った」と数え、描き直しで消さないため。searchCarryPlan）。新しく入るときはスケルトンを出し、
-/// 403 は解錠（onLocked）、404 は配信停止（onUnshared）、ほかの失敗はサーバの文を載せて投げる。
+/// 施錠の 403 は解錠（onLocked。確かめの後の一覧の取得で施錠されていたときも）、404 は配信停止（onUnshared）、
+/// ほかの失敗（施錠でない 403 も）はサーバの文を載せて投げる。
 /// ただし、同じ書庫の一覧が出ているときの混雑の断りは投げず、画面を残して後で描き直す（keepShownScreen）。
 /// 描き直しの入口（操作・ライブ同期・幅の変化など）はどれもここを通るので、混雑はここだけで受ける。
 /// deps: { doc, getHash, isFreshEntry, showSkeleton, probe, onLocked, onUnshared, renderBooks, toast, route }。
@@ -392,14 +393,15 @@ export async function openLibraryRoute(uuid, query, deps) {
     try {
         if (deps.isFreshEntry()) deps.showSkeleton();
         const res = await deps.probe();
-        if (res.status === 403) return deps.onLocked();
+        if (isLockedResponse(res)) return deps.onLocked();
         if (res.status === 404) return deps.onUnshared();
         if (!res.ok) throw await responseError(res);
         return await deps.renderBooks(uuid, query, routeHash, searchStart);
     } catch (e) {
-        if (!isBusyError(e)) throw e;
+        if (!isBusyError(e) && !e?.locked) throw e;
         // 後から始まった描き直しか、移った先の画面が引き受けている。
         if (run !== routeRun || deps.getHash() !== routeHash) return undefined;
+        if (e.locked) return deps.onLocked();
         if (!shownScreenFor(uuid)) throw e;
         keepShownScreen(e, query, deps);
         return undefined;
@@ -1040,8 +1042,17 @@ function setupInfiniteScroll(root, container, deps, state) {
                 resetInfiniteScroll();   // 完了。observe を止める。
             }
         } catch (e) {
-            // エラー時は停止し、タップで再試行できるようにする。
             removeSkeletonNodes(skeletonNodes);
+            if (e?.locked) {
+                // 施錠された: 再試行しても通らないので止め、描き直しの入口から解錠の画面へ移す。
+                // 画面を離れた後に届いたときは何もしない。
+                if (root.isConnected) {
+                    resetInfiniteScroll();
+                    deps.route();
+                }
+                return;
+            }
+            // エラー時は停止し、タップで再試行できるようにする。
             status.textContent = nextPageErrorText(e);
             status.classList.add("inf-error");
             status.onclick = () => { status.onclick = null; loadNext(); };

@@ -112,14 +112,18 @@ Object.assign(globalThis, {
 
 // ---- サーバの代わり ---------------------------------------------------------
 const BUSY_TEXT = "<b>混雑の文</b>";
+const LOCKED = [403, {}, { "X-Library-Locked": "1" }];
 const BUSY = [503, { error: { code: "busy", message: BUSY_TEXT } }];
 let calls = [];
 let answer = {};   // probe・list・facet を試験ごとに差し替える（[状態, 本文] か undefined）
 globalThis.fetch = async (url) => {
     calls.push(url);
-    const reply = ([status, value]) => ({ ok: status === 200, status, json: async () => value });
+    const reply = ([status, value, headers]) => ({
+        ok: status === 200, status, headers: new Headers(headers), json: async () => value,
+    });
     if (url === "/api/v1/session") return reply([200, { sessionToken: "S", expiresIn: 1800 }]);
     if (url === "/api/v1/libraries") return reply([200, []]);
+    if (url === "/api/v1/me") return reply(answer.me);
     if (url.includes("/facets/")) {
         const field = url.match(/facets\/(\w+)/)[1];
         return reply(answer.facet?.(field, url) || [200, [`${field}-value`]]);
@@ -321,13 +325,87 @@ for (const [name, reply] of [
     });
 }
 
-test("一覧が出ていても、403 は解錠・404 は書庫の一覧（今のまま）", async () => {
-    answer = { probe: [403, {}] };
+test("一覧が出ていても、施錠の 403 は解錠・404 は書庫の一覧（今のまま）", async () => {
+    answer = { probe: LOCKED };
     await go("#/lib/U1?page=2");
     assert.ok(app().includes(t("ロックされたライブラリ")));
     answer = { list: [404, {}] };
     await go("#/lib/U1?page=3");
     assert.equal(location.hash, "#/libraries");
+});
+
+test("一覧が出ていても、施錠でない 403 は解錠にせず、断られた文を出す", async () => {
+    answer = { probe: [403, {}] };
+    await go("#/lib/U1?page=2");
+    assert.ok(!app().includes(t("ロックされたライブラリ")));
+    assert.equal(app(), t("エラーが発生しました。"));
+    assert.ok(toasts()[0].textContent.includes(t("サーバに断られました")));
+});
+
+/// 無限スクロールの一覧を出し、続きの取得が reply で断られるところまで進める。
+async function failNextPage(reply) {
+    localStorage.setItem("stacknest.books.scrollmode", "infinite");
+    await go("#/lib/U1?sort=series");
+    const observer = observers.at(-1);
+    answer = reply;
+    calls = [];
+    observer.fn([{ isIntersecting: true }]);
+    await flush();
+    return observer;
+}
+
+test("続きの読み込みが施錠で断られたら、再試行にせず解錠の画面になる", async () => {
+    const observer = await failNextPage({ list: LOCKED, probe: LOCKED });
+    assert.equal(observer.stopped, true);
+    assert.equal(calls.length, 2, "続きの取得と、描き直しの確かめを 1 回ずつ");
+    assert.ok(app().includes(t("ロックされたライブラリ")));
+});
+
+test("続きの読み込みが施錠でない 403 なら、一覧を残して再試行を出す", async () => {
+    const before = await failNextPage({ list: [403, {}] });
+    assert.equal(before.stopped, undefined);
+    assert.equal(calls.length, 1);
+    assert.ok(app().includes(t("読み込みに失敗しました。タップで再試行")));
+});
+
+test("画面を離れた後に続きの読み込みが施錠で断られても、描き直さない", async () => {
+    localStorage.setItem("stacknest.books.scrollmode", "infinite");
+    await go("#/lib/U1?sort=series");
+    answer = { list: LOCKED };
+    observers.at(-1).fn([{ isIntersecting: true }]);
+    location.hash = "#/libraries";
+    byId.app.replaceChildren();
+    calls = [];
+    await flush();
+    assert.ok(calls.every((u) => !u.includes("/books?")), calls.join());
+    assert.equal(calls.filter((u) => u === "/api/v1/libraries").length, 1);
+});
+
+// ---- ペアリング ----------------------------------------------------------------
+
+test("確かめが 403 で断られたら、断られた文と「やめる」「もう一度」を出す", async () => {
+    const saved = localStorage.getItem("stacknest.token");
+    localStorage.removeItem("stacknest.token");
+    globalThis.history = { replaceState: (_s, _t, url) => { hash = url.slice(url.indexOf("#")); } };
+    answer = { me: [403, {}] };
+    try {
+        await go("#token=NEW");
+        const overlay = () => body.all("pairing-overlay")[0];
+        assert.ok(overlay().textContent.includes(t("サーバに断られました")));
+        assert.ok(!overlay().textContent.includes(t("サーバに接続できません")));
+        assert.equal(overlay().all("btn-secondary")[0].textContent, t("やめる"));
+        assert.equal(overlay().all("btn-primary")[0].textContent, t("もう一度"));
+        answer = { me: [500, {}] };
+        overlay().all("btn-primary")[0].click();
+        await flush();
+        assert.ok(overlay().textContent.includes(t("サーバに接続できません")));
+        overlay().all("btn-secondary")[0].click();
+        await flush();
+        assert.equal(overlay(), undefined);
+        assert.equal(localStorage.getItem("stacknest.token"), null);
+    } finally {
+        localStorage.setItem("stacknest.token", saved);
+    }
 });
 
 // ---- 列 ---------------------------------------------------------------------

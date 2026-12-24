@@ -145,13 +145,13 @@ export async function renderReader(uuid, bookId, query, deps) {
             typeof onLibraryUnshared === "function" && onLibraryUnshared();
             return;
         }
-        if (e && e.status === 403) {
+        if (e && e.locked) {
             toast(t("このライブラリはロックされています"));
-            location.hash = "#/libraries";
+            location.hash = `#/lib/${encodeURIComponent(uuid)}`;   // 解錠の画面
             return;
         }
         // e.message は apiJSON が載せたサーバの文（Accept-Language で訳済み・G76）、本文が読めなければ
-        // 「HTTP nnn」、または JS の例外文。ここでは訳さない。
+        // 「HTTP nnn」（施錠でない 403 は「サーバに断られました」）、または JS の例外文。ここでは訳さない。
         toast(e.message || t("読み込みに失敗しました"));
         location.hash = backHash;
         return;
@@ -516,13 +516,18 @@ export async function renderReader(uuid, bookId, query, deps) {
         } catch (e) {
             if (my === renderToken) loadingEl.classList.add("hidden");
             if (my !== renderToken) return; // 古い描画は捨てる
-            if (e && (e.status === 404 || e.status === 403)) {
+            if (e && e.status === 404) {
                 toast(t("配信が停止されました"));
                 typeof onLibraryUnshared === "function" && onLibraryUnshared();
+            } else if (e && e.locked) {
+                toast(t("このライブラリはロックされています"));
+                location.hash = `#/lib/${encodeURIComponent(uuid)}`;   // 解錠の画面
+                teardown();
             } else if (e && e.name === "AbortError") {
                 return; // 中断は正常系
             } else {
-                toast(t("ページを読み込めませんでした"));
+                // 施錠でない 403 は responseError の文（サーバの文か「サーバに断られました」）。
+                toast(e && e.status === 403 ? e.message : t("ページを読み込めませんでした"));
                 location.hash = backHash;
                 teardown();
             }

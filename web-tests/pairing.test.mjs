@@ -71,12 +71,12 @@ function fetchSeq(...replies) {
 
 /// 試験用の ui。呼び出しを記録し、確かめ・もう一度の答えを差し込める。
 function makeUI({ confirm = true, retry = [] } = {}) {
-    const log = { checking: 0, confirm: [], retry: 0, toasts: [] };
+    const log = { checking: 0, confirm: [], retry: 0, retryTexts: [], toasts: [] };
     return {
         log,
         showChecking() { log.checking += 1; },
         async showConfirm(tier) { log.confirm.push(tier); return confirm; },
-        async showRetry() { log.retry += 1; return retry.length ? retry.shift() : undefined; },
+        async showRetry(message) { log.retry += 1; log.retryTexts.push(message); return retry.length ? retry.shift() : undefined; },
         toast(msg) { log.toasts.push(msg); },
     };
 }
@@ -111,10 +111,10 @@ test("checkPairingToken: 200 without a tier is unreachable", async () => {
     assert.deepEqual(await pairing.checkPairingToken("T", { fetchImpl: h }), { status: "unreachable" });
 });
 
-test("checkPairingToken: 401 and 403 are rejected", async () => {
-    for (const s of [401, 403]) {
+test("checkPairingToken: 401 is rejected and 403 is refused", async () => {
+    for (const [s, status] of [[401, "rejected"], [403, "refused"]]) {
         const f = fetchSeq(response(s, {}));
-        assert.deepEqual(await pairing.checkPairingToken("T", { fetchImpl: f }), { status: "rejected" }, `status ${s}`);
+        assert.deepEqual(await pairing.checkPairingToken("T", { fetchImpl: f }), { status }, `status ${s}`);
     }
 });
 
@@ -149,13 +149,15 @@ test("checkPairingToken: sends the candidate token, not the stored one", async (
 
 // ---- decidePairing ----------------------------------------------------------
 
-test("decidePairing: the four outcomes", () => {
+test("decidePairing: the outcomes", () => {
     const valid = { status: "valid", tier: "read" };
     assert.equal(pairing.decidePairing(null, "B", valid), "save");
     assert.equal(pairing.decidePairing("B", "B", valid), "save");
     assert.equal(pairing.decidePairing("A", "B", valid), "confirm");
     assert.equal(pairing.decidePairing("A", "B", { status: "rejected" }), "reject");
     assert.equal(pairing.decidePairing(null, "B", { status: "rejected" }), "reject");
+    assert.equal(pairing.decidePairing("A", "B", { status: "refused" }), "refused");
+    assert.equal(pairing.decidePairing(null, "B", { status: "refused" }), "refused");
     assert.equal(pairing.decidePairing(null, "B", { status: "unreachable" }), "retry");
     assert.equal(pairing.decidePairing("A", "B", { status: "unreachable" }), "retry");
 });
@@ -294,7 +296,7 @@ test("rejectedKeepsExisting: a rejected candidate is not saved", async () => {
 test("rejectedManualEntry: a typed token uses the token wording", async () => {
     const ui = makeUI();
     const result = await pairing.acceptPairingToken("B", ui,
-        { fetchImpl: fetchSeq(response(403, {})), reset: spyReset(), source: "manual" });
+        { fetchImpl: fetchSeq(response(401, {})), reset: spyReset(), source: "manual" });
     assert.equal(result, "rejected");
     assert.deepEqual(ui.log.toasts, ["トークンが正しくありません"]);
     assert.equal(localStorage.getItem(TOKEN_KEY), null);
@@ -309,6 +311,28 @@ test("unreachableWithStoredTokenKeepsIt: no retry prompt, a toast instead", asyn
     assert.equal(ui.log.retry, 0);
     assert.deepEqual(ui.log.toasts, ["サーバに接続できません"]);
     assert.equal(localStorage.getItem(TOKEN_KEY), "A");
+});
+
+test("refusedWithStoredTokenKeepsIt: the refusal is shown and nothing is saved", async () => {
+    localStorage.setItem(TOKEN_KEY, "A");
+    const ui = makeUI();
+    const result = await pairing.acceptPairingToken("B", ui,
+        { fetchImpl: fetchSeq(response(403, {})), reset: spyReset() });
+    assert.equal(result, "refused");
+    assert.equal(ui.log.retry, 0);
+    assert.deepEqual(ui.log.toasts, ["サーバに断られました"]);
+    assert.equal(localStorage.getItem(TOKEN_KEY), "A");
+});
+
+test("firstPairingRefused: offers a retry with the reason, and can be given up", async () => {
+    const ui = makeUI({ retry: [undefined, undefined, false] });
+    const f = fetchSeq(response(403, {}), response(500, {}), response(403, {}));
+    const result = await pairing.acceptPairingToken("NEW", ui, { fetchImpl: f, reset: spyReset() });
+    assert.equal(result, "abandoned");
+    assert.equal(f.calls.length, 3);
+    assert.deepEqual(ui.log.retryTexts, ["サーバに断られました", "サーバに接続できません", "サーバに断られました"]);
+    assert.deepEqual(ui.log.toasts, []);
+    assert.equal(localStorage.getItem(TOKEN_KEY), null);
 });
 
 test("firstPairingRetry: retries with the same candidate after the prompt", async () => {

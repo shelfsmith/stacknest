@@ -298,7 +298,15 @@ export async function renderEPUBReader(uuid, bookId, query, deps, manifest, back
     } catch (e) {
         // T4 レビュー Important #1: 401 は api.js が #/pair へ遷移済み（reader.js と同じ扱い）。誤った toast を出さない。
         if (e instanceof UnauthorizedError) return teardown;
-        if (!torn) toast(e instanceof NetworkError ? t("サーバに接続できません") : t("本を開けませんでした"));
+        if (!torn && e?.locked) {
+            toast(t("このライブラリはロックされています"));
+            teardown();
+            location.hash = `#/lib/${encodeURIComponent(uuid)}`;   // 解錠の画面
+            return teardown;
+        }
+        // 施錠でない 403 は responseError の文（サーバの文か「サーバに断られました」）。
+        if (!torn) toast(e instanceof NetworkError ? t("サーバに接続できません")
+            : e?.status === 403 ? e.message : t("本を開けませんでした"));
         console.error(e);
     }
 

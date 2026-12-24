@@ -11,7 +11,8 @@ import { t } from "./i18n.js";
 const TIERS = new Set(["read", "edit", "admin"]);
 
 /// 候補の鍵で GET /api/v1/me を呼んで確かめる（api() を通さない。401 で今の鍵を片付けないため）。
-/// 有効 = 200 で tier が read・edit・admin のどれか。401・403 は rejected。
+/// 有効 = 200 で tier が read・edit・admin のどれか。401 は rejected、403 は refused
+/// （鍵の良し悪しとは限らない。接続の受け付け方や、鍵の範囲で断られたとき）。
 /// ほか（429・5xx・tier が無い・本文が読めない・時間切れ・通信の失敗）は unreachable。
 export async function checkPairingToken(token, { fetchImpl = globalThis.fetch, timeoutMs = 10000 } = {}) {
     const controller = typeof AbortController === "function" ? new AbortController() : null;
@@ -30,7 +31,8 @@ export async function checkPairingToken(token, { fetchImpl = globalThis.fetch, t
                 cache: "no-store",
                 signal: controller?.signal,
             });
-            if (res.status === 401 || res.status === 403) return { status: "rejected" };
+            if (res.status === 401) return { status: "rejected" };
+            if (res.status === 403) return { status: "refused" };
             if (res.status !== 200) return { status: "unreachable" };
             const body = await res.json();
             const tier = body && typeof body === "object" ? body.tier : null;
@@ -53,6 +55,7 @@ export function decidePairing(savedToken, candidate, result) {
     switch (result?.status) {
         case "valid": return (!savedToken || savedToken === candidate) ? "save" : "confirm";
         case "rejected": return "reject";
+        case "refused": return "refused";
         default: return "retry";
     }
 }
@@ -85,9 +88,9 @@ export function tierLabel(tier) {
 }
 
 /// 候補の鍵を確かめてから保存する入口。
-/// ui: { showChecking(), showConfirm(tier) -> Promise<boolean>, showRetry() -> Promise<boolean|void>, toast(msg) }
+/// ui: { showChecking(), showConfirm(tier) -> Promise<boolean>, showRetry(message) -> Promise<boolean|void>, toast(msg) }
 /// showRetry が false で終わったら（画面を離れた・やめた）候補を捨てて終える。
-/// 戻り値: "saved" | "switched" | "cancelled" | "rejected" | "unreachable" | "abandoned"
+/// 戻り値: "saved" | "switched" | "cancelled" | "rejected" | "refused" | "unreachable" | "abandoned"
 /// （"switched" のときは読み直しを始めているので、呼び出し側は route() を呼ばないこと）。
 /// deps: source（"link" | "manual"。手入力なら断られたときの文言を変える）と、試験用の fetchImpl・timeoutMs・reset。
 export async function acceptPairingToken(token, ui, deps = {}) {
@@ -101,7 +104,8 @@ export async function acceptPairingToken(token, ui, deps = {}) {
             ...(timeoutMs ? { timeoutMs } : {}),
         });
         const saved = deviceToken() || null;
-        switch (decidePairing(saved, candidate, result)) {
+        const decision = decidePairing(saved, candidate, result);
+        switch (decision) {
             case "save":
                 if (saved !== candidate) saveDeviceToken(candidate);
                 location.replace("#/libraries");
@@ -127,15 +131,18 @@ export async function acceptPairingToken(token, ui, deps = {}) {
                     ? t("トークンが正しくありません")
                     : t("このペアリングのリンクは使えません"));
                 return "rejected";
-            default:
+            default: {
+                const refused = decision === "refused";
+                const message = refused ? t("サーバに断られました") : t("サーバに接続できません");
                 if (saved) {
-                    ui.toast(t("サーバに接続できません"));
-                    return "unreachable";
+                    ui.toast(message);
+                    return refused ? "refused" : "unreachable";
                 }
-                if ((await ui.showRetry()) === false) {
+                if ((await ui.showRetry(message)) === false) {
                     candidate = null;
                     return "abandoned";
                 }
+            }
         }
     }
 }

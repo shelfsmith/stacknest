@@ -373,7 +373,7 @@ test("openLibraryRoute: 待ちの前に検索欄を控え、待ちの間に打�
     assert.equal(scheduled, 1);
 });
 
-test("openLibraryRoute: 新しく入るときはスケルトンを出す・403 は解錠・404 は配信停止・ほかは投げる", async () => {
+test("openLibraryRoute: 新しく入るときはスケルトンを出す・施錠の 403 は解錠・404 は配信停止・ほかは投げる", async () => {
     const doc = screenWith(null);
     const base = {
         doc, getHash: () => "#/lib/U", isFreshEntry: () => true,
@@ -382,7 +382,7 @@ test("openLibraryRoute: 新しく入るときはスケルトンを出す・403 �
     let skeleton = 0;
     let locked = 0;
     await books.openLibraryRoute("U", {}, { ...base, showSkeleton: () => { skeleton += 1; },
-        probe: async () => ({ ok: false, status: 403 }), onLocked: () => { locked += 1; }, onUnshared: () => {} });
+        probe: async () => ({ ok: false, status: 403, headers: new Headers({ "X-Library-Locked": "1" }) }), onLocked: () => { locked += 1; }, onUnshared: () => {} });
     assert.equal(skeleton, 1);
     assert.equal(locked, 1);
     let unshared = 0;

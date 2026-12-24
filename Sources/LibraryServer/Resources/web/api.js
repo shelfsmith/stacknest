@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-// 認証付き fetch ラッパ。401→再ペアリング、ロック庫 403→呼び出し側が unlock フローへ。
+// 認証付き fetch ラッパ。401→再ペアリング、施錠の印のある 403→呼び出し側が unlock フローへ。
 // デバイストークンは localStorage（端末永続）、ライブラリトークンは sessionStorage（タブ寿命）。
 
-import { LANG } from "./i18n.js";
+import { LANG, t } from "./i18n.js";
 import { purgeLockedPages } from "./idb.js";
 import { registerResetHook, resetSession } from "./session-reset.js";
 
@@ -94,9 +94,15 @@ export class NetworkError extends Error {
     constructor(cause) { super("network"); this.name = "NetworkError"; this.cause = cause; }
 }
 
+/// 施錠による 403 か（サーバは施錠のときだけ `X-Library-Locked: 1` を付ける）。
+/// 権限の不足など、ほかの理由の 403 は false。
+export function isLockedResponse(res) {
+    return res.status === 403 && res.headers?.get("X-Library-Locked") === "1";
+}
+
 /// 認証付き fetch。`/api/v1` を自動付与し Bearer / X-Library-Token を載せる。
 /// 401 は UnauthorizedError、fetch 自体の失敗は NetworkError を投げる（signal による中断は AbortError のまま）。
-/// 403（ロック庫）は Response をそのまま返すので呼び出し側で unlock フローへ。施錠の印
+/// 403 は Response をそのまま返す（施錠かどうかは isLockedResponse、Error なら locked で見る）。施錠の印
 /// （`X-Library-Locked: 1`）が付いていれば、使えなくなった書庫の鍵とその書庫の保存済みのページを先に捨てる。
 /// G55: `Accept-Language` に画面の言語（i18n.js の LANG）を載せ、`?lang=` で上書きしたときも
 /// サーバのエラー文が画面と同じ言語になるようにする（呼び出し側が明示したものは優先）。
@@ -126,7 +132,7 @@ export async function api(path, { libraryUUID, ...options } = {}) {
     }
     // The library refused the key this request carried. A key stored since then (unlocked again
     // while the reply was on its way) is kept.
-    if (res.status === 403 && sentLibToken && res.headers?.get("X-Library-Locked") === "1"
+    if (isLockedResponse(res) && sentLibToken
         && libToken(libraryUUID) === sentLibToken) {
         sessionStorage.removeItem(`stacknest.libtoken.${libraryUUID}`);
         purgeLockedPages((uuid) => uuid !== libraryUUID).catch(() => {});   // not awaited
@@ -142,12 +148,15 @@ export async function apiJSON(path, opts = {}) {
     return res.json();
 }
 
-/// 失敗の応答から Error（status 付き）を組む。
+/// 失敗の応答から Error（status・locked 付き）を組む。locked は施錠による 403 のときだけ true。
 /// G76: 本文が `{"error":{"message","code"}}` なら、message（サーバが Accept-Language で訳した文）と
-/// code を Error に載せる。本文が読めない・形が違うときは「HTTP nnn」。
+/// code を Error に載せる。本文が読めない・形が違うときは「HTTP nnn」、
+/// 施錠でない 403 は「サーバに断られました」。
 export async function responseError(res) {
     const err = new Error(`HTTP ${res.status}`);
     err.status = res.status;
+    err.locked = isLockedResponse(res);
+    if (res.status === 403 && !err.locked) err.message = t("サーバに断られました");
     try {
         const body = await res.json();
         const info = body && typeof body === "object" ? body.error : null;
@@ -155,7 +164,7 @@ export async function responseError(res) {
             if (typeof info.message === "string" && info.message) err.message = info.message;
             if (typeof info.code === "string" && info.code) err.code = info.code;
         }
-    } catch (_) { /* not JSON: keep "HTTP nnn" */ }
+    } catch (_) { /* not JSON: keep the default message */ }
     return err;
 }
 
@@ -230,7 +239,7 @@ export async function fetchPageBlob(uuid, bookId, apiIndex, maxw, signal, versio
     // 要求の側の指定なので、応答の no-store（版の食い違いの合図）の読み取りとはぶつからない。
     if (libToken(uuid)) opts.cache = "no-store";
     const res = await api(`/libraries/${encodeURIComponent(uuid)}/books/${bookId}/pages/${apiIndex}${q}`, opts);
-    if (!res.ok) { const e = new Error(`HTTP ${res.status}`); e.status = res.status; throw e; }
+    if (!res.ok) throw await responseError(res);
     const noStore = (res.headers.get("cache-control") || "").toLowerCase().includes("no-store");
     return { blob: await res.blob(), noStore };
 }
@@ -244,7 +253,7 @@ export async function fetchCoverBlob(uuid, bookId, { maxw, version, signal } = {
     const opts = { libraryUUID: uuid, signal };
     if (libToken(uuid)) opts.cache = "no-store";
     const res = await api(`/libraries/${encodeURIComponent(uuid)}/books/${bookId}/cover${q}`, opts);
-    if (!res.ok) { const e = new Error(`HTTP ${res.status}`); e.status = res.status; throw e; }
+    if (!res.ok) throw await responseError(res);
     const noStore = (res.headers.get("cache-control") || "").toLowerCase().includes("no-store");
     return { blob: await res.blob(), noStore };
 }
@@ -260,13 +269,13 @@ export async function postProgress(uuid, bookId, apiIndex, restart = false) {
         { libraryUUID: uuid, method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body) });
-    if (!res.ok) { const e = new Error(`HTTP ${res.status}`); e.status = res.status; throw e; }
+    if (!res.ok) throw await responseError(res);
 }
 
 /// G48-3: EPUB 本体（/file）。foliate-js に File として渡す。
 export async function fetchBookFileBlob(uuid, bookId) {
     const res = await api(`/libraries/${encodeURIComponent(uuid)}/books/${bookId}/file`, { libraryUUID: uuid });
-    if (!res.ok) { const e = new Error(`HTTP ${res.status}`); e.status = res.status; throw e; }
+    if (!res.ok) throw await responseError(res);
     return res.blob();
 }
 
@@ -276,7 +285,7 @@ export async function postEPUBProgress(uuid, bookId, locator) {
         { libraryUUID: uuid, method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(locator) });
-    if (!res.ok) { const e = new Error(`HTTP ${res.status}`); e.status = res.status; throw e; }
+    if (!res.ok) throw await responseError(res);
 }
 
 /// 本のページ方向を DB に書き戻す（"rtl" | "ltr" | null）。!ok は status 付き Error。
@@ -285,7 +294,7 @@ export async function postDirection(uuid, bookId, direction) {
         { libraryUUID: uuid, method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ direction }) });
-    if (!res.ok) { const e = new Error(`HTTP ${res.status}`); e.status = res.status; throw e; }
+    if (!res.ok) throw await responseError(res);
 }
 
 /// G17 T6b: 特定ページの単頁/見開き override を書き戻す（page: apiIndex(0始まり)、
@@ -295,7 +304,7 @@ export async function postPageLayout(uuid, bookId, page, mode) {
         { libraryUUID: uuid, method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ page, mode }) });
-    if (!res.ok) { const e = new Error(`HTTP ${res.status}`); e.status = res.status; throw e; }
+    if (!res.ok) throw await responseError(res);
 }
 
 /// browse 制約（[{column,value},...] 形式）→ &browse=<URL-encoded JSON>。空なら ""。

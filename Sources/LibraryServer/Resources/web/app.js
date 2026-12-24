@@ -316,7 +316,7 @@ async function routeNow() {
             return;
         }
         render("StackNest", el("div", { class: "empty" }, t("エラーが発生しました。")));
-        // e.message は api.js が組む「HTTP nnn」、apiJSON が載せたサーバの文（Accept-Language で訳済み・G76）、
+        // e.message は api.js が組む文（「HTTP nnn」・「サーバに断られました」）、apiJSON が載せたサーバの文（Accept-Language で訳済み・G76）、
         // または JS の例外文。どれもここでは訳さない。
         toast(e.message || t("エラーが発生しました"), { actionLabel: t("再試行"), onAction: () => route() });
     }
@@ -429,7 +429,7 @@ async function renderLib(uuid, query) {
     // 画面そのものへの新規エントリ（フィルタ/ページ/ソート変更ではなく画面遷移）のときだけ、
     // データ到着前に最終レイアウト準拠のスケルトンを即時表示する（G17 Pack B）。
     // 同一画面内の再描画（route() の再呼び出し）では表示しない（毎回ちらつくのを避ける）。
-    // ロック庫はトークン未保持だと books 取得が 403 になる。先に軽く叩いて判定する（per=1）。
+    // ロック庫はトークン未保持だと books 取得が施錠の 403 になる。先に軽く叩いて判定する（per=1）。
     // 404 = このライブラリの配信が（閲覧中に）OFF にされた。一覧へフォールバックする。
     return openLibraryRoute(uuid, query, {
         doc: document,
@@ -543,7 +543,7 @@ const pairingUI = {
             cancelBtn.focus();
         });
     },
-    showRetry() {
+    showRetry(message) {
         return new Promise((resolve) => {
             const done = (v) => { abandonPairingRetry = null; resolve(v); };
             abandonPairingRetry = () => done(false);
@@ -552,7 +552,7 @@ const pairingUI = {
             const cancelBtn = el("button", { type: "button", class: "btn-secondary", text: t("やめる"),
                 onClick: () => done(false) });
             showPairingOverlay([
-                el("p", { class: "modal-lead", text: t("サーバに接続できません") }),
+                el("p", { class: "modal-lead", text: message }),
                 el("div", { class: "modal-actions" }, [cancelBtn, retryBtn]),
             ], "alertdialog");
             retryBtn.focus();

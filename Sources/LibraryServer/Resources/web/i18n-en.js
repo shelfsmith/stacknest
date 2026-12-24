@@ -4,6 +4,7 @@ export const EN = {
     // ---- app.js: ペアリング・ライブラリ一覧・ロック解錠 ----
     "読み込めませんでした。": "Couldn't load.",
     "サーバに接続できません": "Couldn't connect to the server",
+    "サーバに断られました": "The server refused the request",
     "再試行": "Retry",
     "エラーが発生しました。": "An error occurred.",
     "エラーが発生しました": "An error occurred",
