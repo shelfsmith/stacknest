@@ -6,16 +6,23 @@ import LibraryServerAPI
 import RemoteClient
 @testable import StackNest
 
-/// `/books` と `/books/<id>/detail` に答える URLProtocol。ほかの道は 404。
+/// `/books`・`/books/<id>/detail`・`/books/<id>/direction`・`/facets/<列>` に答える URLProtocol。ほかの道は 404。
 /// 記録は URLSession のスレッドと main の両方から触るので `NSLock` で包む。
 final class LiveUpdateStub: URLProtocol, @unchecked Sendable {
-    enum DetailAnswer { case ok, status(Int), never }
+    enum Answer {
+        case ok, status(Int), never
+        /// 施錠の 403。
+        case locked
+    }
 
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var storedAnswers: [Int: DetailAnswer] = [:]
+    nonisolated(unsafe) private static var storedAnswers: [Int: Answer] = [:]
     nonisolated(unsafe) private static var storedGates: [Int: DispatchSemaphore] = [:]
     nonisolated(unsafe) private static var storedDetailRequests: [Int] = []
     nonisolated(unsafe) private static var storedListRequests = 0
+    nonisolated(unsafe) private static var storedListAnswer = Answer.ok
+    nonisolated(unsafe) private static var storedTitle = "前"
+    nonisolated(unsafe) private static var storedFacetAnswer = Answer.ok
 
     static func reset() {
         lock.withLock {
@@ -23,10 +30,17 @@ final class LiveUpdateStub: URLProtocol, @unchecked Sendable {
             storedGates = [:]
             storedDetailRequests = []
             storedListRequests = 0
+            storedListAnswer = .ok
+            storedTitle = "前"
+            storedFacetAnswer = .ok
         }
     }
     /// 本ごとの詳細の答え方（無ければ 200）。`never` は答えない（取り消しを待つ）。
-    static func answer(_ id: Int, with answer: DetailAnswer) { lock.withLock { storedAnswers[id] = answer } }
+    static func answer(_ id: Int, with answer: Answer) { lock.withLock { storedAnswers[id] = answer } }
+    static func answerList(with answer: Answer) { lock.withLock { storedListAnswer = answer } }
+    static func answerFacets(with answer: Answer) { lock.withLock { storedFacetAnswer = answer } }
+    /// 一覧（本 1 の 1 冊）と詳細で返す題名。
+    static func setTitle(_ title: String) { lock.withLock { storedTitle = title } }
     /// この本の詳細の応答を、合図まで止める。
     static func hold(_ id: Int, until gate: DispatchSemaphore) { lock.withLock { storedGates[id] = gate } }
     /// 詳細の要求が来た本の id（来た順）。
@@ -40,10 +54,12 @@ final class LiveUpdateStub: URLProtocol, @unchecked Sendable {
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
         var status = 404
+        var locked = false
         var body = Data("{}".utf8)
         var gate: DispatchSemaphore?
+        let title = Self.lock.withLock { Self.storedTitle }
         if url.lastPathComponent == "detail", let id = Int(url.deletingLastPathComponent().lastPathComponent) {
-            let answer = Self.lock.withLock { () -> DetailAnswer in
+            let answer = Self.lock.withLock { () -> Answer in
                 Self.storedDetailRequests.append(id)
                 gate = Self.storedGates[id]
                 return Self.storedAnswers[id] ?? .ok
@@ -51,21 +67,47 @@ final class LiveUpdateStub: URLProtocol, @unchecked Sendable {
             switch answer {
             case .never: return
             case .status(let code): status = code
+            case .locked: (status, locked) = (403, true)
             case .ok:
                 status = 200
                 body = try! enc.encode(BookDetailDTO(
-                    id: id, title: "本 \(id)", author: nil, genre: nil, path: nil,
+                    id: id, title: title, author: nil, genre: nil, path: nil,
                     dateAdded: Date(timeIntervalSince1970: 0), playDate: nil, bookType: 0, fileType: 0, pages: 20,
                     rating: 0, unseen: true, keywordA: nil, keywordB: nil, keywordC: nil, neta: nil, memo: nil,
                     series: nil, volume: nil, coverImageName: nil, coverCropRectJSON: nil, pageDirection: nil))
             }
         } else if url.lastPathComponent == "books" {
-            Self.lock.withLock { Self.storedListRequests += 1 }
+            let answer = Self.lock.withLock { () -> Answer in
+                Self.storedListRequests += 1
+                return Self.storedListAnswer
+            }
+            switch answer {
+            case .never: return
+            case .status(let code): status = code
+            case .locked: (status, locked) = (403, true)
+            case .ok:
+                status = 200
+                let book = BookListItemDTO(
+                    id: 1, title: title, author: nil, series: nil, volume: nil, rating: 0, unseen: true, bookType: 0,
+                    pages: 20, lastPage: 0, lastReadAt: nil, dateAdded: Date(timeIntervalSince1970: 0),
+                    hasCover: false, coverVersion: nil, filename: "a.zip")
+                body = try! enc.encode(BookPageDTO(items: [book], total: 1, page: 1, perPage: 100))
+            }
+        } else if url.lastPathComponent == "direction" {
             status = 200
-            body = try! enc.encode(BookPageDTO(items: [], total: 0, page: 1, perPage: 100))
+        } else if url.path.contains("/facets/") {
+            switch Self.lock.withLock({ Self.storedFacetAnswer }) {
+            case .never: return
+            case .status(let code): status = code
+            case .locked: (status, locked) = (403, true)
+            case .ok:
+                status = 200
+                body = try! enc.encode(["値 \(url.lastPathComponent)"])
+            }
         }
         let resp = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
-                                   headerFields: ["Content-Type": "application/json"])!
+                                   headerFields: ["Content-Type": "application/json"].merging(
+                                       locked ? [RemoteClientError.libraryLockedHeader: "1"] : [:]) { $1 })!
         // 止める応答は別のキューで待つ（読み込みのスレッドを塞ぐと、同じ session の他の要求まで止まる）。
         if let gate {
             DispatchQueue.global().async { [self, body] in
@@ -189,5 +231,141 @@ struct RemoteLiveUpdateTests {
         await first.value
         #expect(s.selection == 2)
         #expect(s.detail?.id == 2)
+    }
+
+    // MARK: 途中で取り消された反映
+
+    /// 詳細の取り直しの途中で別の本の変化が届いても、次の反映で選んだ本の詳細が新しくなる。
+    @Test func anInterruptedDetailRefreshIsFinishedLater() async {
+        let s = makeState()
+        await s.selectBook(1)
+        LiveUpdateStub.answer(1, with: .never)
+        s.handleLiveEvent(.bookChanged(library: s.libraryUUID, bookID: 1))
+        await waitUntil { LiveUpdateStub.detailRequests == [1, 1] }
+
+        LiveUpdateStub.setTitle("後")
+        LiveUpdateStub.answer(1, with: .ok)
+        s.handleLiveEvent(.bookChanged(library: s.libraryUUID, bookID: 2))
+        await waitUntil { s.detail?.title == "後" }
+        #expect(s.detail?.title == "後")
+        #expect(LiveUpdateStub.detailRequests == [1, 1, 1])
+    }
+
+    /// 一覧の取り直しの途中で設定の変化が届いても、次の反映で一覧と詳細が新しくなる。
+    @Test func anInterruptedListRefreshIsFinishedLater() async {
+        let s = makeState()
+        await s.liveReload()
+        await s.selectBook(1)
+        #expect(s.books.map(\.title) == ["前"])
+        LiveUpdateStub.answerList(with: .never)
+        s.handleLiveEvent(.bookChanged(library: s.libraryUUID, bookID: 1))
+        await waitUntil { LiveUpdateStub.listRequests == 2 }
+
+        LiveUpdateStub.setTitle("後")
+        LiveUpdateStub.answerList(with: .ok)
+        s.handleLiveEvent(.settingsChanged(library: s.libraryUUID))
+        await waitUntil { s.settingsChangeToken > 0 }
+        #expect(s.books.map(\.title) == ["後"])
+        #expect(s.detail?.title == "後")
+    }
+
+    /// まとめに設定の変化も入っていたら、それも次の反映に回る。
+    @Test func anInterruptedSettingsRefreshIsFinishedLater() async {
+        let s = makeState()
+        LiveUpdateStub.answerList(with: .never)
+        s.handleLiveEvent(.settingsChanged(library: s.libraryUUID))
+        s.handleLiveEvent(.bookChanged(library: s.libraryUUID, bookID: 1))
+        await waitUntil { LiveUpdateStub.listRequests == 1 }
+        #expect(s.settingsChangeToken == 0)
+
+        LiveUpdateStub.answerList(with: .ok)
+        s.handleLiveEvent(.bookChanged(library: s.libraryUUID, bookID: 2))
+        await waitUntil { s.settingsChangeToken > 0 }
+        #expect(s.settingsChangeToken == 1)
+    }
+
+    /// 待つ間に選び替えた本の変化が届いていたら、前の本の予約で上書きしない。
+    @Test func anInterruptedRefreshDoesNotReplaceANewerBook() async {
+        let s = makeState()
+        await s.selectBook(1)
+        LiveUpdateStub.answer(1, with: .never)
+        s.handleLiveEvent(.bookChanged(library: s.libraryUUID, bookID: 1))
+        await waitUntil { LiveUpdateStub.detailRequests == [1, 1] }
+        await s.selectBook(2)
+
+        LiveUpdateStub.setTitle("後")
+        s.handleLiveEvent(.bookChanged(library: s.libraryUUID, bookID: 2))
+        await waitUntil { s.detail?.title == "後" }
+        #expect(s.detail?.id == 2)
+        #expect(s.detail?.title == "後")
+    }
+
+    // MARK: 列の値
+
+    @Test func aFailedColumnRefreshKeepsTheLastValues() async {
+        let s = makeState()
+        #expect(await s.facetValues("author", [("genre", "a")]) == ["値 author"])
+        LiveUpdateStub.answerFacets(with: .status(500))
+        #expect(await s.facetValues("author", [("genre", "a")]) == ["値 author"])
+        #expect(await s.facetValues("series", [("genre", "a")]) == [])   // 前に取れていない列
+        // 取り消された取り直しでも捨てない。
+        LiveUpdateStub.answerFacets(with: .never)
+        let refresh = Task { await s.facetValues("author", [("genre", "a")]) }
+        refresh.cancel()
+        #expect(await refresh.value == ["値 author"])
+    }
+
+    enum Condition: CaseIterable { case upperColumn, filter, query, scope }
+
+    @Test(arguments: Condition.allCases)
+    func aFailureUnderAnotherConditionIsEmpty(_ changed: Condition) async {
+        let s = makeState()
+        #expect(await s.facetValues("author", [("genre", "a")]) == ["値 author"])
+        var upper = [("genre", "a")]
+        switch changed {
+        case .upperColumn: upper = [("genre", "b")]
+        case .filter: s.filterState.replaceSelection(for: BrowserPaneState.BrowseField.genre.rawValue, with: ["c"])
+        case .query:
+            s.query = "/ab/"
+            await s.liveReload()
+            #expect(s.acceptedSearchQuery == "/ab/")
+        case .scope: s.sidebarSelection = .favorites(1)
+        }
+        LiveUpdateStub.answerFacets(with: .status(500))
+        #expect(await s.facetValues("author", upper) == [])
+    }
+
+    /// 一時的でない失敗（施錠・鍵の失効・権限なし・書庫が閉じた、そのほか）では、どの列の前の値も出し続けない。
+    @Test(arguments: [LiveUpdateStub.Answer.locked, .status(401), .status(403), .status(404), .status(400)])
+    func aLastingFailureForgetsEveryColumn(_ answer: LiveUpdateStub.Answer) async {
+        let s = makeState()
+        #expect(await s.facetValues("author", []) == ["値 author"])
+        #expect(await s.facetValues("series", []) == ["値 series"])
+        LiveUpdateStub.answerFacets(with: answer)
+        #expect(await s.facetValues("author", []) == [])
+        LiveUpdateStub.answerFacets(with: .status(500))
+        #expect(await s.facetValues("author", []) == [])
+        #expect(await s.facetValues("series", []) == [])
+    }
+
+    /// 施錠をほかの要求で知ったときも、列の前の値を捨てる（鍵を持たずに開いた窓でも）。
+    @Test func aLockSeenElsewhereForgetsTheColumns() async {
+        let s = makeState()
+        #expect(await s.facetValues("author", []) == ["値 author"])
+        s.invalidateLibraryToken()
+        LiveUpdateStub.answerFacets(with: .status(500))
+        #expect(await s.facetValues("author", []) == [])
+    }
+
+    // MARK: 読む方向
+
+    @Test func aFailedRefreshAfterADirectionChangeKeepsTheDetail() async {
+        let s = makeState()
+        await s.selectBook(1)
+        LiveUpdateStub.answer(1, with: .status(500))
+        await s.setRemoteDirection(bookID: 1, direction: .rightToLeft)
+        #expect(LiveUpdateStub.detailRequests == [1, 1])
+        #expect(s.errorText == nil)
+        #expect(s.detail?.id == 1)
     }
 }

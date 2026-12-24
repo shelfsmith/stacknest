@@ -703,6 +703,7 @@ final class RemoteLibraryState {
     func invalidateLibraryToken() {
         // 施錠の 403 が来たなら書庫は施錠されている。鍵を持たずに開いた窓（別の場所で施錠された）でも付け替える。
         lockIsSet = true
+        lastFacetValues = [:]
         guard libraryToken != nil else { return }
         libraryToken = nil
         locked = true
@@ -2116,23 +2117,55 @@ final class RemoteLibraryState {
     }
 
     /// 共有ファセット pane の facetValues クロージャ用。サーバが混み合っていたら、伝えられた秒数の後に 1 回だけ
-    /// 取り直す。それでも取れない・ほかの失敗・待つ間の取り消しは空。
+    /// 取り直す。それでも取れない・ほかの失敗・待つ間の取り消しでは、同じ条件で最後に取れた値を返す
+    /// （ほかの端末の編集のたびに取り直すので、一時的な失敗で列を空にしない）。無ければ空。
+    /// 一時的でない失敗（施錠・権限なしなど）では、全部の列の前の値を捨てて空にする。
     func facetValues(_ columnSQL: String, _ upper: [(String, String)]) async -> [String] {
         let (scope, scopeId, recentDays) = scopeParams()
         let filter = filterState
         // G76（spec §4.7）: ブラウザ区画も一覧と同じく最後に通った検索語で読む（打ちかけ・壊れた語で空にしない）。
         let query = acceptedSearchQuery.isEmpty ? nil : acceptedSearchQuery
+        let condition = FacetCondition(scope: scope, scopeId: scopeId, recentDays: recentDays, filter: filter,
+                                       upper: upper.map { [$0.0, $0.1] }, query: query)
         do {
-            return try await retryingOnceWhenBusy {
+            let values = try await retryingOnceWhenBusy {
                 try await client.facetValues(
                     libraryUUID: libraryUUID, field: columnSQL, scope: scope, scopeId: scopeId, recentDays: recentDays,
                     filter: filter, browse: upper.map { BrowseConstraint(column: $0.0, value: $0.1) },
                     q: query, libraryToken: libraryToken)
             }
+            lastFacetValues[columnSQL] = (condition, values)
+            return values
         } catch {
-            return []
+            guard Self.isTransientFacetFailure(error) else {
+                lastFacetValues = [:]
+                return []
+            }
+            guard let last = lastFacetValues[columnSQL], last.condition == condition else { return [] }
+            return last.values
         }
     }
+
+    /// 前の値を出し続けてよい、一時的な失敗か。知らない失敗は false（施錠・権限なしの後に前の値を見せない）。
+    private static func isTransientFacetFailure(_ error: any Error) -> Bool {
+        if error is CancellationError { return true }
+        switch error as? RemoteClientError {
+        case .offline, .timeout, .server, .limited, .cancelled: return true
+        default: return false
+        }
+    }
+
+    /// 列の値を取ったときの条件（列そのものは含まない）。
+    private struct FacetCondition: Equatable {
+        let scope: String?
+        let scopeId: Int64?
+        let recentDays: Int?
+        let filter: FilterState
+        let upper: [[String]]
+        let query: String?
+    }
+    /// 列ごとに、最後に取れた値とその条件を 1 つだけ覚える。
+    @ObservationIgnored private var lastFacetValues: [String: (condition: FacetCondition, values: [String])] = [:]
 
     /// ほかの端末の編集をまとめて反映した回数。`facetRefreshKey` に入れて、列ブラウザの値を取り直させる。
     private(set) var facetLiveVersion = 0
@@ -3071,7 +3104,7 @@ final class RemoteLibraryState {
             // 詳細ペインへ即反映するため、選択中の本なら詳細を再取得する。
             // これが無いと PageDirectionPicker が古い値のままで「編集できない」ように見える。
             if selection == bookID {
-                detail = try? await client.bookDetail(libraryUUID: libraryUUID, bookID: bookID, libraryToken: libraryToken)
+                await selectBook(bookID)
             }
         } catch {
             errorText = String(localized: "読む方向の同期に失敗しました")
@@ -3479,12 +3512,34 @@ final class RemoteLibraryState {
         if doReload {
             facetLiveVersion &+= 1
             await liveReload()   // .structureChanged/.bookChanged 反映も位置保持
+            if Task.isCancelled {
+                restorePendingLiveEvents(reload: true, selection: sel, stamps: doStamps)
+                return
+            }
         }
-        if let sel, selection == sel { await selectBook(sel) }
+        if let sel, selection == sel {
+            await selectBook(sel)
+            if Task.isCancelled {
+                restorePendingLiveEvents(reload: false, selection: sel, stamps: doStamps)
+                return
+            }
+        }
         if doStamps {
             await loadStampDefinitions()                 // スタンプ定義（observable）を即時反映
+            if Task.isCancelled {
+                restorePendingLiveEvents(reload: false, selection: nil, stamps: true)
+                return
+            }
             settingsChangeToken &+= 1                    // View にラベル override 再取得を促す
         }
+    }
+
+    /// 途中で取り消された反映の、終わっていない分を予約に戻す（次の反映が引き継ぐ）。
+    /// 待つ間に選んだ本の新しい予約が入っていたら、それを残す。
+    private func restorePendingLiveEvents(reload: Bool, selection: Int?, stamps: Bool) {
+        if reload { pendingLiveReload = true }
+        if stamps { pendingLiveStampReload = true }
+        if pendingLiveSelectionRefresh == nil { pendingLiveSelectionRefresh = selection }
     }
 
     // MARK: - Error messages
