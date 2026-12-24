@@ -723,6 +723,188 @@ final class RemoteLimitPresentationTests {
         }
     }
 
+    /// 応答と、そのとき出る文（施錠は解錠のフォームになる）。
+    private nonisolated static let failures = ["failure", "forbidden", "limited", "locked", "cancelled"]
+    private func failure(_ kind: String, fallback: String) -> (RemoteRefusalStub.Reply, String?) {
+        switch kind {
+        case "forbidden": (.init(status: 403), String(localized: "編集権限がありません"))
+        case "limited": (refused(400, .valueTooLong), reason)
+        case "locked": (lockedReply, RemoteLibraryState.message(for: .libraryLocked))
+        case "cancelled": (.init(failure: .cancelled), nil)
+        default: (.init(status: 500), fallback)
+        }
+    }
+
+    @Test("スタンプの適用と消去の失敗: 一覧の取り直しの後も文が残り、一覧と詳細はサーバの値", arguments: failures, [false, true])
+    func aFailedStampSaysSo(_ kind: String, _ clear: Bool) async {
+        let field = StampField.allCases[0]
+        let (reply, text) = failure(kind, fallback: "スタンプの適用に失敗しました")
+        let s = makeState(["POST /books/stamp": [reply], "GET /books": [list(1)],
+                           "GET /books/1/detail": [.json(detail(id: 1, previous: nil))]])
+        s.libraryToken = "KEY"
+        s.multiSelection = [1]
+        s.selection = 1
+        if clear { s.clearStamp(field: field) } else { s.applyStamp(field: field, value: "x") }
+        if kind == "locked" {
+            await waitFor { s.errorText != nil }
+            #expect(isLockedOut(s))
+            #expect(RemoteRefusalStub.count("GET /books") == 0)
+        } else {
+            await waitFor { s.detail != nil }
+            await waitFor { s.errorText == text }
+            #expect(s.books.map(\.id) == [1])
+            #expect(s.detail?.id == 1)
+            #expect(s.libraryToken == "KEY")
+        }
+        #expect(s.errorText == text)
+    }
+
+    @Test("スタンプの失敗の後の取り直しで施錠が分かったら、施錠の文を残す")
+    func aLockFoundAfterAFailedStampKeepsItsText() async {
+        let s = makeState(["POST /books/stamp": [.init(status: 500)], "GET /books": [lockedReply]])
+        s.libraryToken = "KEY"
+        s.multiSelection = [1]
+        s.selection = 1
+        s.applyStamp(field: StampField.allCases[0], value: "x")
+        await waitFor { RemoteRefusalStub.count("GET /books/1/detail") == 1 }
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(isLockedOut(s))
+        #expect(s.errorText == RemoteLibraryState.message(for: .libraryLocked))
+    }
+
+    private var putStamps: String { "PUT /stamp-definitions" }
+    private func definitions(_ values: String...) -> RemoteRefusalStub.Reply {
+        .json(StampDefinitionsDTO(definitions: [StampField.allCases[0].dbColumn: values]))
+    }
+    private func shownDefinitions(_ s: RemoteLibraryState) -> [String]? {
+        s.stampDefinitions[StampField.allCases[0].dbColumn]
+    }
+
+    @Test("スタンプの定義の保存の失敗: 文を出し、サーバの定義に戻す", arguments: failures, [false, true])
+    func aFailedStampDefinitionIsRolledBack(_ kind: String, _ deletes: Bool) async {
+        let field = StampField.allCases[0]
+        let (reply, text) = failure(kind, fallback: "スタンプの保存に失敗しました")
+        let s = makeState([putStamps: [reply], stampRequest: [definitions("a"), definitions("a", "server")]])
+        s.libraryToken = "KEY"
+        await s.loadStampDefinitions()
+        if deletes { s.deleteStampDefinition(field: field, value: "a") } else { s.addStampDefinition(field: field, value: "new") }
+        #expect(shownDefinitions(s) == (deletes ? [] : ["a", "new"]))
+        // 施錠なら取り直せないので、保存の前の定義。
+        let expected = kind == "locked" ? ["a"] : ["a", "server"]
+        await waitFor { shownDefinitions(s) == expected }
+        #expect(shownDefinitions(s) == expected)
+        #expect(s.errorText == text)
+        #expect(isLockedOut(s) == (kind == "locked"))
+    }
+
+    @Test("定義の保存も取り直しも失敗したら、保存の前の定義に戻す")
+    func anUnreachableServerRestoresTheEarlierDefinitions() async {
+        let s = makeState([putStamps: [.init(status: 500)], stampRequest: [definitions("a"), .init(status: 500)]])
+        await s.loadStampDefinitions()
+        s.addStampDefinition(field: StampField.allCases[0], value: "new")
+        await waitFor { shownDefinitions(s) == ["a"] }
+        #expect(shownDefinitions(s) == ["a"])
+        #expect(s.errorText == "スタンプの保存に失敗しました")
+    }
+
+    @Test("定義の保存が重なって両方とも失敗しても、サーバに無い定義を残さない")
+    func overlappingFailedSavesLeaveNoPhantomDefinition() async {
+        let field = StampField.allCases[0]
+        let s = makeState([putStamps: [.init(status: 500)], stampRequest: [definitions("a"), .init(status: 500)]])
+        await s.loadStampDefinitions()
+        s.addStampDefinition(field: field, value: "b")
+        s.addStampDefinition(field: field, value: "c")
+        #expect(shownDefinitions(s) == ["a", "b", "c"])
+        await waitFor { shownDefinitions(s) == ["a"] }
+        #expect(shownDefinitions(s) == ["a"])
+        #expect(RemoteRefusalStub.count(putStamps) == 2)
+    }
+
+    @Test("定義の保存に失敗し、同時の適用が成功しても、適用の後の取り直しで文が消えない")
+    func aDefinitionFailureSurvivesTheStampReload() async {
+        let hold = RemoteRefusalStub.Hold()
+        let s = makeState([putStamps: [.init(status: 500)], stampRequest: [definitions("a")],
+                           "POST /books/stamp": [RemoteRefusalStub.Reply(body: Data(#"{"updated":1}"#.utf8), hold: hold)],
+                           "GET /books": [list(1)]])
+        s.multiSelection = [1]
+        s.addStampDefinition(field: StampField.allCases[0], value: "new")
+        await waitFor { s.errorText != nil }
+        #expect(s.errorText == "スタンプの保存に失敗しました")
+        hold.release()
+        await waitFor { !s.books.isEmpty }
+        await waitFor { s.errorText != nil }
+        #expect(s.books.map(\.id) == [1])
+        #expect(s.errorText == "スタンプの保存に失敗しました")
+    }
+
+    // MARK: 読んだ日
+
+    private func unreadBook(_ filename: String) -> BookListItemDTO {
+        BookListItemDTO(id: 1, title: "本", author: nil, series: nil, volume: nil, rating: 0, unseen: true,
+                        bookType: 0, pages: nil, lastPage: nil, lastReadAt: nil,
+                        dateAdded: Date(timeIntervalSince1970: 0), hasCover: false, coverVersion: nil, filename: filename)
+    }
+
+    @Test("開けなかった本は、未読も読んだ日も変えない", arguments: ["locked", "busy", "failure", "empty", "epub"])
+    func aRefusedOpenKeepsTheReadDate(_ kind: String) async {
+        let reply = switch kind {
+        case "locked": lockedReply
+        case "busy": busy("7")
+        case "empty": emptyBook
+        case "epub": RemoteRefusalStub.Reply.json(ManifestDTO(pageCount: 1, direction: "rtl", format: "epub", etag: "e"))
+        default: RemoteRefusalStub.Reply(status: 500)
+        }
+        let (s, _, _) = openState([reply])
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("refused-open-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: base) }
+        s.remoteEPUBCache = RemoteEPUBCache(baseDirectory: base)
+        s.viewerSettings = ViewerSettings(defaults: prefs.defaults)
+        s.viewerSettings.useBuiltInImageViewer = true
+        var recorded = 0
+        s.viewerHandoff.recordLastRead = { _ in recorded += 1 }
+        let book = unreadBook(kind == "epub" ? "a.epub" : "a.zip")
+        s.books = [book]
+        s.openViewer(book: book)
+        await waitFor { s.errorText != nil }
+        #expect(s.errorText != nil)
+        #expect(recorded == 1)
+        #expect(s.books.first?.unseen == true)
+        #expect(s.books.first?.lastReadAt == nil)
+    }
+
+    @Test("開けた本は既読になり、読んだ日が入る", arguments: ["image", "downloaded", "epub"])
+    func anOpenedBookIsMarkedRead(_ kind: String) async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("opened-book-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        var replies = ["GET /manifest": [RemoteRefusalStub.Reply.json(ManifestDTO(
+            pageCount: 3, direction: "rtl", format: kind == "epub" ? "epub" : "archive", etag: "e"))]]
+        if kind == "epub" {
+            let file = try RemoteOpenCancellationTests.makeMinimalEPUB(in: base)
+            replies["GET /file"] = [RemoteRefusalStub.Reply(body: try Data(contentsOf: file))]
+        }
+        let s = makeState(replies)
+        s.remoteEPUBCache = RemoteEPUBCache(baseDirectory: base.appendingPathComponent("cache"))
+        var opened: [String] = []
+        s.viewerWindowOverride = { prepared in
+            opened.append(prepared == nil ? "image" : "epub")
+            prepared?.reader.tearDown()
+        }
+        let book = unreadBook(kind == "epub" ? "a.epub" : "a.zip")
+        s.books = [book]
+        let identity = ViewerIdentity.remote(serverID: s.serverID.uuidString, libraryUUID: s.libraryUUID, bookID: book.id)
+        #expect(ViewerWindowRegistry.shared.beginOpen(identity))
+        defer { ViewerWindowRegistry.shared.cancelOpen(identity) }
+        let offline: (row: BookRow, content: BookContent)? = kind == "downloaded"
+            ? (.g51Fixture(id: book.id, title: "本"), G74FakeContent(step: .succeed)) : nil
+        await s.runBuiltInOpen(book: book, identity: identity, resumeDirect: true, handedManifest: nil,
+                               downloaded: nil, offline: offline)
+        #expect(s.books.first?.unseen == false)
+        #expect(s.books.first?.lastReadAt != nil)
+        #expect(s.errorText == nil)
+        #expect(opened == [kind == "epub" ? "epub" : "image"])
+    }
+
     @Test("棚への追加・除外")
     func shelfChangesShowTheReason() async {
         let s = makeState(["POST /shelves/9/books": [refused(503, .busy)], "DELETE /shelves/9/books": [refused(503, .busy)]])

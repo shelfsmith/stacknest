@@ -3346,6 +3346,26 @@
         }
       }
     },
+    "スタンプの保存に失敗しました" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't save the stamps"
+          }
+        }
+      }
+    },
+    "スタンプの適用に失敗しました" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't apply the stamp"
+          }
+        }
+      }
+    },
     "スマートシェルフ" : {
       "localizations" : {
         "en" : {

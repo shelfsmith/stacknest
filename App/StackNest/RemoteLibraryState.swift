@@ -241,6 +241,8 @@ final class RemoteLibraryState {
     /// G60 テスト用: 内蔵ビューアで開く本体の代わりに呼ぶ（nil なら本物）。
     /// 「内蔵へ倒した」ことを待つ陽性の合図に使い、本物の窓・`LastReadTracker.shared` に触れない。
     @ObservationIgnored var builtInOpenOverride: ((BookListItemDTO, ManifestDTO?) -> Void)?
+    /// 試験用: 開けると分かった本の窓を作る代わりに呼ぶ（nil なら本物の窓を開く）。引数は用意の済んだ電子書籍（画像の本は nil）。
+    @ObservationIgnored var viewerWindowOverride: ((EPUBReaderWindowController.PreparedBook?) -> Void)?
     /// G74 最終レビュー 試験用: 巻送りの manifest の取得（`fetchSiblingManifest`）の代わりに呼ぶ（nil なら本物）。
     /// 取り消しに気づかずに遅れて成功する取得は URLSession では作れない（取り消すと要求も打ち切られる）ので、これで作る。
     @ObservationIgnored var siblingManifestFetchOverride: ((Int) async throws -> ManifestDTO)?
@@ -2013,29 +2015,77 @@ final class RemoteLibraryState {
 
     /// 選択本へスタンプ値を append 適用（サーバ一括 API・単一リクエスト）。
     func applyStamp(field: StampField, value: String) {
-        sendStamp(field: field, value: value, clear: false)
+        _ = sendStamp(field: field, value: value, clear: false)
     }
 
     /// 選択本の当該スタンプフィールドを消去（サーバ一括 API）。
     func clearStamp(field: StampField) {
-        sendStamp(field: field, value: nil, clear: true)
+        _ = sendStamp(field: field, value: nil, clear: true)
     }
 
-    private func sendStamp(field: StampField, value: String?, clear: Bool) {
-        guard canEdit, !multiSelection.isEmpty else { return }
+    /// 画面の値は先に書き換えず、送った後に（失敗しても）一覧と詳細をサーバから取り直す。
+    private func sendStamp(field: StampField, value: String?, clear: Bool) -> Task<Void, Never>? {
+        guard canEdit, !multiSelection.isEmpty else { return nil }
         let ids = Array(multiSelection)
-        Task {
-            var refusal: String?
+        return Task {
+            var failure: String?
             do {
                 _ = try await client.applyStamp(libraryUUID: libraryUUID, field: field.dbColumn,
                                                 value: value, clear: clear, bookIDs: ids, libraryToken: libraryToken)
+            } catch RemoteClientError.libraryLocked {
+                presentRemoteError(.libraryLocked)
+                return
             } catch {
-                refusal = Self.limitMessage(for: error)
+                failure = Self.stampFailureMessage(for: error, fallback: String(localized: "スタンプの適用に失敗しました"))
             }
             await reload(clearFirst: false)
             if let id = selection { await selectBook(id) }
-            // 取り直しは成功すると errorText を消すので、断られた理由はその後に出す。
-            if let refusal { errorText = refusal }
+            // 取り直しは成功すると errorText を消すので、失敗の文はその後に出す。取り直しで施錠が分かったら、その文を残す。
+            if let failure, !isLockedOut { errorText = failure }
+        }
+    }
+
+    /// スタンプの適用・定義の保存に失敗したときの文。取り消しは nil（何も出さない）。施錠は呼び手が先に扱う。
+    private static func stampFailureMessage(for error: any Error, fallback: String) -> String? {
+        if Cancellation.isCancellation(error) { return nil }
+        if case RemoteClientError.forbidden = error { return String(localized: "編集権限がありません") }
+        return limitMessage(for: error) ?? fallback
+    }
+
+    /// 保存中の定義の数と、サーバにあると分かっている定義（保存が 1 つも無いときに始めた時点の値から始める）。
+    @ObservationIgnored private var stampSavesInFlight = 0
+    @ObservationIgnored private var savedStampDefinitions: [String: [String]] = [:]
+
+    /// 定義を画面に入れてからサーバへ保存する。失敗したら文を出し、サーバの定義を取り直す（取れなければ保存の前の定義）。
+    /// 保存が重なっている間は画面を戻さず、最後の 1 つが終わったときにサーバの定義へそろえる。
+    /// `applying` は同時に送ったスタンプの適用。その取り直しが文を消すので、終わってからもう一度出す。
+    private func saveStampDefinitions(_ defs: [String: [String]], alongside applying: () -> Task<Void, Never>? = { nil }) {
+        if stampSavesInFlight == 0 { savedStampDefinitions = stampDefinitions }
+        stampSavesInFlight += 1
+        stampDefinitions = defs
+        let applyTask = applying()
+        Task {
+            var failure: String?
+            do {
+                savedStampDefinitions = try await client.putStampDefinitions(
+                    defs, libraryUUID: libraryUUID, libraryToken: libraryToken)
+            } catch {
+                if case RemoteClientError.libraryLocked = error {
+                    presentRemoteError(.libraryLocked)
+                } else {
+                    failure = Self.stampFailureMessage(for: error, fallback: String(localized: "スタンプの保存に失敗しました"))
+                    if let failure, !isLockedOut { errorText = failure }
+                }
+                if !isLockedOut, let current = try? await client.fetchStampDefinitions(
+                    libraryUUID: libraryUUID, libraryToken: libraryToken) {
+                    savedStampDefinitions = current
+                }
+            }
+            stampSavesInFlight -= 1
+            if stampSavesInFlight == 0 { stampDefinitions = savedStampDefinitions }
+            guard let failure, let applyTask else { return }
+            await applyTask.value
+            if errorText == nil, !isLockedOut { errorText = failure }
         }
     }
 
@@ -2047,15 +2097,9 @@ final class RemoteLibraryState {
         var defs = stampDefinitions
         var fieldDefs = defs[field.dbColumn] ?? []
         if !fieldDefs.contains(trimmed) {
-            fieldDefs.append(trimmed); defs[field.dbColumn] = fieldDefs; stampDefinitions = defs
+            fieldDefs.append(trimmed); defs[field.dbColumn] = fieldDefs
         }
-        let snapshot = stampDefinitions
-        Task {
-            if let saved = try? await client.putStampDefinitions(snapshot, libraryUUID: libraryUUID, libraryToken: libraryToken) {
-                stampDefinitions = saved
-            }
-        }
-        if !multiSelection.isEmpty { applyStamp(field: field, value: trimmed) }
+        saveStampDefinitions(defs, alongside: { self.sendStamp(field: field, value: trimmed, clear: false) })
     }
 
     // MARK: - 4.2c-6b: リモート表紙/クロップ編集
@@ -2162,14 +2206,9 @@ final class RemoteLibraryState {
         guard canEdit else { return }
         var defs = stampDefinitions
         if var fieldDefs = defs[field.dbColumn], let i = fieldDefs.firstIndex(of: value) {
-            fieldDefs.remove(at: i); defs[field.dbColumn] = fieldDefs; stampDefinitions = defs
+            fieldDefs.remove(at: i); defs[field.dbColumn] = fieldDefs
         }
-        let snapshot = stampDefinitions
-        Task {
-            if let saved = try? await client.putStampDefinitions(snapshot, libraryUUID: libraryUUID, libraryToken: libraryToken) {
-                stampDefinitions = saved
-            }
-        }
+        saveStampDefinitions(defs)
     }
 
     /// 混雑の後の取り直しの前の待ち（秒）。試験で差し替える。
@@ -2409,13 +2448,8 @@ final class RemoteLibraryState {
         // G15 V1: dedup 登録。既存窓があれば前面化して抜け、開き中なら無視して抜ける。
         let identity = ViewerIdentity.remote(serverID: serverID.uuidString, libraryUUID: libraryUUID, bookID: book.id)
         guard ViewerWindowRegistry.shared.beginOpen(identity) else { return }
-        // 未読即時反映: 開いた瞬間にメモリ一覧の unseen を落とす（ローカルの「開いたら既読」に合わせる）。
-        // G35b: **`lastReadAt` も一緒に更新する。** 従来は `unseen` を落とすだけで、しかも
-        // `unseen == true` のときしか通らなかったため、①「読んだ日」列が一覧の再取得まで古いまま
-        // ②既読の本を読み返しても読んだ日が更新されない、の 2 点でローカルとずれていた。
-        books = books.markingRead(bookID: book.id, at: Date())
         // Phase 4.2c-2: 「最後に開いた本」を記録する（リモート）。
-        LastReadTracker.shared.record(.remote(
+        viewerHandoff.recordLastRead(.remote(
             serverID: serverID, serverURL: client.baseURL.absoluteString,
             libraryUUID: libraryUUID, libraryName: libraryName,
             bookID: book.id, title: book.title, locked: locked))
@@ -2558,6 +2592,9 @@ final class RemoteLibraryState {
             ViewerWindowRegistry.shared.cancelOpen(identity)
             return
         }
+        // 開けると分かったので、一覧を既読にする（ローカルの「開いたら既読」に合わせる）。開けなかった本の値は変えない。
+        // G35b: **`lastReadAt` も一緒に更新する。** `unseen` だけだと「読んだ日」列が一覧の再取得まで古いまま残る。
+        books = books.markingRead(bookID: book.id, at: Date())
         // 一覧 DTO には pageDirection が無く、lastPage は古いことがあるので、サーバの本詳細を先に引く（下の向きにも使う）。
         // オフライン読み出し時は引かない（offline detail の row.pageDirection と一覧の位置を使う）。
         let serverDetail: BookDetailDTO? = readingOffline ? nil : try? await self.client.bookDetail(
@@ -2585,6 +2622,7 @@ final class RemoteLibraryState {
         // G74 Task 3b: 本詳細・位置の書き込み（どちらも `try?`）の間に取り消されたら、窓を作らない。
         // ここから `present()` までに await は無いので、この 1 か所で後から窓が開くことはない。
         if self.cancelledOpen(identity, book.id) { return }
+        if let override = viewerWindowOverride { override(nil); return }
         let initialState = ResolvedViewerState(
             spreadEnabled: ViewerSettings.shared.spreadByDefault,
             coverOffset: true,
@@ -2977,6 +3015,9 @@ final class RemoteLibraryState {
         do {
             let prepared = try await prepareRemoteEPUBReader(book: book, initial: initial, version: version,
                                                              localFile: localFile, holdPersistUntilMoved: holdPersistUntilMoved)
+            // 開けると分かったので、一覧を既読にする（画像の本の `runBuiltInOpen` と同じ）。
+            books = books.markingRead(bookID: book.id, at: Date())
+            if let override = viewerWindowOverride { override(prepared); return }
             let controller = EPUBReaderWindowController(prepared: prepared, suppressResumeDialog: resumeDirect)
             wireRemoteEPUBWindow(controller)
             ViewerWindowRegistry.shared.finishOpen(identity, controller: controller)
