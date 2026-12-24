@@ -577,6 +577,71 @@ struct RemoteSearchQueryErrorTests {
         #expect(s.searchError != nil)
     }
 
+    // MARK: - 取り直しの間の続きの読み込み（G86）
+
+    @Test("正規表現の検索の取り直しの間は続きを読まない（2 ページ目が抜けない）")
+    func loadingMoreWaitsForARegexReload() async {
+        let s = await infiniteStateWithFirstChunk()
+        #expect(s.books.map(\.id) == Array(1...100))
+
+        s.query = "/cd/"
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gate = gate
+        let before = G76RemoteSearchStub.queries.count
+        let pending = Task { await s.reload() }
+        await waitForRequests(before + 1)
+        // 止めるのは取り直しの 1 ページ目だけ。続きの要求が出れば、先に答えが返る。
+        G76RemoteSearchStub.gate = nil
+        await s.loadMore()
+        // 残してある前の一覧に、新しい検索の続きを継ぎ足さない。
+        #expect(s.books.map(\.title) == Array(repeating: title("/ab/"), count: 100))
+        gate.signal()
+        await pending.value
+
+        await s.loadMore()
+        await s.loadMore()
+        #expect(s.books.map(\.id) == Array(1...250))
+        #expect(Set(s.books.map(\.title)) == [title("/cd/")])
+    }
+
+    @Test("取り直しが 500 で終わった後も、やり直せば続きを読める")
+    func loadingMoreWorksAfterAFailedReload() async {
+        let s = await infiniteStateWithFirstChunk()
+        G76RemoteSearchStub.serverErrors = ["/cd/"]
+        s.query = "/cd/"
+        await s.reload()
+        #expect(s.books.isEmpty)
+        #expect(s.errorText != nil)
+
+        G76RemoteSearchStub.serverErrors = []
+        await s.reload()
+        await s.loadMore()
+        #expect(s.books.map(\.id) == Array(1...200))
+    }
+
+    @Test("取り直しが取り消された後も、やり直せば続きを読める")
+    func loadingMoreWorksAfterACancelledReload() async {
+        let s = await infiniteStateWithFirstChunk()
+        s.query = "/cd/"
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gate = gate
+        let before = G76RemoteSearchStub.queries.count
+        let pending = Task { await s.reload() }
+        await waitForRequests(before + 1)
+        pending.cancel()
+        await pending.value
+        G76RemoteSearchStub.gate = nil
+        gate.signal()
+        // 取り消しは失敗として扱わない（一覧は前のまま・赤い帯なし）。
+        #expect(s.books.map(\.title) == Array(repeating: title("/ab/"), count: 100))
+        #expect(s.errorText == nil)
+
+        await s.reload()
+        await s.loadMore()
+        #expect(s.books.map(\.id) == Array(1...200))
+        #expect(Set(s.books.map(\.title)) == [title("/cd/")])
+    }
+
     // MARK: - ブラウザ区画・ジャンプ（fix round 1）
 
     @Test("ブラウザ区画も最後に通った検索語で読む（鍵も打ちかけ・失敗で変わらない）")

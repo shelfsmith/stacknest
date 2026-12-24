@@ -172,6 +172,11 @@ final class RemoteLibraryState {
     /// infinite スクロールの多重 loadMore を防ぐガード。
     private var isLoadingMore = false
 
+    /// G86: reload() が 1 ページ目を取りに行っている数。その間は loadMore を始めない
+    /// （正規表現の検索は一覧を残したまま取り直すので、続きの 2 ページ目が先に入ると page だけが進み、
+    /// 後から 1 ページ目で置き換えた一覧から 2 ページ目が抜ける）。
+    @ObservationIgnored private var reloadsInFlight = 0
+
     /// reload()/load() のたびにインクリメントし、in-flight な loadMore を無効化するカウンタ。
     private var loadGeneration = 0
     /// G76: 利用者の操作による読み込み（reload()/load()）だけで進む世代。正規表現の reload が古くなったとき、
@@ -430,27 +435,35 @@ final class RemoteLibraryState {
         userLoadGeneration += 1
         let gen = loadGeneration
         let userGen = userLoadGeneration
-        page = 1
         // clearFirst=false: 一括編集後の再取得などで、旧リストを保持したまま差し替える
         // （books=[] による一瞬の空表示＝smoke A1 インラインを防ぐ）。
         // G76: 正規表現の書き方のときは先に空にしない（打ちかけ・壊れたパターンで一覧が消えて見えないように）。
         // 取れてから差し替え、先頭へのスクロールもそのときに求める。
         let regexSearch = RegexSearchQuery.looksLikeRegex(query.trimmingCharacters(in: .whitespacesAndNewlines))
+        // page は一覧と一緒に 1 へ戻す（一覧を残している間は、その一覧のページのまま）。
         if clearFirst && !regexSearch {
             books = []
+            page = 1
             // G16 E1: ユーザー操作由来のリセットのみ先頭スクロールを要求する。
             listScrollResetVersion += 1
         }
         do {
-            // 先に一覧を空にしているので、混雑で断られたまま止まらないよう 1 回だけ取り直す。
-            let result = try await retryingOnceWhenBusy { try await fetchChunk(page: 1, size: fetchSize) }
-            // G76: より新しい読み込みが走った（検索欄・棚が変わった）→ 古い応答で一覧・件数を置き換えない
-            // （今の検索のエラーと、最後に通った語の一覧が食い違う）。一覧は新しい読み込みが反映する。
-            // tier の確認と resume 意図の消費は一覧と無関係なので、古い応答でも続ける。
-            if gen == loadGeneration {
-                books = result.items
-                total = result.total
-                errorText = nil
+            // G86: 続きの読み込みを止めるのは、1 ページ目を取って反映するまで（後ろの /me や本を開く処理は待たせない）。
+            // 失敗・取り消しでもここを抜けるときに戻る。外側の catch までに待ちは無いので、間に loadMore は入らない。
+            do {
+                reloadsInFlight += 1
+                defer { reloadsInFlight -= 1 }
+                // 先に一覧を空にしているので、混雑で断られたまま止まらないよう 1 回だけ取り直す。
+                let result = try await retryingOnceWhenBusy { try await fetchChunk(page: 1, size: fetchSize) }
+                // G76: より新しい読み込みが走った（検索欄・棚が変わった）→ 古い応答で一覧・件数を置き換えない
+                // （今の検索のエラーと、最後に通った語の一覧が食い違う）。一覧は新しい読み込みが反映する。
+                // tier の確認と resume 意図の消費は一覧と無関係なので、古い応答でも続ける。
+                if gen == loadGeneration {
+                    page = 1
+                    books = result.items
+                    total = result.total
+                    errorText = nil
+                }
             }
             // G76: 取れてから先頭へ。壊れた語で最後に通った語の一覧に戻ったときも求める
             // （page=1 から取り直して無限スクロールの窓が縮むので、位置を残すと空の末尾に取り残される・G16 E）。
@@ -486,14 +499,20 @@ final class RemoteLibraryState {
             // G76: 古い読み込みの失敗は、今の一覧を空にせず帯も出さない（新しい読み込みが結果を出す）。
             guard gen == loadGeneration else { return }
             // G76: 正規表現のときは先に空にしていないので、失敗したら空にする（替えた先の棚に前の棚の本を残さない）。
-            if clearFirst && regexSearch { books = [] }
+            if clearFirst && regexSearch {
+                books = []
+                page = 1
+            }
             // G12b-3b Task 1: 赤バナー切り分け用（一括編集中の自エコー reload 競合を activeBatchCount で判別）。
             Self.reloadLog.warning("reload failed during activeBatchCount=\(self.activeBatchCount, privacy: .public): \(Self.logSummary(e), privacy: .public)")
             presentRemoteError(e)
         } catch {
             if Task.isCancelled { return }
             guard gen == loadGeneration else { return }
-            if clearFirst && regexSearch { books = [] }
+            if clearFirst && regexSearch {
+                books = []
+                page = 1
+            }
             errorText = String(localized: "読み込みに失敗しました")
         }
         // 4.2c-7: filter/sort/facet/sidebar/mode 変更はいずれも reload を伴うため、
@@ -609,6 +628,7 @@ final class RemoteLibraryState {
     /// infinite モードで末尾到達時に次チャンクを追記する。
     func loadMore() async {
         guard !isLoadingMore,
+              reloadsInFlight == 0,
               scrollMode == .infinite,
               remoteNeedsNextChunk(loadedCount: books.count, total: total)
         else { return }
