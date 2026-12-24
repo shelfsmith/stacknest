@@ -837,6 +837,85 @@ final class RemoteLimitPresentationTests {
         #expect(s.errorText == "スタンプの保存に失敗しました")
     }
 
+    @Test("定義の保存が 2 つとも成功し、先の応答が後に届いても、後の保存の定義が残る")
+    func aLateSaveReplyDoesNotReplaceANewerOne() async {
+        let field = StampField.allCases[0], hold = RemoteRefusalStub.Hold()
+        var late = definitions("a", "b")
+        late.hold = hold
+        let s = makeState([putStamps: [late, definitions("a", "b", "c")], stampRequest: [definitions("a")]])
+        await s.loadStampDefinitions()
+        s.addStampDefinition(field: field, value: "b")
+        for await _ in hold.arrived { break }
+        s.addStampDefinition(field: field, value: "c")
+        await waitFor { s.stampSavesInFlight == 1 }
+        hold.release()
+        await waitFor { s.stampSavesInFlight == 0 }
+        #expect(s.stampSavesInFlight == 0)
+        #expect(shownDefinitions(s) == ["a", "b", "c"])
+    }
+
+    @Test("失敗した保存の取り直しが、次の保存の成功より後に届いても、次の保存の定義が残る")
+    func aLateRereadDoesNotReplaceANewerSave() async {
+        let field = StampField.allCases[0], hold = RemoteRefusalStub.Hold()
+        var late = definitions("a")
+        late.hold = hold
+        let s = makeState([putStamps: [.init(status: 500), definitions("a", "b", "c")],
+                           stampRequest: [definitions("a"), late]])
+        await s.loadStampDefinitions()
+        s.addStampDefinition(field: field, value: "b")
+        for await _ in hold.arrived { break }
+        s.addStampDefinition(field: field, value: "c")
+        await waitFor { s.stampSavesInFlight == 1 }
+        hold.release()
+        await waitFor { s.stampSavesInFlight == 0 }
+        #expect(s.stampSavesInFlight == 0)
+        #expect(shownDefinitions(s) == ["a", "b", "c"])
+    }
+
+    @Test("保存の間に取れた新しい定義は、保存も取り直しも失敗した後に残り、保存中の追加を画面から消さない")
+    func definitionsLoadedDuringAFailedSaveAreKept() async {
+        let hold = RemoteRefusalStub.Hold()
+        let s = makeState([putStamps: [.init(status: 500, hold: hold)],
+                           stampRequest: [definitions("a"), definitions("a", "other"), .init(status: 500)]])
+        await s.loadStampDefinitions()
+        s.addStampDefinition(field: StampField.allCases[0], value: "b")
+        for await _ in hold.arrived { break }
+        await s.loadStampDefinitions()
+        #expect(shownDefinitions(s) == ["a", "b"])
+        hold.release()
+        await waitFor { s.stampSavesInFlight == 0 }
+        #expect(s.stampSavesInFlight == 0)
+        #expect(shownDefinitions(s) == ["a", "other"])
+    }
+
+    @Test("保存の前に始めた取得が、保存の成功より後に届いても、保存した定義が残る")
+    func aLateLoadDoesNotReplaceASavedDefinition() async {
+        let hold = RemoteRefusalStub.Hold()
+        var late = definitions("a")
+        late.hold = hold
+        let s = makeState([putStamps: [definitions("a", "b")], stampRequest: [definitions("a"), late]])
+        await s.loadStampDefinitions()
+        let loading = Task { await s.loadStampDefinitions() }
+        for await _ in hold.arrived { break }
+        s.addStampDefinition(field: StampField.allCases[0], value: "b")
+        await waitFor { s.stampSavesInFlight == 0 }
+        hold.release()
+        await loading.value
+        #expect(shownDefinitions(s) == ["a", "b"])
+    }
+
+    @Test("定義の取り直しで施錠が分かったら、解錠の画面にして保存の前の定義に戻す")
+    func aLockFoundByTheStampRereadShowsTheUnlockForm() async {
+        let s = makeState([putStamps: [.init(status: 500)], stampRequest: [definitions("a"), lockedReply]])
+        s.libraryToken = "KEY"
+        await s.loadStampDefinitions()
+        s.addStampDefinition(field: StampField.allCases[0], value: "b")
+        await waitFor { s.stampSavesInFlight == 0 }
+        #expect(isLockedOut(s))
+        #expect(s.errorText == RemoteLibraryState.message(for: .libraryLocked))
+        #expect(shownDefinitions(s) == ["a"])
+    }
+
     // MARK: 読んだ日
 
     private func unreadBook(_ filename: String) -> BookListItemDTO {
@@ -870,6 +949,26 @@ final class RemoteLimitPresentationTests {
         #expect(recorded == 1)
         #expect(s.books.first?.unseen == true)
         #expect(s.books.first?.lastReadAt == nil)
+    }
+
+    @Test("画像の本は、ページ数が分かった後に取り消されて窓が開かなければ、未読も読んだ日も変えない")
+    func aCancelledOpenKeepsTheReadDate() async {
+        let hold = RemoteRefusalStub.Hold()
+        let s = makeState(["GET /manifest": [.json(ManifestDTO(pageCount: 3, direction: "rtl", format: "archive", etag: "e"))],
+                           "GET /detail": [.init(status: 500, hold: hold)]])
+        var opened = 0
+        s.viewerWindowOverride = { _ in opened += 1 }
+        let book = unreadBook("a.zip")
+        s.books = [book]
+        let opening = Task { await openBuiltIn(s, book) }
+        for await _ in hold.arrived { break }
+        opening.cancel()
+        await opening.value
+        hold.release()
+        #expect(opened == 0)
+        #expect(s.books.first?.unseen == true)
+        #expect(s.books.first?.lastReadAt == nil)
+        #expect(s.errorText == nil)
     }
 
     @Test("開けた本は既読になり、読んだ日が入る", arguments: ["image", "downloaded", "epub"])

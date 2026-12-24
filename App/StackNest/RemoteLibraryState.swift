@@ -1916,8 +1916,13 @@ final class RemoteLibraryState {
 
     /// サーバからスタンプ定義を取得してキャッシュする。
     func loadStampDefinitions() async {
-        stampDefinitions = (try? await client.fetchStampDefinitions(
-            libraryUUID: libraryUUID, libraryToken: libraryToken)) ?? [:]
+        do {
+            guard try await rereadStampDefinitions() else { return }
+            // 保存の間は、保存中の変更を画面に残す（最後の保存が終わったときに `savedStampDefinitions` へそろえる）。
+            if stampSavesInFlight == 0 { stampDefinitions = savedStampDefinitions }
+        } catch {
+            stampDefinitions = [:]
+        }
     }
 
     // MARK: - 4.2c-9: レート（R 可・共有評価）
@@ -2053,8 +2058,24 @@ final class RemoteLibraryState {
     }
 
     /// 保存中の定義の数と、サーバにあると分かっている定義（保存が 1 つも無いときに始めた時点の値から始める）。
-    @ObservationIgnored private var stampSavesInFlight = 0
+    @ObservationIgnored private(set) var stampSavesInFlight = 0
     @ObservationIgnored private var savedStampDefinitions: [String: [String]] = [:]
+    /// 定義の要求に送った順で振る番号と、結果を `savedStampDefinitions` に入れた最後の保存・取得の番号。遅れて届いた古い結果を捨てる。
+    @ObservationIgnored private var stampRequestNumber = 0
+    @ObservationIgnored private var lastStampSave = 0
+    @ObservationIgnored private var lastStampFetch = 0
+
+    /// サーバの定義を取り、`savedStampDefinitions` に入れる。古い結果（待つ間に別の保存が成功した・後から始めた取得が
+    /// 先に入った）は入れずに false を返す。
+    private func rereadStampDefinitions() async throws -> Bool {
+        stampRequestNumber += 1
+        let number = stampRequestNumber, saveBefore = lastStampSave
+        let current = try await client.fetchStampDefinitions(libraryUUID: libraryUUID, libraryToken: libraryToken)
+        guard lastStampSave == saveBefore, number > lastStampFetch else { return false }
+        lastStampFetch = number
+        savedStampDefinitions = current
+        return true
+    }
 
     /// 定義を画面に入れてからサーバへ保存する。失敗したら文を出し、サーバの定義を取り直す（取れなければ保存の前の定義）。
     /// 保存が重なっている間は画面を戻さず、最後の 1 つが終わったときにサーバの定義へそろえる。
@@ -2063,12 +2084,17 @@ final class RemoteLibraryState {
         if stampSavesInFlight == 0 { savedStampDefinitions = stampDefinitions }
         stampSavesInFlight += 1
         stampDefinitions = defs
+        stampRequestNumber += 1
+        let number = stampRequestNumber
         let applyTask = applying()
         Task {
             var failure: String?
             do {
-                savedStampDefinitions = try await client.putStampDefinitions(
-                    defs, libraryUUID: libraryUUID, libraryToken: libraryToken)
+                let saved = try await client.putStampDefinitions(defs, libraryUUID: libraryUUID, libraryToken: libraryToken)
+                if number > lastStampSave {
+                    lastStampSave = number
+                    savedStampDefinitions = saved
+                }
             } catch {
                 if case RemoteClientError.libraryLocked = error {
                     presentRemoteError(.libraryLocked)
@@ -2076,9 +2102,12 @@ final class RemoteLibraryState {
                     failure = Self.stampFailureMessage(for: error, fallback: String(localized: "スタンプの保存に失敗しました"))
                     if let failure, !isLockedOut { errorText = failure }
                 }
-                if !isLockedOut, let current = try? await client.fetchStampDefinitions(
-                    libraryUUID: libraryUUID, libraryToken: libraryToken) {
-                    savedStampDefinitions = current
+                if !isLockedOut {
+                    do {
+                        _ = try await rereadStampDefinitions()
+                    } catch RemoteClientError.libraryLocked {
+                        presentRemoteError(.libraryLocked)
+                    } catch {}   // 取れなければ `savedStampDefinitions` のまま戻す
                 }
             }
             stampSavesInFlight -= 1
@@ -2592,9 +2621,6 @@ final class RemoteLibraryState {
             ViewerWindowRegistry.shared.cancelOpen(identity)
             return
         }
-        // 開けると分かったので、一覧を既読にする（ローカルの「開いたら既読」に合わせる）。開けなかった本の値は変えない。
-        // G35b: **`lastReadAt` も一緒に更新する。** `unseen` だけだと「読んだ日」列が一覧の再取得まで古いまま残る。
-        books = books.markingRead(bookID: book.id, at: Date())
         // 一覧 DTO には pageDirection が無く、lastPage は古いことがあるので、サーバの本詳細を先に引く（下の向きにも使う）。
         // オフライン読み出し時は引かない（offline detail の row.pageDirection と一覧の位置を使う）。
         let serverDetail: BookDetailDTO? = readingOffline ? nil : try? await self.client.bookDetail(
@@ -2622,6 +2648,9 @@ final class RemoteLibraryState {
         // G74 Task 3b: 本詳細・位置の書き込み（どちらも `try?`）の間に取り消されたら、窓を作らない。
         // ここから `present()` までに await は無いので、この 1 か所で後から窓が開くことはない。
         if self.cancelledOpen(identity, book.id) { return }
+        // 窓を開くところまで来たので、一覧を既読にする（ローカルの「開いたら既読」に合わせる）。開けなかった本・取り消した本の値は変えない。
+        // G35b: **`lastReadAt` も一緒に更新する。** `unseen` だけだと「読んだ日」列が一覧の再取得まで古いまま残る。
+        books = books.markingRead(bookID: book.id, at: Date())
         if let override = viewerWindowOverride { override(nil); return }
         let initialState = ResolvedViewerState(
             spreadEnabled: ViewerSettings.shared.spreadByDefault,
