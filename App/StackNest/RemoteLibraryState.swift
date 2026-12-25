@@ -370,9 +370,27 @@ final class RemoteLibraryState {
         }
     }
 
-    /// `fetchChunk` と同じ。混雑で断られたら、待って 1 回だけ取り直す。
-    private func fetchChunkRetryingOnceWhenBusy(page: Int, size: Int) async throws -> BookPageDTO {
-        try await retryingOnceWhenBusy { try await fetchChunk(page: page, size: size) }
+    /// `fetchChunk` と同じ。混雑で断られたら、待って 1 回だけ取り直す。待つ間により新しい読み込みに追い越されたら、
+    /// 結果を捨てるだけなので送り直さない（`CancellationError` を投げる。呼び手は世代を見て黙って終わる）。
+    private func fetchChunkRetryingOnceWhenBusy(page: Int, size: Int, gen: Int) async throws -> BookPageDTO {
+        var isRetry = false
+        return try await retryingOnceWhenBusy {
+            if isRetry, gen != loadGeneration { throw CancellationError() }
+            isRetry = true
+            return try await fetchChunk(page: page, size: size)
+        }
+    }
+
+    /// Phase C-②: 接続トークンの tier（編集/削除可否）は一度だけ確認する。取り直しは
+    /// filter/sort/page 変更の度に走るため毎回 /me を叩かない。失敗時は roleResolved を
+    /// 立てず次の取り直しで再試行（fail-closed: 解決するまで tier=.read）。
+    private func resolveRoleIfNeeded() async {
+        guard !roleResolved, let me = try? await client.me(libraryToken: libraryToken) else { return }
+        tier = me.tier
+        roleResolved = true
+        // Minor #4: loadShelves が tier 解決前（.read）にお気に入り取得をスキップしている
+        // 可能性があるため、edit 判明時に一度取得しておく（favoriteBookIDs 内で canEdit gate 済み）。
+        await refreshFavoriteIDs()
     }
 
     /// G76: 2 ページ目以降で検索の 400 を受け、取る語が変わった合図（`fetchChunk` が投げ、呼び手が受ける）。
@@ -514,16 +532,7 @@ final class RemoteLibraryState {
             if clearFirst && regexSearch && userGen == userLoadGeneration {
                 listScrollResetVersion += 1
             }
-            // Phase C-②: 接続トークンの tier（編集/削除可否）は一度だけ確認する。reload は
-            // filter/sort/page 変更の度に走るため毎回 /me を叩かない。失敗時は roleResolved を
-            // 立てず次回 reload で再試行（fail-closed: 解決するまで tier=.read）。
-            if !roleResolved, let me = try? await client.me(libraryToken: libraryToken) {
-                tier = me.tier
-                roleResolved = true
-                // Minor #4: loadShelves が tier 解決前（.read）にお気に入り取得をスキップしている
-                // 可能性があるため、edit 判明時に一度取得しておく（favoriteBookIDs 内で canEdit gate 済み）。
-                await refreshFavoriteIDs()
-            }
+            await resolveRoleIfNeeded()
             // Phase 4.2c-2: 最初の本一覧ロード成功後に resume 意図を 1 回だけ消費する。
             // self-clear するため再 reload では再発火しない。
             if let pend = pendingOpenBookID {
@@ -592,12 +601,12 @@ final class RemoteLibraryState {
                 var resultsByPage: [Int: BookPageDTO] = [:]
                 // G76: 1 ページ目を先に取って検索語を決めてから（壊れた語なら最後に通った語へ）、残りをその語で並列に取る。
                 // 並列のまま各ページが別々に取り直すと、絞った一覧と絞っていない一覧が混ざる。
-                resultsByPage[1] = try await fetchChunkRetryingOnceWhenBusy(page: 1, size: chunkSize)
+                resultsByPage[1] = try await fetchChunkRetryingOnceWhenBusy(page: 1, size: chunkSize, gen: gen)
                 if pagesLoaded > 1 {
                     try await withThrowingTaskGroup(of: (Int, BookPageDTO).self) { group in
                         for p in 2...pagesLoaded {
                             group.addTask {
-                                let result = try await self.fetchChunkRetryingOnceWhenBusy(page: p, size: chunkSize)
+                                let result = try await self.fetchChunkRetryingOnceWhenBusy(page: p, size: chunkSize, gen: gen)
                                 return (p, result)
                             }
                         }
@@ -622,14 +631,14 @@ final class RemoteLibraryState {
                 if losesLoadedChunk { Task { await loadMore() } }
             } else {
                 // ページ表示: 現在ページをそのまま再取得（page を変えない）。
-                var result = try await fetchChunkRetryingOnceWhenBusy(page: page, size: per)
+                var result = try await fetchChunkRetryingOnceWhenBusy(page: page, size: per, gen: gen)
                 guard gen == loadGeneration else { return }
                 var finalPage = page
                 // Fix (G12b-3c): 他クライアントの削除で総ページ数が縮み、現在ページが総ページ数を
                 // 超えた場合、空リストのまま表示せず最終ページへ clamp して再取得する。
                 if result.items.isEmpty, result.total > 0, page > 1 {
                     let lastPage = max(1, Int(ceil(Double(result.total) / Double(per))))
-                    result = try await fetchChunkRetryingOnceWhenBusy(page: lastPage, size: per)
+                    result = try await fetchChunkRetryingOnceWhenBusy(page: lastPage, size: per, gen: gen)
                     guard gen == loadGeneration else { return }
                     finalPage = lastPage
                 }
@@ -638,6 +647,7 @@ final class RemoteLibraryState {
                 page = finalPage
             }
             errorText = nil
+            await resolveRoleIfNeeded()
         } catch is SearchFallbackRestart {
             guard gen == loadGeneration else { return }
             await restartFromFirstPage(gen: gen)

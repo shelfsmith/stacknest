@@ -19,17 +19,21 @@ private final class ListRefreshStub: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) private static var storedRequests: [Request] = []
     nonisolated(unsafe) private static var storedNext: [Failure] = []
     nonisolated(unsafe) private static var storedGate: DispatchSemaphore?
+    nonisolated(unsafe) private static var storedMe: Data?
 
     static var requests: [Request] { lock.withLock { storedRequests } }
     /// 次からの `/books` を、この順に 1 回ずつ失敗させる。
     static func failNext(_ failures: [Failure]) { lock.withLock { storedNext = failures } }
     /// 非 nil の間に来た `/books` の応答を、この合図まで止める。
     static func hold(_ gate: DispatchSemaphore?) { lock.withLock { storedGate = gate } }
+    /// `/me` の応答。nil の間は 404 を返す。
+    static func answerMe(_ reply: MeReply) { lock.withLock { storedMe = encoded(reply) } }
     static func reset() {
         lock.withLock {
             storedRequests = []
             storedNext = []
             storedGate = nil
+            storedMe = nil
         }
     }
 
@@ -88,7 +92,7 @@ private final class ListRefreshStub: URLProtocol, @unchecked Sendable {
         } else if url.path.contains("/books/") {
             body = Self.detail
         } else if url.path.hasSuffix("/me") {
-            status = 404
+            if let me = Self.lock.withLock({ Self.storedMe }) { body = me } else { status = 404 }
         }
         let resp = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
         let respond = { [body] in
@@ -108,7 +112,12 @@ private final class ListRefreshStub: URLProtocol, @unchecked Sendable {
 /// 本の操作の後と、表示する列が増えたときの取り直しが、読み込んだ範囲を保つこと。
 @MainActor
 @Suite("リモートの一覧の取り直し", .serialized)
-struct RemoteListRefreshTests {
+final class RemoteListRefreshTests {
+    /// 一覧の状態は使い捨ての領域に書く（アプリの設定の領域に残さない）。
+    private let prefs = TemporaryDefaults("RemoteListRefresh")
+
+    deinit { prefs.remove() }
+
     enum Edit: CaseIterable {
         case rating, unseen, stamp, shelf, cover, regenerateCover, externalCover
     }
@@ -122,7 +131,8 @@ struct RemoteListRefreshTests {
         let s = RemoteLibraryState(
             client: client, serverID: UUID(), libraryUUID: "LIB-\(UUID().uuidString)",
             libraryName: "テスト", locked: false, libraryToken: nil,
-            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil))
+            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil),
+            prefs: RemoteBrowsePreferences(defaults: prefs.defaults))
         s.scrollMode = mode
         s.per = 100
         s.busyRetrySleep = { _ in }
@@ -259,6 +269,29 @@ struct RemoteListRefreshTests {
         gate.signal()
         await older.value
         #expect(s.errorText == nil)
+        #expect(s.books.map(\.id) == Array(1...200))
+    }
+
+    @Test("待つ間に追い越された取り直しは、もう一度送らない")
+    func aBusyRefreshThatWasOvertakenIsNotResent() async {
+        let s = await twoChunks()
+        s.busyRetrySleep = { [weak s] _ in await s?.liveReload() }
+        ListRefreshStub.failNext([.busy])
+        let before = ListRefreshStub.requests.count
+        await s.liveReload()
+        #expect(s.books.map(\.id) == Array(1...200))
+        #expect(s.errorText == nil)
+        // 断られた 1 件と、追い越した取り直しの 2 件だけ。
+        #expect(ListRefreshStub.requests.count == before + 3)
+    }
+
+    @Test("開いたときに権限を確かめられなくても、本の操作の後の取り直しで確かめ直す")
+    func theRoleIsResolvedAfterAnEdit() async {
+        let s = await twoChunks()
+        #expect(s.tier == .read)
+        ListRefreshStub.answerMe(MeReply(tier: .edit, scope: .all))
+        s.setRating(ids: [1], 3)
+        await wait { s.tier == .edit }
         #expect(s.books.map(\.id) == Array(1...200))
     }
 }
