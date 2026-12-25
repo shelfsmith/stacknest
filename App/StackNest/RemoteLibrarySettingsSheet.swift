@@ -421,8 +421,8 @@ struct RemoteLibrarySettingsSheet: View {
     }
 
     private func saveLock() async {
-        // 既にロック中で toggle が変化していない場合は何もしない（保存対象なし）。
-        guard lockToggleOn, !state.locked else { return }
+        // 保存するものが無い（施錠を外した直後・施錠中で変化なし）ときは、ほかのタブの保存と同じにシートを閉じる。
+        guard lockToggleOn, !state.locked else { dismiss(); return }
         guard !passwordInput.isEmpty, passwordInput == passwordConfirm else {
             errorText = String(localized: "パスワードが一致しません")
             return
