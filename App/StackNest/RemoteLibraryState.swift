@@ -664,6 +664,8 @@ final class RemoteLibraryState {
             refusedLoadMore = true
             return
         }
+        // 1 ページ目を取れずに空のままの一覧（total は前の値が残る）に、2 ページ目から足さない。1 ページ目は取り直しが読む。
+        guard !books.isEmpty else { return }
         var gen = loadGeneration
         let userGen = userLoadGeneration
         loadingMoreUserGeneration = userGen

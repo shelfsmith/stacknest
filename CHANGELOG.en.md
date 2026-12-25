@@ -20,6 +20,7 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 - The first row is no longer hidden behind the column headers when you go back from a filter or a shelf to the whole list.
 - Scrolling to the end of the list during a regular expression search no longer skips some of the books.
 - Scrolling to the end of a long list no longer sometimes stops before all the books are loaded.
+- When a search or a shelf change fails and leaves the list empty, a list missing its first books no longer appears.
 - After you open and close a book, "Last Read" in the details now updates without selecting the book again.
 - In Library Settings, Save now closes the sheet after you remove the lock.
 - When a book is edited on another device, the columns above the list (such as Genre and Author) are now updated too.

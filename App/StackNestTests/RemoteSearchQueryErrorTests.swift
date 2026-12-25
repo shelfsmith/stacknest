@@ -637,6 +637,28 @@ struct RemoteSearchQueryErrorTests {
         #expect(s.books.map(\.id) == Array(1...200))
     }
 
+    @Test("取り直しが失敗して一覧が空になったら、続きを読まない（先頭のページが抜けた一覧にしない）",
+          arguments: ["/新/", "新"])
+    func loadingMoreAfterAFailedReloadDoesNotSkipTheFirstPage(_ query: String) async {
+        let s = await infiniteStateWithFirstChunk()
+        G76RemoteSearchStub.serverErrors = [query]
+        s.query = query
+        await s.reload()
+        #expect(s.books.isEmpty)
+        let shown = s.errorText
+        #expect(shown != nil)
+
+        G76RemoteSearchStub.serverErrors = []   // 失敗は一時的で、次の要求は通る
+        let before = G76RemoteSearchStub.queries.count
+        await s.loadMore()
+        #expect(s.books.isEmpty)
+        #expect(s.errorText == shown)
+        #expect(G76RemoteSearchStub.queries.count == before)
+
+        await s.reload()
+        #expect(s.books.count == 100 && s.page == 1 && s.errorText == nil)
+    }
+
     @Test("取り直しが取り消された後も、やり直せば続きを読める")
     func loadingMoreWorksAfterACancelledReload() async {
         let s = await infiniteStateWithFirstChunk()
