@@ -38,7 +38,7 @@ Contents
   swift-service-context (1.3.0)
   swift-service-lifecycle (2.11.0)
   swift-system (1.6.5)
-  Washi (revision 3e6d186779c33634babda0defee549adbe8319cc)
+  Washi (revision 09b966561528612a5622a735c145433e624216c3)
   zip.js (vendored copy)
 
 
@@ -4153,7 +4153,7 @@ Used as: Swift package; products: SystemPackage
 
 ================================================================================
 Package: Washi
-Version: revision 3e6d186779c33634babda0defee549adbe8319cc
+Version: revision 09b966561528612a5622a735c145433e624216c3
 Source:  https://github.com/shunnag/Washi
 Used as: Swift package; products: Washi, WashiCore
 ================================================================================

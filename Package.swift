@@ -25,7 +25,7 @@ let package = Package(
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
         .package(url: "https://github.com/hummingbird-project/hummingbird.git", from: "2.0.0"),
-        .package(url: "https://github.com/shunnag/Washi", revision: "3e6d186779c33634babda0defee549adbe8319cc"),
+        .package(url: "https://github.com/shunnag/Washi", revision: "09b966561528612a5622a735c145433e624216c3"),
         // G63 段 4: 参照ファイルの型・宣言・名乗り（Core だけを使う）。版で固定する。
         .package(url: "https://github.com/shelfsmith/StackNestViewerKit", exact: "0.3.0"),
     ],
