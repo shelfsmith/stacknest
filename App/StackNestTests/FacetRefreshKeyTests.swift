@@ -77,7 +77,8 @@ struct FacetRefreshKeyTests {
             client: RemoteLibraryClient(baseURL: URL(string: "http://127.0.0.1:1/")!, deviceToken: "device"),
             serverID: UUID(), libraryUUID: "LIB-\(UUID().uuidString)",
             libraryName: "G62", locked: false,
-            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil))
+            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil),
+            prefs: .temporary())
     }
 
     @Test func theLocalKeyIsTheSameForAnUnchangedEmptyFilter() throws {

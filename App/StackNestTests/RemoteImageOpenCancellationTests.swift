@@ -121,7 +121,8 @@ struct RemoteImageOpenCancellationTests {
         let s = RemoteLibraryState(
             client: client, serverID: serverID, libraryUUID: libraryUUID,
             libraryName: "テスト", locked: false, libraryToken: nil,
-            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil))
+            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil),
+            prefs: .temporary())
         let settings = ViewerSettings(defaults: temp.defaults)
         if byReference {
             settings.useBuiltInImageViewer = false

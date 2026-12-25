@@ -62,7 +62,8 @@ struct RemoteIntegrityDataSourceTests {
         RemoteLibraryState(
             client: dummyClient(), serverID: UUID(), libraryUUID: libraryUUID,
             libraryName: "テスト", locked: locked, libraryToken: libraryToken,
-            coverCache: makeMemoryOnlyCache())
+            coverCache: makeMemoryOnlyCache(),
+            prefs: .temporary())
     }
 
     // MARK: - mapRow（DTO → IntegrityRow）

@@ -258,12 +258,12 @@ final class RemoteLibraryState {
     ///   **テストは必ず注入すること** — 既定のままだと
     ///   `~/Library/Application Support/StackNest/RemoteCache/` に実データを作ってしまう
     ///   （G25e の Codex レビュー指摘。`RemoteCoverCache(cache: nil, ...)` を渡せば副作用が無い）。
-    /// - Parameter prefs: 表示モード・per・ブラウズ状態の保存先。既定は `UserDefaults.standard`。
-    ///   試験は使い捨ての `UserDefaults(suiteName:)` のものを渡す（アプリの設定の領域に書かない）。
+    /// - Parameter prefs: 表示モード・per・ブラウズ状態の保存先。アプリは `UserDefaults.standard` のものを渡す。
+    ///   試験は使い捨てのもの（`.temporary()`）を渡す。渡し忘れてアプリの設定の領域に書かないよう、既定値は置かない。
     init(client: RemoteLibraryClient, serverID: UUID, libraryUUID: String, libraryName: String,
          locked: Bool, libraryToken: String? = nil, coverCache: RemoteCoverCache? = nil,
          offlineStore: OfflineStore = OfflineStore(),
-         prefs: RemoteBrowsePreferences = RemoteBrowsePreferences()) {
+         prefs: RemoteBrowsePreferences) {
         self.client = client
         self.prefs = prefs
         self.offlineStore = offlineStore

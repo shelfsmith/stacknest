@@ -84,7 +84,8 @@ struct RemoteBookTableScrollTests {
         let state = RemoteLibraryState(
             client: client, serverID: UUID(), libraryUUID: "LIB-\(UUID().uuidString)",
             libraryName: "テスト", locked: false, libraryToken: nil,
-            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil))
+            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil),
+            prefs: .temporary())
         let db = try Database.openInMemory()
         try db.migrate()
         let settings = try LibrarySettings(database: db)

@@ -168,7 +168,8 @@ struct RemoteSearchQueryErrorTests {
         let s = RemoteLibraryState(
             client: client, serverID: UUID(), libraryUUID: "LIB-\(UUID().uuidString)",
             libraryName: "テスト", locked: false, libraryToken: nil,
-            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil))
+            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil),
+            prefs: .temporary())
         return s
     }
 

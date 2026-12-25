@@ -262,7 +262,8 @@ struct RemoteLibraryWindowContainer: View {
             serverID: ref.serverID,
             libraryUUID: ref.libraryUUID,
             libraryName: name,
-            locked: locked
+            locked: locked,
+            prefs: RemoteBrowsePreferences()
         )
         // Phase 4.2c-2: このウィンドウ宛ての resume 意図があれば消費し、最初の本一覧
         // ロード成功後に対象本を開かせる（unlock 済みトークンがあれば庫内パス画面をスキップ）。

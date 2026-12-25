@@ -56,7 +56,8 @@ struct CoverFileSelectionTests {
         let state = RemoteLibraryState(
             client: RemoteLibraryClient(baseURL: try #require(URL(string: "http://127.0.0.1:1/")), deviceToken: "device"),
             serverID: UUID(), libraryUUID: "LIB-\(UUID().uuidString)", libraryName: "G86", locked: false,
-            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil))
+            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil),
+            prefs: .temporary())
         state.presentDetailPaneError(.unusableCoverPDF)
         #expect(state.errorText == "この PDF は表紙に使えません")
     }

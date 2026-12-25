@@ -172,7 +172,8 @@ struct RemoteLiveUpdateTests {
         return RemoteLibraryState(
             client: client, serverID: UUID(), libraryUUID: "LIB-\(UUID().uuidString)",
             libraryName: "テスト", locked: false, libraryToken: nil,
-            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil))
+            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil),
+            prefs: .temporary())
     }
 
     private func waitUntil(_ condition: () -> Bool) async {

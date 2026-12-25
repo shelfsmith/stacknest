@@ -43,7 +43,8 @@ struct RemoteErrorPresentationTests {
             client: RemoteLibraryClient(baseURL: URL(string: "http://127.0.0.1:1/")!, deviceToken: "device"),
             serverID: UUID(), libraryUUID: "LIB-\(UUID().uuidString)",
             libraryName: "テスト", locked: locked, libraryToken: libraryToken,
-            coverCache: coverCache ?? makeMemoryOnlyCache())
+            coverCache: coverCache ?? makeMemoryOnlyCache(),
+            prefs: .temporary())
     }
 
     /// G25e: **注入した表紙キャッシュがそのまま使われる**ことを固定する。

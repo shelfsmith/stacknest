@@ -107,7 +107,8 @@ struct RemoteVolumeCancellationTests {
             client: client, serverID: serverID, libraryUUID: libraryUUID,
             libraryName: "テスト", locked: false, libraryToken: nil,
             coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil),
-            offlineStore: store)
+            offlineStore: store,
+            prefs: .temporary())
         s.viewerSettings = ViewerSettings(defaults: temp.defaults)
         return Env(state: s, temp: temp, offlineDir: offlineDir)
     }

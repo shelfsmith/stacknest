@@ -1004,7 +1004,8 @@ struct ExternalViewerSyncWiringTests {
         let s = RemoteLibraryState(
             client: client, serverID: UUID(), libraryUUID: "LIB-\(UUID().uuidString)",
             libraryName: "テスト", locked: false, libraryToken: libraryToken,
-            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil))
+            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil),
+            prefs: .temporary())
         s.viewerSettings = env.settings
         s.viewerHandoff = handoff(env, endpointRunning: endpointRunning, lastReads: lastReads, relay: relay, sleep: sleep)
         s.offlineLastPageOverride = { _ in offlineLastPage }

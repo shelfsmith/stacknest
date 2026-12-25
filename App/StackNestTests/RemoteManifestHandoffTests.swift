@@ -37,7 +37,8 @@ struct RemoteManifestHandoffTests {
             client: RemoteLibraryClient(baseURL: URL(string: "http://127.0.0.1:1/")!, deviceToken: "device"),
             serverID: UUID(), libraryUUID: "LIB-\(UUID().uuidString)",
             libraryName: "テスト", locked: false, libraryToken: "TOKEN",
-            coverCache: makeMemoryOnlyCache())
+            coverCache: makeMemoryOnlyCache(),
+            prefs: .temporary())
         s.viewerSettings = settings
         return (s, { temp.remove() })
     }

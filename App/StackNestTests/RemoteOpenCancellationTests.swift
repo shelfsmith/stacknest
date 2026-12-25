@@ -105,7 +105,8 @@ struct RemoteOpenCancellationTests {
         let s = RemoteLibraryState(
             client: client, serverID: serverID, libraryUUID: libraryUUID,
             libraryName: "テスト", locked: false, libraryToken: nil,
-            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil))
+            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil),
+            prefs: .temporary())
         s.remoteEPUBCache = RemoteEPUBCache(baseDirectory: base.appendingPathComponent("remote-epub"))
         let calls = HandoffCalls()
         s.viewerSettings = ViewerSettings(defaults: temp.defaults)
