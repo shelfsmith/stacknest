@@ -117,8 +117,8 @@ final class RemoteLibraryState {
     private var coverVersionByID: [Int: String] = [:]
 
     /// 表示中の列から算出した、サーバへ要求する追加フィールド。RemoteBookTable のコーディネータが
-    /// settings 変更時に更新する。
-    var requestedFields: Set<String> = []
+    /// 表が出たときと列が変わったときに `requestFields(_:)` で更新する。
+    private(set) var requestedFields: Set<String> = []
     var total = 0
     /// G14: サイドバー用の安定なライブラリ総数（現在 scope の total とは別）。
     var libraryTotal: Int = 0
@@ -293,6 +293,17 @@ final class RemoteLibraryState {
 
     // MARK: - Mode / per control
 
+    /// 表示する列に要るフィールドを決める。増えた分は読み込んだ一覧に入っていないので、読み込んだ範囲を保って取り直す
+    /// （表紙の表示から一覧へ切り替えたとき・列を足したとき）。まだ一度も読み始めていなければ、最初の読み込みが取る。
+    func requestFields(_ fields: Set<String>) {
+        guard fields != requestedFields else { return }
+        let added = !fields.isSubset(of: requestedFields)
+        requestedFields = fields
+        if added, loadGeneration > 0 {
+            Task { await liveReload() }
+        }
+    }
+
     /// 表示モードを切り替えて永続化し、先頭から読み直す。
     func setMode(_ m: RemoteScrollMode) {
         scrollMode = m
@@ -357,6 +368,11 @@ final class RemoteLibraryState {
                 guard page == 1 else { throw SearchFallbackRestart() }
             }
         }
+    }
+
+    /// `fetchChunk` と同じ。混雑で断られたら、待って 1 回だけ取り直す。
+    private func fetchChunkRetryingOnceWhenBusy(page: Int, size: Int) async throws -> BookPageDTO {
+        try await retryingOnceWhenBusy { try await fetchChunk(page: page, size: size) }
     }
 
     /// G76: 2 ページ目以降で検索の 400 を受け、取る語が変わった合図（`fetchChunk` が投げ、呼び手が受ける）。
@@ -547,7 +563,7 @@ final class RemoteLibraryState {
     }
 
     /// SSE ライブ同期由来の再取得（reconnect の .connected / ストリーム終了の取りこぼし回収 /
-    /// .structureChanged・.bookChanged の反映）で使う、**ページ/スクロール位置を保持する** reload。
+    /// .structureChanged・.bookChanged の反映）と、本の操作（編集・評価・表紙など）の後・列を足したときに使う、**ページ/スクロール位置を保持する** reload。
     /// reload() は page=1 にリセットするため、~5s HB で維持される SSE が周期的に再確立されるたび
     /// 一覧が先頭へ戻る（無限スクロールは先頭 100 に truncate・ページ表示は 1 ページ目）重大 UX バグを
     /// 起こしていた。ユーザー操作（filter/sort/sidebar/mode 変更）は従来どおり reload()（先頭リセット）。
@@ -576,12 +592,12 @@ final class RemoteLibraryState {
                 var resultsByPage: [Int: BookPageDTO] = [:]
                 // G76: 1 ページ目を先に取って検索語を決めてから（壊れた語なら最後に通った語へ）、残りをその語で並列に取る。
                 // 並列のまま各ページが別々に取り直すと、絞った一覧と絞っていない一覧が混ざる。
-                resultsByPage[1] = try await fetchChunk(page: 1, size: chunkSize)
+                resultsByPage[1] = try await fetchChunkRetryingOnceWhenBusy(page: 1, size: chunkSize)
                 if pagesLoaded > 1 {
                     try await withThrowingTaskGroup(of: (Int, BookPageDTO).self) { group in
                         for p in 2...pagesLoaded {
                             group.addTask {
-                                let result = try await self.fetchChunk(page: p, size: chunkSize)
+                                let result = try await self.fetchChunkRetryingOnceWhenBusy(page: p, size: chunkSize)
                                 return (p, result)
                             }
                         }
@@ -606,14 +622,14 @@ final class RemoteLibraryState {
                 if losesLoadedChunk { Task { await loadMore() } }
             } else {
                 // ページ表示: 現在ページをそのまま再取得（page を変えない）。
-                var result = try await fetchChunk(page: page, size: per)
+                var result = try await fetchChunkRetryingOnceWhenBusy(page: page, size: per)
                 guard gen == loadGeneration else { return }
                 var finalPage = page
                 // Fix (G12b-3c): 他クライアントの削除で総ページ数が縮み、現在ページが総ページ数を
                 // 超えた場合、空リストのまま表示せず最終ページへ clamp して再取得する。
                 if result.items.isEmpty, result.total > 0, page > 1 {
                     let lastPage = max(1, Int(ceil(Double(result.total) / Double(per))))
-                    result = try await fetchChunk(page: lastPage, size: per)
+                    result = try await fetchChunkRetryingOnceWhenBusy(page: lastPage, size: per)
                     guard gen == loadGeneration else { return }
                     finalPage = lastPage
                 }
@@ -631,9 +647,12 @@ final class RemoteLibraryState {
             // キャンセルは「より新しい reload に追い越された」だけで異常ではないので赤字にしない
             // （現在の一覧はローカルで既に正しく、追い越した reload が続けて反映する）。
             if case .cancelled = e { return }
+            // 追い越された取り直しの失敗は出さない（新しい読み込みが結果を出す）。
+            guard gen == loadGeneration else { return }
             presentRemoteError(e)
         } catch {
             if Task.isCancelled { return }
+            guard gen == loadGeneration else { return }
             errorText = String(localized: "読み込みに失敗しました")
         }
         persistBrowseState()
@@ -1930,7 +1949,7 @@ final class RemoteLibraryState {
         guard canEdit, !ids.isEmpty else { return }
         do {
             try await client.removeBooksFromShelf(shelfID: shelfID, bookIDs: Array(ids), libraryUUID: libraryUUID, libraryToken: libraryToken)
-            await reload(clearFirst: false)
+            await liveReload()   // 読み込んだ範囲・ページを保つ
             showEditSummary(String(localized: "\(ids.count) 件をシェルフから除外"), kind: .success)
         } catch {
             errorText = Self.limitMessage(for: error) ?? String(localized: "シェルフからの除外に失敗しました")
@@ -1994,7 +2013,7 @@ final class RemoteLibraryState {
                     failed = true
                 }
             }
-            await reload(clearFirst: false)
+            await liveReload()   // 読み込んだ範囲・ページを保つ
             if let sel = selection, ids.contains(sel) { await selectBook(sel) }
             if failed { errorText = String(localized: "レートの更新に失敗しました") }
         }
@@ -2036,7 +2055,7 @@ final class RemoteLibraryState {
                     failed = true
                 }
             }
-            await reload(clearFirst: false)
+            await liveReload()   // 読み込んだ範囲・ページを保つ
             if let sel = selection, ids.contains(sel) { await selectBook(sel) }
             if failed { errorText = String(localized: "未読状態の更新に失敗しました") }
         }
@@ -2098,7 +2117,7 @@ final class RemoteLibraryState {
             } catch {
                 failure = Self.stampFailureMessage(for: error, fallback: String(localized: "スタンプの適用に失敗しました"))
             }
-            await reload(clearFirst: false)
+            await liveReload()   // 読み込んだ範囲・ページを保つ
             if let id = selection { await selectBook(id) }
             // 取り直しは成功すると errorText を消すので、失敗の文はその後に出す。取り直しで施錠が分かったら、その文を残す。
             if let failure, !isLockedOut { errorText = failure }
@@ -2308,7 +2327,7 @@ final class RemoteLibraryState {
             await RemotePageCache.shared.deleteCovers(serverID: serverID, libraryUUID: libraryUUID, bookID: bookID)
             // G4c: reload 完了後に bump する（L1 が版付きキーのため、reload の suspend 中に旧
             // coverVersion で描画が走ると版なし invalidate が空振りした stale エントリを引く窓があった）。
-            await reload(clearFirst: false)
+            await liveReload()   // 読み込んだ範囲・ページを保つ
             downloadedVersion &+= 1   // grid/list セルの表紙再評価トリガ
             coverVersion &+= 1        // 詳細ペイン表紙の再描画/再取得トリガ（メタ不変でも）
             if selection == bookID { await selectBook(bookID) }
@@ -2326,7 +2345,7 @@ final class RemoteLibraryState {
             _ = try await client.regenerateCover(libraryUUID: libraryUUID, bookID: bookID, libraryToken: libraryToken)
             await coverCache.invalidate(libraryUUID: libraryUUID, bookID: bookID)
             await RemotePageCache.shared.deleteCovers(serverID: serverID, libraryUUID: libraryUUID, bookID: bookID)
-            await reload(clearFirst: false)
+            await liveReload()   // 読み込んだ範囲・ページを保つ
             downloadedVersion &+= 1   // grid/list セルの表紙再評価トリガ
             coverVersion &+= 1        // 詳細ペイン表紙の再描画/再取得トリガ（メタ不変でも）
             if selection == bookID { await selectBook(bookID) }
@@ -2352,7 +2371,7 @@ final class RemoteLibraryState {
             await RemotePageCache.shared.deleteCovers(serverID: serverID, libraryUUID: libraryUUID, bookID: bookID)
             // G4c: reload 完了後に bump する（L1 が版付きキーのため、reload の suspend 中に旧
             // coverVersion で描画が走ると版なし invalidate が空振りした stale エントリを引く窓があった）。
-            await reload(clearFirst: false)
+            await liveReload()   // 読み込んだ範囲・ページを保つ
             downloadedVersion &+= 1
             coverVersion &+= 1        // 詳細ペイン表紙の再描画/再取得トリガ（@external 差し替えでメタ不変でも）
             if selection == bookID { await selectBook(bookID) }

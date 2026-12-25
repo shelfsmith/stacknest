@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: MIT
+import Testing
+import AppKit
+import AppCore
+import LibraryServerAPI
+import LibraryStore
+import RemoteClient
+@testable import StackNest
+
+/// 500 冊の書庫のふりをする URLProtocol。`/books` に来た page と fields を記録し、ほかの操作は成功で返す。
+private final class ListRefreshStub: URLProtocol, @unchecked Sendable {
+    struct Request: Equatable {
+        let page: Int
+        let fields: String
+    }
+    enum Failure { case busy, server }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var storedRequests: [Request] = []
+    nonisolated(unsafe) private static var storedNext: [Failure] = []
+    nonisolated(unsafe) private static var storedGate: DispatchSemaphore?
+
+    static var requests: [Request] { lock.withLock { storedRequests } }
+    /// 次からの `/books` を、この順に 1 回ずつ失敗させる。
+    static func failNext(_ failures: [Failure]) { lock.withLock { storedNext = failures } }
+    /// 非 nil の間に来た `/books` の応答を、この合図まで止める。
+    static func hold(_ gate: DispatchSemaphore?) { lock.withLock { storedGate = gate } }
+    static func reset() {
+        lock.withLock {
+            storedRequests = []
+            storedNext = []
+            storedGate = nil
+        }
+    }
+
+    private static func encoded(_ value: some Encodable) -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return try! encoder.encode(value)
+    }
+
+    private static func page(_ page: Int, per: Int) -> Data {
+        let ids = Array(stride(from: (page - 1) * per + 1, through: min(500, page * per), by: 1))
+        let items = ids.map { id in
+            BookListItemDTO(
+                id: id, title: "本 \(id)", author: nil, series: nil, volume: nil, rating: 0, unseen: true,
+                bookType: 0, pages: 20, lastPage: 0, lastReadAt: nil, dateAdded: Date(timeIntervalSince1970: 0),
+                hasCover: false, coverVersion: nil, filename: "a.zip")
+        }
+        return encoded(BookPageDTO(items: items, total: 500, page: page, perPage: per))
+    }
+
+    private static let detail = encoded(BookDetailDTO(
+        id: 1, title: "本 1", author: nil, genre: nil, path: nil, dateAdded: Date(timeIntervalSince1970: 0),
+        playDate: nil, bookType: 0, fileType: 0, pages: 20, rating: 0, unseen: true, keywordA: nil, keywordB: nil,
+        keywordC: nil, neta: nil, memo: nil, series: nil, volume: nil, coverImageName: nil, coverCropRectJSON: nil,
+        pageDirection: nil))
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let url = request.url!
+        var status = 200
+        var headers = ["Content-Type": "application/json"]
+        var body = Data("{}".utf8)
+        var heldBy: DispatchSemaphore?
+        if url.path.hasSuffix("/books"), request.httpMethod == "GET" {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let value: (String) -> String? = { name in items.first { $0.name == name }?.value }
+            let pageNo = Int(value("page") ?? "") ?? 1
+            let failure: Failure? = Self.lock.withLock {
+                Self.storedRequests.append(Request(page: pageNo, fields: value("fields") ?? ""))
+                heldBy = Self.storedGate
+                return Self.storedNext.isEmpty ? nil : Self.storedNext.removeFirst()
+            }
+            switch failure {
+            case .busy:
+                status = 503
+                headers["Retry-After"] = "1"
+                body = Self.encoded(SearchQueryErrorBody(message: "busy", code: RequestLimitCode.busy.rawValue))
+            case .server:
+                status = 500
+            case nil:
+                body = Self.page(pageNo, per: Int(value("per") ?? "") ?? 100)
+            }
+        } else if url.path.hasSuffix("/books/stamp") {
+            body = Data(#"{"updated":1}"#.utf8)
+        } else if url.path.contains("/books/") {
+            body = Self.detail
+        } else if url.path.hasSuffix("/me") {
+            status = 404
+        }
+        let resp = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
+        let respond = { [body] in
+            self.client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            self.client?.urlProtocol(self, didLoad: body)
+            self.client?.urlProtocolDidFinishLoading(self)
+        }
+        if let heldBy {
+            DispatchQueue.global().async { heldBy.wait(); respond() }
+        } else {
+            respond()
+        }
+    }
+    override func stopLoading() {}
+}
+
+/// 本の操作の後と、表示する列が増えたときの取り直しが、読み込んだ範囲を保つこと。
+@MainActor
+@Suite("リモートの一覧の取り直し", .serialized)
+struct RemoteListRefreshTests {
+    enum Edit: CaseIterable {
+        case rating, unseen, stamp, shelf, cover, regenerateCover, externalCover
+    }
+
+    private func makeState(_ mode: RemoteScrollMode) -> RemoteLibraryState {
+        ListRefreshStub.reset()
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [ListRefreshStub.self]
+        let client = RemoteLibraryClient(baseURL: URL(string: "http://127.0.0.1:1/")!, deviceToken: "device",
+                                         session: URLSession(configuration: cfg))
+        let s = RemoteLibraryState(
+            client: client, serverID: UUID(), libraryUUID: "LIB-\(UUID().uuidString)",
+            libraryName: "テスト", locked: false, libraryToken: nil,
+            coverCache: RemoteCoverCache(cache: nil, serverID: nil, libraryUUID: nil))
+        s.scrollMode = mode
+        s.per = 100
+        s.busyRetrySleep = { _ in }
+        return s
+    }
+
+    /// 無限スクロールで 200 冊まで読んだ状態。
+    private func twoChunks() async -> RemoteLibraryState {
+        let s = makeState(.infinite)
+        await s.reload()
+        await s.loadMore()
+        #expect(s.books.map(\.id) == Array(1...200))
+        return s
+    }
+
+    private func perform(_ edit: Edit, on s: RemoteLibraryState) async throws {
+        s.tier = .edit
+        s.multiSelection = [1]
+        switch edit {
+        case .rating: s.setRating(ids: [1], 3)
+        case .unseen: s.setUnseen(ids: [1], false)
+        case .stamp: s.applyStamp(field: .genre, value: "A")
+        case .shelf: await s.removeSelectionFromShelf(9, ids: [1])
+        case .cover:
+            await s.setRemoteCover(bookID: 1, coverImageName: "1.jpg", setName: true, cropJSON: nil, setCrop: false)
+        case .regenerateCover: await s.regenerateCover(bookID: 1)
+        case .externalCover:
+            let rep = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            let png = try #require(rep.representation(using: .png, properties: [:]))
+            await s.setRemoteExternalCover(bookID: 1, imageData: png, cropJSON: nil)
+        }
+    }
+
+    private func wait(until condition: () -> Bool) async {
+        for _ in 0..<600 where !condition() {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(condition())
+    }
+
+    /// 取り直しの結果が一覧に入るまで待つ。
+    private func waitForRefresh(_ s: RemoteLibraryState, after version: Int) async {
+        await wait { s.booksVersion > version }
+    }
+
+    @Test("本の操作の後も、無限スクロールで読み込んだ分が残る", arguments: Edit.allCases)
+    func editsKeepTheLoadedChunks(edit: Edit) async throws {
+        let s = await twoChunks()
+        let version = s.booksVersion
+        try await perform(edit, on: s)
+        await waitForRefresh(s, after: version)
+        #expect(s.books.map(\.id) == Array(1...200))
+        #expect(s.page == 2)
+        #expect(s.errorText == nil)
+    }
+
+    @Test("本の操作の後も、ページ表示のページが変わらない", arguments: Edit.allCases)
+    func editsKeepThePage(edit: Edit) async throws {
+        let s = makeState(.paged)
+        s.page = 3
+        await s.load()
+        #expect(s.books.first?.id == 201)
+        let version = s.booksVersion
+        try await perform(edit, on: s)
+        await waitForRefresh(s, after: version)
+        #expect(s.page == 3)
+        #expect(s.books.map(\.id) == Array(201...300))
+    }
+
+    @Test("表示する列が増えたら、読み込んだ分を保って取り直す")
+    func newFieldsAreFetchedForTheLoadedChunks() async {
+        let s = await twoChunks()
+        let before = ListRefreshStub.requests.count
+        let version = s.booksVersion
+        s.requestFields(["genre"])
+        await waitForRefresh(s, after: version)
+        #expect(s.books.map(\.id) == Array(1...200))
+        let new = ListRefreshStub.requests.dropFirst(before)
+        #expect(new.map(\.page).sorted() == [1, 2])
+        #expect(new.allSatisfy { $0.fields == "genre" })
+    }
+
+    @Test("列が減っただけなら取り直さない。読み始める前に決まった列は、最初の読み込みで取る")
+    func fieldsAreNotFetchedTwice() async {
+        let s = makeState(.infinite)
+        s.requestFields(["genre", "memo"])
+        // 取り直しが始まっていれば、要求が 1 件増える。
+        await s.reload()
+        #expect(ListRefreshStub.requests == [.init(page: 1, fields: "genre,memo")])
+        s.requestFields(["genre"])
+        await s.loadMore()
+        #expect(ListRefreshStub.requests == [.init(page: 1, fields: "genre,memo"), .init(page: 2, fields: "genre")])
+    }
+
+    @Test("表紙の表示で読んだ後に表が出ると、表の列の値を取り直す")
+    func theTableFetchesItsColumnsWhenItAppears() async throws {
+        let s = await twoChunks()
+        let db = try Database.openInMemory()
+        try db.migrate()
+        let settings = try LibrarySettings(database: db)
+        settings.listViewColumns.insert(.memo)
+        let version = s.booksVersion
+        let before = ListRefreshStub.requests.count
+        RemoteBookTableCoordinator(state: s, settings: settings).syncRequestedFields()
+        await waitForRefresh(s, after: version)
+        #expect(s.books.count == 200)
+        #expect(ListRefreshStub.requests.dropFirst(before).allSatisfy { $0.fields.contains("memo") })
+    }
+
+    @Test("取り直しが混雑で断られたら、待って 1 回だけ取り直す")
+    func aBusyRefreshIsRetriedOnce() async {
+        let s = await twoChunks()
+        ListRefreshStub.failNext([.busy])
+        let before = ListRefreshStub.requests.count
+        await s.liveReload()
+        #expect(s.books.map(\.id) == Array(1...200))
+        #expect(s.errorText == nil)
+        #expect(ListRefreshStub.requests.count == before + 3)
+    }
+
+    @Test("新しい取り直しに追い越された取り直しの失敗は、帯に出さない")
+    func aFailedRefreshThatWasOvertakenIsSilent() async {
+        let s = await twoChunks()
+        let gate = DispatchSemaphore(value: 0)
+        ListRefreshStub.failNext([.server])
+        ListRefreshStub.hold(gate)
+        let before = ListRefreshStub.requests.count
+        let older = Task { await s.liveReload() }
+        await wait { ListRefreshStub.requests.count > before }
+        ListRefreshStub.hold(nil)
+        await s.liveReload()
+        gate.signal()
+        await older.value
+        #expect(s.errorText == nil)
+        #expect(s.books.map(\.id) == Array(1...200))
+    }
+}

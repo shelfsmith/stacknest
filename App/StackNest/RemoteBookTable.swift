@@ -197,7 +197,7 @@ final class RemoteBookTableCoordinator: NSObject {
         if let table = tableView {
             installColumns(in: table)
         }
-        syncRequestedFields(forceReloadIfChanged: true)
+        syncRequestedFields()
     }
 
     @objc func handleColumnResize(_ notification: Notification) {
@@ -215,15 +215,8 @@ final class RemoteBookTableCoordinator: NSObject {
         settings.listColumnOrder = order + missing
     }
 
-    func syncRequestedFields(forceReloadIfChanged: Bool = false) {
-        let fields = RemoteListFields.fields(for: Set(visibleColumns))
-        if fields != state.requestedFields {
-            let added = !fields.subtracting(state.requestedFields).isEmpty
-            state.requestedFields = fields
-            if forceReloadIfChanged && added {
-                Task { await state.reload() }
-            }
-        }
+    func syncRequestedFields() {
+        state.requestFields(RemoteListFields.fields(for: Set(visibleColumns)))
     }
 
     func syncFromState() {
