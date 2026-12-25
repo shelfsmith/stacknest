@@ -18,8 +18,8 @@
 
 set -euo pipefail
 
-SPARKLE_VERSION="2.10.1"
-SPARKLE_SHA256="1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"
+SPARKLE_VERSION="2.11.1"
+SPARKLE_SHA256="d1ab0b72bb04127d1bc3c530a65521a69399149c772d18937e4b5a18a73ade98"
 SPARKLE_URL="https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz"
 
 CACHE_ROOT="${HOME}/Library/Caches/StackNest"

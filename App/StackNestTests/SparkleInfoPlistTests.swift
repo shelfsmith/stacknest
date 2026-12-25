@@ -36,6 +36,7 @@ import Testing
     @Test func checksAutomaticallyButDoesNotInstallSilently() {
         #expect(info["SUEnableAutomaticChecks"] as? Bool == true)
         #expect(info["SUAllowsAutomaticUpdates"] as? Bool == false)
+        #expect(info["SUAllowsPackageUpdates"] as? Bool == false)
         #expect(info["SUEnableSystemProfiling"] as? Bool == false)
         #expect(info["SUEnableJavaScript"] as? Bool == false)
     }

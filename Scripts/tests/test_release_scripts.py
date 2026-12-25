@@ -59,6 +59,7 @@ def sparkle_keys(feed=FEED, key=None):
         "SUSignedFeedFailureExpirationInterval": 0,
         "SUEnableAutomaticChecks": True,
         "SUAllowsAutomaticUpdates": False,
+        "SUAllowsPackageUpdates": False,
         "SUEnableSystemProfiling": False,
         "SUEnableJavaScript": False,
     }
@@ -135,7 +136,7 @@ def make_fake_app(root, info_extra=None, helper_archs=ARCHS, sparkle_archs=None)
 
     write_plist(b / "Resources" / "Info.plist", {
         "CFBundleExecutable": "Sparkle", "CFBundleIdentifier": "test.sparkle.fake",
-        "CFBundlePackageType": "FMWK", "CFBundleShortVersionString": "2.10.1", "CFBundleVersion": "1",
+        "CFBundlePackageType": "FMWK", "CFBundleShortVersionString": "2.11.1", "CFBundleVersion": "1",
     })
     compile_exe(src, b / "Autoupdate", archs=sparkle_archs.get("Autoupdate", ARCHS))
     for bundle, ident, ext in (("Updater.app", "test.sparkle.updater", "APPL"),
@@ -144,7 +145,7 @@ def make_fake_app(root, info_extra=None, helper_archs=ARCHS, sparkle_archs=None)
         name = Path(bundle).stem
         write_plist(b / bundle / "Contents" / "Info.plist", {
             "CFBundleExecutable": name, "CFBundleIdentifier": ident, "CFBundlePackageType": ext,
-            "CFBundleShortVersionString": "2.10.1", "CFBundleVersion": "1",
+            "CFBundleShortVersionString": "2.11.1", "CFBundleVersion": "1",
         })
         compile_exe(src, b / bundle / "Contents" / "MacOS" / name, archs=sparkle_archs.get(name, ARCHS))
     (fw / "Versions" / "Current").symlink_to("B")
@@ -657,6 +658,13 @@ class CheckRejects(Base):
         self.sign(self.app)
         self.assert_rejected("SUAllowsAutomaticUpdates", "--allow-test-feed")
 
+    def test_package_updates_allowed(self):
+        for value in (True, None):
+            with self.subTest(value=value):
+                self.edit_info(self.app, SUAllowsPackageUpdates=value)
+                self.sign(self.app)
+                self.assert_rejected("SUAllowsPackageUpdates", "--allow-test-feed")
+
     def test_signed_feed_not_required(self):
         self.edit_info(self.app, SURequireSignedFeed=None)
         self.sign(self.app)
@@ -790,13 +798,13 @@ class FetchSparkleTools(unittest.TestCase):
         for t in ("generate_keys", "generate_appcast", "sign_update"):
             self.assertEqual(subprocess.run([str(out / t)], capture_output=True, text=True).stdout, "genuine\n")
         self.assertEqual(self.calls(), ["curl", "tar"])
-        self.assertEqual((self.cache / "Sparkle-2.10.1.tar.xz").read_bytes(), GOOD_ARCHIVE)
+        self.assertEqual((self.cache / "Sparkle-2.11.1.tar.xz").read_bytes(), GOOD_ARCHIVE)
 
     def test_tampered_extracted_tools_are_not_reused(self):
         first = Path(self.run_fetch().stdout.strip())
         (first / "sign_update").write_text("#!/bin/sh\necho TAMPERED\n")
         # A tree left by an older version of the script at the fixed cache path, also tampered.
-        legacy = self.cache / "sparkle-2.10.1" / "bin"
+        legacy = self.cache / "sparkle-2.11.1" / "bin"
         legacy.mkdir(parents=True, exist_ok=True)
         for t in ("generate_keys", "generate_appcast", "sign_update"):
             (legacy / t).write_text("#!/bin/sh\necho TAMPERED\n")
@@ -812,7 +820,7 @@ class FetchSparkleTools(unittest.TestCase):
 
     def test_tampered_cached_archive_is_fetched_again(self):
         self.cache.mkdir(parents=True)
-        (self.cache / "Sparkle-2.10.1.tar.xz").write_bytes(b"TAMPERED")
+        (self.cache / "Sparkle-2.11.1.tar.xz").write_bytes(b"TAMPERED")
         r = self.run_fetch()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.calls(), ["curl", "tar"])
@@ -837,7 +845,7 @@ class FetchSparkleTools(unittest.TestCase):
                 self.assertEqual(self.calls(), ["curl"])
                 left = sorted(p.name for p in self.cache.glob("Sparkle-*.??????"))
                 self.assertEqual(left, [], r.stderr)
-                self.assertFalse((self.cache / "Sparkle-2.10.1.tar.xz").exists())
+                self.assertFalse((self.cache / "Sparkle-2.11.1.tar.xz").exists())
                 self.assertIn("removed", r.stderr)
 
 

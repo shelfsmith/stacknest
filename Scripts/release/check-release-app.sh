@@ -253,6 +253,7 @@ else
     expect_key SUSignedFeedFailureExpirationInterval "<integer>0</integer>"
     expect_key SUEnableAutomaticChecks "<true/>"
     expect_key SUAllowsAutomaticUpdates "<false/>"
+    expect_key SUAllowsPackageUpdates "<false/>"
     expect_key SUEnableSystemProfiling "<false/>"
     expect_key SUEnableJavaScript "<false/>"
     expect_absent SUEnableInstallerLauncherService

@@ -21,7 +21,7 @@ Contents
   foliate-js (vendored copy)
   GRDB.swift (7.12.1)
   hummingbird (2.30.0)
-  Sparkle (2.10.1)
+  Sparkle (2.11.1)
   StackNestViewerKit (0.3.0)
   swift-argument-parser (1.8.2)
   swift-async-algorithms (1.1.7)
@@ -334,7 +334,7 @@ This product contains code from swift-foundation.
 
 ================================================================================
 Package: Sparkle
-Version: 2.10.1
+Version: 2.11.1
 Source:  https://github.com/sparkle-project/Sparkle
 Used as: Swift package (app only); product: Sparkle
 ================================================================================

@@ -30,7 +30,7 @@ packages:
   # SwiftPM の Sparkle は checksum 付きの binaryTarget なので、exactVersion で中身まで固定される。
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
-    exactVersion: 2.10.1
+    exactVersion: 2.11.1
 
 targets:
   StackNest:
@@ -76,6 +76,7 @@ targets:
         SUSignedFeedFailureExpirationInterval: 0
         SUEnableAutomaticChecks: true
         SUAllowsAutomaticUpdates: false
+        SUAllowsPackageUpdates: false
         SUEnableSystemProfiling: false
         SUEnableJavaScript: false
         CFBundleDocumentTypes:
