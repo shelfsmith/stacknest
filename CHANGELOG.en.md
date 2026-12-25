@@ -9,6 +9,8 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 ## [Unreleased]
 
+## [0.18.4] - 2026-12-25 — Fixes for the remote app and the Web (Phase G85–G88)
+
 ### Added
 
 - The update window now shows the notes of every version newer than the one you have. When you skip versions, you can read there what changed in between (up to the 10 newest versions).
