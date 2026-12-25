@@ -38,6 +38,7 @@ import cli  # noqa: E402
 import paths as _paths  # noqa: E402
 
 from mcp.server.mcpserver import MCPServer  # noqa: E402
+from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
 TIERS = ("read", "write", "admin")
 _TIERS_ENV = "STACKNEST_MCP_TOOLS"
@@ -716,6 +717,9 @@ def _wrap(fn: Callable[..., Any], roots: list[str]) -> Callable[..., dict[str, A
         token = _current_roots.set(frozen_roots)
         try:
             data = fn(*args, **kwargs)
+        except (ToolRefused, cli.StacknestError) as e:
+            # The SDK shows the client only the message of a ToolError; any other exception is a crash to it.
+            raise ToolError(str(e)) from e
         finally:
             _current_roots.reset(token)
         return {"notice": RESULT_NOTICE, "data": data}

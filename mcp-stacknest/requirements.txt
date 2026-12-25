@@ -4,4 +4,5 @@
 # mcp.server.mcpserver.MCPServer, so the bound moves rather than disappears:
 # the point of a bound is to make a major upgrade a decision, not an accident.
 # Do not remove it. Raise it only after checking server.py against the new API.
-mcp>=2,<3
+# The lower bound is the version the tests were last run with.
+mcp>=2.4.1,<3
