@@ -1354,3 +1354,14 @@ def test_grant_update_that_raises_or_widens_is_refused(current, tier, scope):
 ])
 def test_grant_update_that_keeps_or_narrows_is_allowed(current, tier, scope):
     assert cli.grant_update_allowed(current, tier, scope) is True
+
+
+def test_a_cli_that_cannot_be_started_is_reported(monkeypatch, tmp_path):
+    path = tmp_path / "stacknest-cli"
+    path.write_text("#!/bin/sh\n")
+    path.chmod(0o600)   # not executable
+    monkeypatch.setenv("STACKNEST_CLI", str(path))
+    with pytest.raises(cli.StacknestError) as e:
+        cli.libraries()
+    assert e.value.exit_code == 126
+    assert str(path) in e.value.stderr

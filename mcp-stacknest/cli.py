@@ -307,6 +307,8 @@ def _exec(argv: list[str], *, timeout: int = 60, input: str | None = None,
             [cli, *argv], capture_output=True, text=True, timeout=timeout, input=input, env=env)
     except FileNotFoundError:
         raise StacknestError(127, f"stacknest CLI not found: {cli} (check the STACKNEST_CLI environment variable)")
+    except OSError as e:
+        raise StacknestError(126, f"stacknest CLI could not be started: {cli} ({e.strerror})") from None
     except subprocess.TimeoutExpired:
         raise StacknestError(124, f"stacknest CLI timed out ({timeout}s)")
 
