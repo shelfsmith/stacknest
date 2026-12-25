@@ -1021,6 +1021,14 @@ struct ExternalViewerSyncWiringTests {
             filename: filename)
     }
 
+    private func unreadDetail(id: Int) -> BookDetailDTO {
+        BookDetailDTO(
+            id: id, title: "本の題名", author: nil, genre: nil, path: nil, dateAdded: Date(), playDate: nil,
+            bookType: 0, fileType: 0, pages: 20, lastPage: 0, rating: 0, unseen: true,
+            keywordA: nil, keywordB: nil, keywordC: nil, neta: nil, memo: nil, series: nil, volume: nil,
+            coverImageName: nil, coverCropRectJSON: nil, pageDirection: nil)
+    }
+
     private func archiveManifest() -> ManifestDTO {
         ManifestDTO(pageCount: 20, direction: "ltr", format: "archive", etag: "e")
     }
@@ -1036,6 +1044,7 @@ struct ExternalViewerSyncWiringTests {
         s.testPutManifestHandoff(bookID: 42, value: archiveManifest())
         let book = remoteBook(id: 42, filename: "a.zip", lastPage: 5)
         s.books = [book]
+        s.detail = unreadDetail(id: 42)
 
         s.openViewer(book: book)
         try await waitUntil(timeout: Self.waitTimeout) { !launches.entries.isEmpty }
@@ -1075,6 +1084,10 @@ struct ExternalViewerSyncWiringTests {
         #expect(fallbacks.entries.isEmpty)
         // 内蔵と同じに、開いた時点で既読にし、最後に開いた本として記録する。
         #expect(s.books.first?.unseen == false)
+        // 詳細に出ている本なら、詳細の「最後に読んだ日」と既読も一覧とそろう。
+        #expect(s.detail?.unseen == false)
+        #expect(s.detail?.playDate != nil)
+        #expect(s.detail?.playDate == s.books.first?.lastReadAt)
         #expect(lastReads.items == [.remote(
             serverID: s.serverID, serverURL: "http://127.0.0.1:1/", libraryUUID: s.libraryUUID,
             libraryName: "テスト", bookID: 42, title: "本の題名", locked: false)])

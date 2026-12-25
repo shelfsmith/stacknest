@@ -109,4 +109,24 @@ struct BookListMarkReadTests {
     func emptyList() {
         #expect([BookListItemDTO]().markingRead(bookID: 1, at: at).isEmpty)
     }
+
+    @Test("詳細を既読にすると、既読と最後に読んだ日だけが変わる")
+    func detailMarkingRead() throws {
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        let before = BookDetailDTO(
+            id: 7, title: "本", author: "作者", genre: nil, path: nil, dateAdded: Date(timeIntervalSince1970: 0),
+            playDate: nil, bookType: 0, fileType: 0, pages: 20, lastPage: 3, rating: 4, unseen: true,
+            keywordA: nil, keywordB: nil, keywordC: nil, neta: nil, memo: "メモ", series: nil, volume: nil,
+            coverImageName: nil, coverCropRectJSON: nil, pageDirection: "rtl")
+        let after = before.markingRead(at: at)
+        #expect(after.unseen == false)
+        #expect(after.playDate == at)
+        let encoder = JSONEncoder()
+        func rest(_ d: BookDetailDTO) throws -> NSDictionary {
+            var o = try #require(JSONSerialization.jsonObject(with: encoder.encode(d)) as? [String: Any])
+            o["unseen"] = nil; o["playDate"] = nil
+            return o as NSDictionary
+        }
+        #expect(try rest(after) == rest(before))
+    }
 }

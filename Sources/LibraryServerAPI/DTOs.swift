@@ -454,7 +454,7 @@ public struct BookDetailDTO: Codable, Sendable {
     public let genre: String?
     public let path: String?
     public let dateAdded: Date
-    public let playDate: Date?
+    public private(set) var playDate: Date?
     public let bookType: Int
     public let fileType: Int
     public let pages: Int?
@@ -463,7 +463,7 @@ public struct BookDetailDTO: Codable, Sendable {
     /// G48-2: EPUB の読書位置（viewer state 由来）。EPUB 以外・未読・壊れた JSON は nil。
     public let epubLocator: EPUBLocatorDTO?
     public let rating: Int
-    public let unseen: Bool
+    public private(set) var unseen: Bool
     public let keywordA: String?
     public let keywordB: String?
     public let keywordC: String?
@@ -504,6 +504,11 @@ public struct BookDetailDTO: Codable, Sendable {
         self.fileExtension = fileExtension
         self.filename = filename
         self.previous = previous
+    }
+
+    /// 既読にして「最後に読んだ日」を差し替えた複製（一覧の `markingRead(bookID:at:)` と同じ扱い）。
+    public func markingRead(at date: Date) -> BookDetailDTO {
+        var c = self; c.unseen = false; c.playDate = date; return c
     }
 }
 

@@ -1060,15 +1060,33 @@ final class RemoteLibraryState {
         await reload()
     }
 
+    /// 最後に手元で既読にした本と日時（`selectBook` が取得中に開いた本の、古い詳細を見分ける）。
+    @ObservationIgnored private var lastOpenedMark: (id: Int, at: Date)?
+
+    /// 開いた本を手元で既読にする。一覧の行と、詳細に出ている本なら詳細も同じ日時にそろえる
+    /// （サーバは既読の変化を知らせないので、ここで直さないと詳細だけ選び直すまで古いまま残る）。
+    private func markOpenedBookRead(_ id: Int) {
+        let now = Date()
+        lastOpenedMark = (id, now)
+        books = books.markingRead(bookID: id, at: now)
+        if let shown = detail, shown.id == id { detail = shown.markingRead(at: now) }
+    }
+
     func selectBook(_ id: Int?) async {
         selection = id
         guard let id else { detail = nil; return }
         // 取得が終わるまでは前の詳細を出しておく（選び替えのたびに詳細が空になるちらつきを避ける）。
         // 待つ間に別の本が選ばれていたら、結果は捨てる。
+        let startedAt = Date()
         do {
             let fetched = try await client.bookDetail(libraryUUID: libraryUUID, bookID: id, libraryToken: libraryToken)
             guard selection == id else { return }
-            detail = fetched
+            // 取りに行っている間に開いた本なら、届いた詳細は開く前のことがあるので、開いた日時を入れ直す。
+            if let mark = lastOpenedMark, mark.id == id, mark.at >= startedAt {
+                detail = fetched.markingRead(at: mark.at)
+            } else {
+                detail = fetched
+            }
         } catch {
             guard selection == id else { return }
             // 一時的な失敗・取り消しでは、選んだ本の詳細なら残す。ほかの失敗（本が無い・施錠・権限なしなど）では空にする。
@@ -2757,7 +2775,7 @@ final class RemoteLibraryState {
         if self.cancelledOpen(identity, book.id) { return }
         // 窓を開くところまで来たので、一覧を既読にする（ローカルの「開いたら既読」に合わせる）。開けなかった本・取り消した本の値は変えない。
         // G35b: **`lastReadAt` も一緒に更新する。** `unseen` だけだと「読んだ日」列が一覧の再取得まで古いまま残る。
-        books = books.markingRead(bookID: book.id, at: Date())
+        markOpenedBookRead(book.id)
         if let override = viewerWindowOverride { override(nil); return }
         let initialState = ResolvedViewerState(
             spreadEnabled: ViewerSettings.shared.spreadByDefault,
@@ -2897,7 +2915,7 @@ final class RemoteLibraryState {
             // （`persistState` は「その巻を離れるとき」にしか走らないため）。
             // サーバへの通知は増やさない ―― `postProgress` は `persistState` が担当し、
             // ここで足すと巻送りのたびに往復が増える。
-            self.books = self.books.markingRead(bookID: newBook.id, at: Date())
+            self.markOpenedBookRead(newBook.id)
         }
         // G54-S3c: 次の巻がテキスト EPUB なら、通常の経路で EPUB の窓を開く（読みかけなら訊く）。
         controller.onOpenInEPUBReader = { [weak self] row in self?.reopenSiblingThroughTheOwner(row) }
@@ -3076,7 +3094,7 @@ final class RemoteLibraryState {
             return
         }
         // 開いた時点で既読にする（内蔵と同じ。サーバへは渡す前に書いた）。読み進めた位置は外部ビューアが書き戻す。
-        books = books.markingRead(bookID: book.id, at: Date())
+        markOpenedBookRead(book.id)
         viewerHandoff.recordLastRead(.remote(
             serverID: serverID, serverURL: client.baseURL.absoluteString,
             libraryUUID: libraryUUID, libraryName: libraryName,
@@ -3152,7 +3170,7 @@ final class RemoteLibraryState {
             let prepared = try await prepareRemoteEPUBReader(book: book, initial: initial, version: version,
                                                              localFile: localFile, holdPersistUntilMoved: holdPersistUntilMoved)
             // 開けると分かったので、一覧を既読にする（画像の本の `runBuiltInOpen` と同じ）。
-            books = books.markingRead(bookID: book.id, at: Date())
+            markOpenedBookRead(book.id)
             if let override = viewerWindowOverride { override(prepared); return }
             let controller = EPUBReaderWindowController(prepared: prepared, suppressResumeDialog: resumeDirect)
             wireRemoteEPUBWindow(controller)
@@ -3269,7 +3287,7 @@ final class RemoteLibraryState {
                 to: .remote(serverID: self.serverID.uuidString, libraryUUID: self.libraryUUID, bookID: newBook.id),
                 controller: controller)
             // G35b と同じ: 巻送りで開いた瞬間に一覧を既読化する（サーバへの通知は位置の保存が担う）。
-            self.books = self.books.markingRead(bookID: newBook.id, at: Date())
+            self.markOpenedBookRead(newBook.id)
             LastReadTracker.shared.record(.remote(
                 serverID: self.serverID, serverURL: self.client.baseURL.absoluteString,
                 libraryUUID: self.libraryUUID, libraryName: self.libraryName,

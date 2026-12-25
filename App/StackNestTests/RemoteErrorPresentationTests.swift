@@ -1188,6 +1188,10 @@ final class RemoteLimitPresentationTests {
         }
         let book = unreadBook(kind == "epub" ? "a.epub" : "a.zip")
         s.books = [book]
+        s.detail = BookDetailDTO(
+            id: book.id, title: "本", author: nil, genre: nil, path: nil, dateAdded: book.dateAdded, playDate: nil,
+            bookType: 0, fileType: 0, pages: nil, rating: 0, unseen: true, keywordA: nil, keywordB: nil, keywordC: nil,
+            neta: nil, memo: nil, series: nil, volume: nil, coverImageName: nil, coverCropRectJSON: nil, pageDirection: nil)
         let identity = ViewerIdentity.remote(serverID: s.serverID.uuidString, libraryUUID: s.libraryUUID, bookID: book.id)
         #expect(ViewerWindowRegistry.shared.beginOpen(identity))
         defer { ViewerWindowRegistry.shared.cancelOpen(identity) }
@@ -1197,8 +1201,37 @@ final class RemoteLimitPresentationTests {
                                downloaded: nil, offline: offline)
         #expect(s.books.first?.unseen == false)
         #expect(s.books.first?.lastReadAt != nil)
+        // 詳細に出ている本なら、詳細の「最後に読んだ日」と既読も一覧とそろう。
+        #expect(s.detail?.unseen == false)
+        #expect(s.detail?.playDate == s.books.first?.lastReadAt)
         #expect(s.errorText == nil)
         #expect(opened == [kind == "epub" ? "epub" : "image"])
+    }
+
+    @Test("詳細を取りに行っている間に開いた本でも、詳細の読んだ日が古い値に戻らない")
+    func openingWhileTheDetailsLoadKeepsTheReadDate() async throws {
+        let hold = RemoteRefusalStub.Hold()
+        let old = BookDetailDTO(
+            id: 1, title: "本", author: nil, genre: nil, path: nil, dateAdded: Date(timeIntervalSince1970: 0),
+            playDate: Date(timeIntervalSince1970: 100), bookType: 0, fileType: 0, pages: nil, rating: 0, unseen: true,
+            keywordA: nil, keywordB: nil, keywordC: nil, neta: nil, memo: nil, series: nil, volume: nil,
+            coverImageName: nil, coverCropRectJSON: nil, pageDirection: nil)
+        let s = makeState(["GET /detail": [RemoteRefusalStub.Reply(body: RemoteRefusalStub.Reply.json(old).body, hold: hold)]])
+        s.viewerWindowOverride = { _ in }
+        let book = unreadBook("a.zip")
+        s.books = [book]
+        let selecting = Task { await s.selectBook(book.id) }
+        for await _ in hold.arrived { break }
+        let identity = ViewerIdentity.remote(serverID: s.serverID.uuidString, libraryUUID: s.libraryUUID, bookID: book.id)
+        #expect(ViewerWindowRegistry.shared.beginOpen(identity))
+        defer { ViewerWindowRegistry.shared.cancelOpen(identity) }
+        await s.runBuiltInOpen(book: book, identity: identity, resumeDirect: true, handedManifest: nil,
+                               downloaded: nil, offline: (.g51Fixture(id: book.id, title: "本"), G74FakeContent(step: .succeed)))
+        hold.release()
+        await selecting.value
+        let shown = try #require(s.detail)
+        #expect(shown.unseen == false)
+        #expect(shown.playDate == s.books.first?.lastReadAt)
     }
 
     @Test("棚への追加・除外")
