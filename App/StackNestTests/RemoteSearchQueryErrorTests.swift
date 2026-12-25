@@ -788,6 +788,125 @@ struct RemoteSearchQueryErrorTests {
         #expect(G76RemoteSearchStub.queries.count == before + 2)
     }
 
+    @Test("続きの読み込みがライブ同期に追い越されても、続きは一覧に入る")
+    func loadingMoreSurvivesALiveReloadThatOvertakesIt() async {
+        let s = await infiniteStateWithFirstChunk()
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gate = gate
+        let before = G76RemoteSearchStub.queries.count
+        let more = Task { await s.loadMore() }
+        await waitForRequests(before + 1)
+        G76RemoteSearchStub.gate = nil
+        await s.liveReload()
+        gate.signal()
+        await more.value
+        #expect(s.books.map(\.id) == Array(1...200))
+        #expect(s.page == 2)
+    }
+
+    @Test("ライブ同期の間に入った続きが、同期の結果で消えたままにならない")
+    func aChunkLoadedDuringALiveReloadComesBack() async {
+        let s = await infiniteStateWithFirstChunk()
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gate = gate
+        let before = G76RemoteSearchStub.queries.count
+        let live = Task { await s.liveReload() }
+        await waitForRequests(before + 1)
+        G76RemoteSearchStub.gate = nil
+        await s.loadMore()
+        #expect(s.books.count == 200)
+        gate.signal()
+        await live.value
+        for _ in 0..<400 where s.books.count < 200 {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(s.books.map(\.id) == Array(1...200))
+        #expect(s.page == 2)
+    }
+
+    @Test("続きの読み込みが利用者の新しい検索に追い越されたら、古い続きは足さない")
+    func loadingMoreOvertakenByANewSearchIsDropped() async {
+        let s = await infiniteStateWithFirstChunk()
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gate = gate
+        let before = G76RemoteSearchStub.queries.count
+        let more = Task { await s.loadMore() }
+        await waitForRequests(before + 1)
+        G76RemoteSearchStub.gate = nil
+        s.query = "/cd/"
+        await s.reload()
+        gate.signal()
+        await more.value
+        #expect(s.books.map(\.id) == Array(1...100))
+        #expect(Set(s.books.map(\.title)) == [title("/cd/")])
+        #expect(G76RemoteSearchStub.queries.count == before + 2)
+    }
+
+    /// 応答だけを止めた続きの読み込みを始める。
+    private func heldLoadMore(_ s: RemoteLibraryState) async -> (task: Task<Void, Never>, gate: DispatchSemaphore) {
+        let gate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gate = gate
+        let before = G76RemoteSearchStub.queries.count
+        let task = Task { await s.loadMore() }
+        await waitForRequests(before + 1)
+        G76RemoteSearchStub.gate = nil
+        return (task, gate)
+    }
+
+    private func waitForBooks(_ s: RemoteLibraryState, _ count: Int) async {
+        for _ in 0..<400 where s.books.count < count {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    @Test("ライブ同期の間に続きが 2 回走っても、途中のページが抜けない")
+    func twoChunksDuringALiveReloadLeaveNoGap() async {
+        let s = await infiniteStateWithFirstChunk()
+        let liveGate = DispatchSemaphore(value: 0)
+        G76RemoteSearchStub.gate = liveGate
+        let before = G76RemoteSearchStub.queries.count
+        let live = Task { await s.liveReload() }
+        await waitForRequests(before + 1)
+        G76RemoteSearchStub.gate = nil
+        await s.loadMore()
+        #expect(s.books.count == 200)
+        let third = await heldLoadMore(s)
+        liveGate.signal()
+        await live.value
+        third.gate.signal()
+        await third.task.value
+        await waitForBooks(s, 200)
+        #expect(s.books.count >= 200)
+        #expect(s.books.map(\.id) == Array(1...s.books.count))
+    }
+
+    @Test("前の検索の続きが返っていなくても、新しい検索の続きを読める")
+    func anOldChunkInFlightDoesNotBlockTheNewSearch() async {
+        let s = await infiniteStateWithFirstChunk()
+        let old = await heldLoadMore(s)
+        s.query = "/cd/"
+        await s.reload()
+        await s.loadMore()
+        #expect(s.books.map(\.id) == Array(1...200))
+        old.gate.signal()
+        await old.task.value
+        #expect(s.books.map(\.id) == Array(1...200))
+        #expect(Set(s.books.map(\.title)) == [title("/cd/")])
+    }
+
+    @Test("続きの読み込みが、一覧を残す取り直しに追い越されても、続きは一覧に入る")
+    func loadingMoreSurvivesAReloadThatKeepsTheList() async {
+        let s = await infiniteStateWithFirstChunk()
+        let old = await heldLoadMore(s)
+        await s.reload(clearFirst: false)
+        await waitForBooks(s, 200)
+        #expect(s.books.map(\.id) == Array(1...200))
+        old.gate.signal()
+        await old.task.value
+        #expect(s.books.map(\.id) == Array(1...200))
+        #expect(s.page == 2)
+    }
+
     @Test("先に空にする取り直しの後は、断った続きの読み込みを自動で始めない")
     func aReloadThatClearsTheListDoesNotLoadTheSecondPage() async {
         let s = await infiniteStateWithFirstChunk()

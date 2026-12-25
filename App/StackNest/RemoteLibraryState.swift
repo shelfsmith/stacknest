@@ -172,7 +172,9 @@ final class RemoteLibraryState {
     var scrollMode: RemoteScrollMode
 
     /// infinite スクロールの多重 loadMore を防ぐガード。
-    private var isLoadingMore = false
+    /// 取得中の loadMore が始まったときの `userLoadGeneration`（取得中でなければ nil）。今の値と同じ間だけ次の loadMore を断る
+    /// （前の検索の続きが返らない間も、新しい一覧の続きは読める）。
+    @ObservationIgnored private var loadingMoreUserGeneration: Int?
 
     /// G86: 1 ページ目を取りに行っている reload() の世代（いなければ nil）。それが今の世代の間は loadMore を始めない
     /// （正規表現の検索は一覧を残したまま取り直すので、続きの 2 ページ目が先に入ると page だけが進み、
@@ -440,12 +442,15 @@ final class RemoteLibraryState {
 
     /// 先頭から読み直す（query/sort/ascending/mode/per 変更時）。books を置換する。
     func reload(clearFirst: Bool = true) async {
+        // 一覧を残す取り直しに追い越される続きは捨てられるので、取れた後に呼び直す。
+        let overtakesLoadMore = !clearFirst && loadingMoreUserGeneration == userLoadGeneration
         loadGeneration += 1
         userLoadGeneration += 1
         let gen = loadGeneration
         let userGen = userLoadGeneration
         // 位置を保つ取り直しが重なったときは残す（前の取り直しが断った続きを、後の取り直しが呼び直す）。
         if clearFirst { refusedLoadMore = false }
+        if overtakesLoadMore { refusedLoadMore = true }
         // clearFirst=false: 一括編集後の再取得などで、旧リストを保持したまま差し替える
         // （books=[] による一瞬の空表示＝smoke A1 インラインを防ぐ）。
         // G76: 正規表現の書き方のときは先に空にしない（打ちかけ・壊れたパターンで一覧が消えて見えないように）。
@@ -593,9 +598,12 @@ final class RemoteLibraryState {
                 // total はロード済み末尾ページ（pagesLoaded）の応答値を優先し、欠落時は取得できた
                 // 応答の中の最大値にフォールバックする。
                 let newTotal = resultsByPage[pagesLoaded]?.total ?? resultsByPage.values.map(\.total).max() ?? total
+                // 取り直しの間に loadMore が続きを足していたら、下の入れ替えで消えるので、もう一度読む。
+                let losesLoadedChunk = books.count > pagesLoaded * chunkSize
                 books = acc
                 total = newTotal
                 page = pagesLoaded   // loadMore の次ページ計算（page+1）を現在の窓に整合させる
+                if losesLoadedChunk { Task { await loadMore() } }
             } else {
                 // ページ表示: 現在ページをそのまま再取得（page を変えない）。
                 var result = try await fetchChunk(page: page, size: per)
@@ -648,7 +656,7 @@ final class RemoteLibraryState {
 
     /// infinite モードで末尾到達時に次チャンクを追記する。
     func loadMore() async {
-        guard !isLoadingMore,
+        guard loadingMoreUserGeneration != userLoadGeneration,
               scrollMode == .infinite,
               remoteNeedsNextChunk(loadedCount: books.count, total: total)
         else { return }
@@ -656,17 +664,29 @@ final class RemoteLibraryState {
             refusedLoadMore = true
             return
         }
-        isLoadingMore = true
-        defer { isLoadingMore = false }
-        let gen = loadGeneration
+        var gen = loadGeneration
+        let userGen = userLoadGeneration
+        loadingMoreUserGeneration = userGen
+        defer { if loadingMoreUserGeneration == userGen { loadingMoreUserGeneration = nil } }
         do {
-            let nextPage = page + 1
-            let result = try await fetchChunk(page: nextPage, size: infiniteChunkSize)
-            guard gen == loadGeneration else { return }
-            page = nextPage
-            books.append(contentsOf: result.items)
-            total = result.total
-            errorText = nil
+            // 位置を保つ取り直し（ライブ同期）に追い越されたら、捨てた続きを取り直す。画面は末尾から動かないと続きを
+            // 求め直さないので、捨てたままにすると一覧が途中で止まる。利用者の新しい読み込みに追い越されたときは続けない。
+            // 取り直すのは同期 1 回につき 1 回まで（1 回ごとに応答を待つ）。
+            while true {
+                gen = loadGeneration
+                let nextPage = page + 1
+                let result = try await fetchChunk(page: nextPage, size: infiniteChunkSize)
+                // 世代が同じでも、先に始まっていた取り直しが反映されて page が戻っていれば足さない（間のページが抜ける）。
+                if gen == loadGeneration, nextPage == page + 1 {
+                    page = nextPage
+                    books.append(contentsOf: result.items)
+                    total = result.total
+                    errorText = nil
+                    return
+                }
+                guard userGen == userLoadGeneration,
+                      remoteNeedsNextChunk(loadedCount: books.count, total: total) else { return }
+            }
         } catch is SearchFallbackRestart {
             guard gen == loadGeneration else { return }
             await restartFromFirstPage(gen: gen)

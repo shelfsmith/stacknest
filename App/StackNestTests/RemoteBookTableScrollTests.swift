@@ -130,6 +130,29 @@ struct RemoteBookTableScrollTests {
         #expect(h.origin.y == h.top)
     }
 
+    @Test("末尾にいて位置が動かなくても、End と Page Down で続きを求め直す", arguments: [119, 121] as [UInt16])
+    func theEndCanAskForMoreWithoutMoving(keyCode: UInt16) async throws {
+        let h = try makeHarness()
+        h.state.scrollMode = .infinite
+        h.state.query = "x"
+        h.table.onNavKey = { [weak c = h.coordinator] in c?.handleNavKey($0) }
+        h.show(books(1...200))
+        h.state.selection = 200
+        scrollTo(row: 199, h)
+        h.state.total = 400
+        let before = h.origin
+
+        let key = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: keyCode))
+        h.table.keyDown(with: key)
+        #expect(h.origin == before)
+        for _ in 0..<400 where h.state.books.count < 400 {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(h.state.books.count == 400)
+    }
+
     @Test("空にしてから入れ直しても横の位置は変わらない")
     func horizontalPositionIsKept() async throws {
         let h = try makeHarness()

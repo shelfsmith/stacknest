@@ -69,32 +69,7 @@ struct RemoteBookTableViewRepresentable: NSViewRepresentable {
         }
         // Home/End/PageUp/PageDown での選択移動（ローカル list の
         // computeRowsPerPage/selectAndScrollTable 相当・list は columns=1）。
-        table.onNavKey = { [weak table] kind in
-            let books = state.books
-            guard !books.isEmpty else { return }
-            let cur = state.selection.flatMap { id in books.firstIndex(where: { $0.id == id }) } ?? 0
-            let rowsPerPage: Int = {
-                guard let table else { return 20 }
-                let viewportHeight = table.enclosingScrollView?.documentVisibleRect.height ?? table.bounds.height
-                let rowHeight = table.rowHeight + table.intercellSpacing.height
-                guard rowHeight > 0, viewportHeight > 0 else { return 20 }
-                return max(1, Int(viewportHeight / rowHeight))
-            }()
-            let t: Int?
-            switch kind {
-            case .home:     t = GridNavigator.firstIndex(total: books.count)
-            case .end:      t = GridNavigator.lastIndex(total: books.count)
-            case .pageUp:   t = GridNavigator.pageIndex(current: cur, total: books.count, columns: 1, rows: rowsPerPage, up: true)
-            case .pageDown: t = GridNavigator.pageIndex(current: cur, total: books.count, columns: 1, rows: rowsPerPage, up: false)
-            }
-            guard let t else { return }
-            // C2 fix: syncFromState は multiSelection 優先で行選択を復元するため選択集合も更新する
-            // （selectBook＝state.selection だけだと非空 multiSelection に隠れてハイライトが動かない）。
-            state.multiSelection = [books[t].id]
-            // state.selectBook の反映（syncFromState）を待たず、その場でスクロール追従させる。
-            table?.scrollRowToVisible(t)
-            Task { await state.selectBook(books[t].id) }
-        }
+        table.onNavKey = { [weak coordinator = context.coordinator] kind in coordinator?.handleNavKey(kind) }
         context.coordinator.installColumns(in: table)
 
         let menu = NSMenu()
@@ -338,7 +313,41 @@ final class RemoteBookTableCoordinator: NSObject {
         state.openViewer(book: state.books[idx])
     }
 
-    @objc func boundsDidChange(_ notification: Notification) {
+    /// Home/End/PageUp/PageDown: 選択を動かし、その行まで送る。
+    func handleNavKey(_ kind: RemoteKeyTableView.NavKind) {
+        let books = state.books
+        guard !books.isEmpty else { return }
+        let table = tableView
+        let cur = state.selection.flatMap { id in books.firstIndex(where: { $0.id == id }) } ?? 0
+        let rowsPerPage: Int = {
+            guard let table else { return 20 }
+            let viewportHeight = table.enclosingScrollView?.documentVisibleRect.height ?? table.bounds.height
+            let rowHeight = table.rowHeight + table.intercellSpacing.height
+            guard rowHeight > 0, viewportHeight > 0 else { return 20 }
+            return max(1, Int(viewportHeight / rowHeight))
+        }()
+        let t: Int?
+        switch kind {
+        case .home:     t = GridNavigator.firstIndex(total: books.count)
+        case .end:      t = GridNavigator.lastIndex(total: books.count)
+        case .pageUp:   t = GridNavigator.pageIndex(current: cur, total: books.count, columns: 1, rows: rowsPerPage, up: true)
+        case .pageDown: t = GridNavigator.pageIndex(current: cur, total: books.count, columns: 1, rows: rowsPerPage, up: false)
+        }
+        guard let t else { return }
+        // C2 fix: syncFromState は multiSelection 優先で行選択を復元するため選択集合も更新する
+        // （selectBook＝state.selection だけだと非空 multiSelection に隠れてハイライトが動かない）。
+        state.multiSelection = [books[t].id]
+        // state.selectBook の反映（syncFromState）を待たず、その場でスクロール追従させる。
+        table?.scrollRowToVisible(t)
+        // 既に末尾にいると位置が動かず、続きを求める通知が出ない。前の読み込みが失敗していても、もう一度求める。
+        if kind == .end || kind == .pageDown { loadMoreIfNearEnd() }
+        Task { await state.selectBook(books[t].id) }
+    }
+
+    @objc func boundsDidChange(_ notification: Notification) { loadMoreIfNearEnd() }
+
+    /// 末尾の近くが見えていれば、続きを読む。
+    func loadMoreIfNearEnd() {
         guard state.scrollMode == .infinite, let scroll = scrollView,
               let doc = scroll.documentView else { return }
         let visibleMaxY = scroll.contentView.bounds.maxY
