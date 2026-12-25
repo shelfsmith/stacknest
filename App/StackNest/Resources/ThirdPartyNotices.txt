@@ -19,7 +19,7 @@ Contents
 --------
 
   foliate-js (vendored copy)
-  GRDB.swift (7.10.0)
+  GRDB.swift (7.12.1)
   hummingbird (2.25.0)
   Sparkle (2.10.1)
   StackNestViewerKit (0.3.0)
@@ -75,7 +75,7 @@ SOFTWARE.
 
 ================================================================================
 Package: GRDB.swift
-Version: 7.10.0
+Version: 7.12.1
 Source:  https://github.com/groue/GRDB.swift
 Used as: Swift package; products: GRDB
 ================================================================================
