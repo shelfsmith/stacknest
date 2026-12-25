@@ -26,6 +26,7 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 - When a book is edited on another device, the columns above the list (such as Genre and Author) are now updated too.
 - The detail pane no longer goes blank while edits keep arriving from another device or when the connection fails for a moment.
 - When the library you have open is locked on another device, the unlock form now appears. When the lock is removed, the list comes back.
+- After you unlock a library, or its lock is removed, the details of the selected book no longer stay empty.
 - When you lock a library from its remote window, you can now keep using that window (before, what you did after locking was refused).
 - When sharing or the library's key stops working, the selected shelf no longer changes to the whole library.
 - When a stamp can't be applied, or the list of stamps can't be saved, the reason is now shown.

@@ -330,7 +330,7 @@ struct RemoteLibraryView: View {
             }
         }
         .task {
-            await state.reload()
+            await state.loadForBrowsing()
             await state.loadStampDefinitions()
             // G12b-2 Task 4: 右クリックの「お気に入り」「シェルフに追加」は state.shelves に依存する。
             // 従来は RemoteSidebarView の .task でのみロードしており、サイドバー非表示時は空のまま

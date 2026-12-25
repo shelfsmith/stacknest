@@ -692,6 +692,33 @@ final class RemoteLimitPresentationTests {
         #expect(s.errorText == RemoteLibraryState.message(for: .libraryLocked))
     }
 
+    @Test("施錠の間に空になった詳細は、一覧の画面に戻ったら選んでいる本で取り直す", arguments: ["unlocked", "lockRemoved"])
+    func theDetailsComeBackAfterALock(_ way: String) async {
+        let shown = RemoteRefusalStub.Reply.json(detail(id: 1, previous: nil))
+        let s = makeState(["GET /books": [list(1)], "GET /books/1/detail": [shown, lockedReply, shown]])
+        s.libraryToken = "KEY"
+        await s.selectBook(1)
+        #expect(s.detail?.id == 1)
+        await s.selectBook(1)
+        s.invalidateLibraryToken()
+        #expect(isLockedOut(s))
+        #expect(s.detail == nil)
+        #expect(s.selection == 1)
+        if way == "unlocked" { s.libraryToken = "NEW" } else { s.locked = false }
+        await s.loadForBrowsing()
+        #expect(s.books.map(\.id) == [1])
+        #expect(s.detail?.id == 1)
+    }
+
+    @Test("一覧の画面が出たとき、本を選んでいなければ詳細は取らない")
+    func noDetailsAreFetchedWithoutASelection() async {
+        let s = makeState(["GET /books": [list(1)]])
+        await s.loadForBrowsing()
+        #expect(s.books.map(\.id) == [1])
+        #expect(RemoteRefusalStub.count("GET /books/1/detail") == 0)
+        #expect(s.detail == nil)
+    }
+
     @Test("ダウンロード済みの本は、混雑でも施錠でも待たずに手元のコピーで開く", arguments: ["busy", "locked"])
     func downloadedBookStillOpensTheLocalCopy(_ kind: String) async {
         let (s, waits, book) = openState([kind == "busy" ? busy("7") : lockedReply])

@@ -1062,6 +1062,15 @@ final class RemoteLibraryState {
         await reload()
     }
 
+    /// 一覧の画面が出たとき（窓を開いたとき・解錠のフォームから戻ったとき）に一覧を取る。
+    /// 本を選んだままなら、その詳細も取り直す（施錠の間に断られて空になっていても、一覧の選択は変わらないので、
+    /// 同じ本を押しても取り直されない）。
+    func loadForBrowsing() async {
+        await reload()
+        guard !isLockedOut, let id = selection else { return }
+        await selectBook(id)
+    }
+
     /// 最後に手元で既読にした本と日時（`selectBook` が取得中に開いた本の、古い詳細を見分ける）。
     @ObservationIgnored private var lastOpenedMark: (id: Int, at: Date)?
 
