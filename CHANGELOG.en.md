@@ -9,6 +9,15 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 ## [Unreleased]
 
+### Changed
+
+- Updated dependencies: Hummingbird 2.30.0 (and the networking packages it uses), GRDB 7.12.1, swift-argument-parser 1.8.2, Washi 1.29.1, Sparkle 2.11.1, and zip.js 2.28.2.
+- The MCP server now requires `mcp` 2.4.1 or later. If you use it, reinstall its dependencies after updating, following `mcp-stacknest/README.md`.
+
+### Fixed
+
+- With newer versions of `mcp` (2.1.0 and later), a failed MCP call did not show the reason. It does again.
+
 ## [0.18.4] - 2026-12-25 — Fixes for the remote app and the Web (Phase G85–G88)
 
 ### Added

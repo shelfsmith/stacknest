@@ -9,6 +9,15 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 依存ライブラリを上げました: Hummingbird 2.30.0（と通信まわりの部品）・GRDB 7.12.1・swift-argument-parser 1.8.2・Washi 1.29.1・Sparkle 2.11.1・zip.js 2.28.2。
+- MCP サーバの `mcp` を 2.4.1 以降にしました。お使いの方は、更新の後に `mcp-stacknest/README.md` の手順で依存を入れ直してください。
+
+### Fixed
+
+- 新しい `mcp`（2.1.0 以降）では、MCP の操作が失敗しても理由が表示されなかったのを直しました。
+
 ## [0.18.4] - 2026-12-25 — リモートのアプリと Web の直し（Phase G85–G88）
 
 ### Added
