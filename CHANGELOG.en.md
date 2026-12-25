@@ -17,6 +17,8 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 ### Fixed
 
 - With newer versions of `mcp` (2.1.0 and later), a failed MCP call did not show the reason. It does again.
+- In a remote library, changing a rating, the unread mark, a stamp or a cover, or removing books from a shelf, no longer shrinks a list you have scrolled through back to the first 100 books (or returns to page 1 in page view).
+- In a remote library, columns such as Genre no longer stay empty after switching from the cover view to the list view or adding a column from the menu bar.
 
 ## [0.18.4] - 2026-12-25 — Fixes for the remote app and the Web (Phase G85–G88)
 
