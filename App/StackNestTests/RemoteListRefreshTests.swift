@@ -285,6 +285,56 @@ final class RemoteListRefreshTests {
         #expect(ListRefreshStub.requests.count == before + 3)
     }
 
+    @Test("1 ページ目を待つ間に追い越された取り直しは、残りのページを読まない")
+    func aRefreshOvertakenOnTheFirstPageStopsThere() async {
+        let s = await twoChunks()
+        let gate = DispatchSemaphore(value: 0)
+        ListRefreshStub.hold(gate)
+        let before = ListRefreshStub.requests.count
+        let older = Task { await s.liveReload() }
+        await wait { ListRefreshStub.requests.count > before }
+        ListRefreshStub.hold(nil)
+        await s.liveReload()
+        gate.signal()
+        await older.value
+        // 追い越された 1 件と、追い越した取り直しの 2 件だけ。
+        #expect(ListRefreshStub.requests.dropFirst(before).map(\.page).sorted() == [1, 1, 2])
+        #expect(s.books.map(\.id) == Array(1...200))
+    }
+
+    /// 検索欄が変わってから読み直すまでには間がある。その間の取り直しは、前の語と新しい語の一覧を混ぜない。
+    @Test("取り直しの間に検索欄が変わったら、残りのページを読まず、一覧も置き換えない")
+    func aRefreshStopsWhenTheSearchTextChanges() async {
+        let s = await twoChunks()
+        let gate = DispatchSemaphore(value: 0)
+        ListRefreshStub.hold(gate)
+        let before = ListRefreshStub.requests.count
+        let version = s.booksVersion
+        let refresh = Task { await s.liveReload() }
+        await wait { ListRefreshStub.requests.count > before }
+        ListRefreshStub.hold(nil)
+        s.query = "本"
+        gate.signal()
+        await refresh.value
+        #expect(ListRefreshStub.requests.count == before + 1)
+        #expect(s.booksVersion == version)
+        #expect(s.errorText == nil)
+    }
+
+    @Test("混雑で待つ間に検索欄が変わったら、新しい語で送り直さない", arguments: [RemoteScrollMode.infinite, .paged])
+    func aBusyRefreshIsNotResentWithAnotherSearchText(mode: RemoteScrollMode) async {
+        let s = makeState(mode)
+        await s.reload()
+        s.busyRetrySleep = { [weak s] _ in await MainActor.run { s?.query = "本" } }
+        ListRefreshStub.failNext([.busy])
+        let before = ListRefreshStub.requests.count
+        let version = s.booksVersion
+        await s.liveReload()
+        #expect(ListRefreshStub.requests.count == before + 1)
+        #expect(s.booksVersion == version)
+        #expect(s.errorText == nil)
+    }
+
     @Test("開いたときに権限を確かめられなくても、本の操作の後の取り直しで確かめ直す")
     func theRoleIsResolvedAfterAnEdit() async {
         let s = await twoChunks()

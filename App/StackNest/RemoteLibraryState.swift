@@ -370,12 +370,24 @@ final class RemoteLibraryState {
         }
     }
 
-    /// `fetchChunk` と同じ。混雑で断られたら、待って 1 回だけ取り直す。待つ間により新しい読み込みに追い越されたら、
-    /// 結果を捨てるだけなので送り直さない（`CancellationError` を投げる。呼び手は世代を見て黙って終わる）。
-    private func fetchChunkRetryingOnceWhenBusy(page: Int, size: Int, gen: Int) async throws -> BookPageDTO {
+    /// 位置を保つ取り直し（`liveReload`）を始めたときの世代と検索欄。
+    private struct RefreshContext {
+        let gen: Int
+        let query: String
+    }
+
+    /// 取り直しの結果をまだ使えるか。より新しい読み込みが走ったか、検索欄が変わったら使わない。検索欄が変わると
+    /// 少し後に読み直すので（`scheduleSearchReload`）、その間に前の語と新しい語の一覧を混ぜない。
+    private func isCurrent(_ context: RefreshContext) -> Bool {
+        context.gen == loadGeneration && context.query == query
+    }
+
+    /// `fetchChunk` と同じ。混雑で断られたら、待って 1 回だけ取り直す。待つ間に取り直しが古くなったら、
+    /// 結果を捨てるだけなので送り直さない（`CancellationError` を投げる。呼び手は `isCurrent` を見て黙って終わる）。
+    private func fetchChunkRetryingOnceWhenBusy(page: Int, size: Int, for context: RefreshContext) async throws -> BookPageDTO {
         var isRetry = false
         return try await retryingOnceWhenBusy {
-            if isRetry, gen != loadGeneration { throw CancellationError() }
+            if isRetry, !isCurrent(context) { throw CancellationError() }
             isRetry = true
             return try await fetchChunk(page: page, size: size)
         }
@@ -585,6 +597,7 @@ final class RemoteLibraryState {
     func liveReload() async {
         loadGeneration += 1
         let gen = loadGeneration
+        let context = RefreshContext(gen: gen, query: query)
         do {
             if scrollMode == .infinite {
                 // 無限スクロール: 現在ロード済みのページ数ぶんを infiniteChunkSize 単位で複数リクエスト
@@ -601,12 +614,14 @@ final class RemoteLibraryState {
                 var resultsByPage: [Int: BookPageDTO] = [:]
                 // G76: 1 ページ目を先に取って検索語を決めてから（壊れた語なら最後に通った語へ）、残りをその語で並列に取る。
                 // 並列のまま各ページが別々に取り直すと、絞った一覧と絞っていない一覧が混ざる。
-                resultsByPage[1] = try await fetchChunkRetryingOnceWhenBusy(page: 1, size: chunkSize, gen: gen)
+                resultsByPage[1] = try await fetchChunkRetryingOnceWhenBusy(page: 1, size: chunkSize, for: context)
+                // 古くなっていれば結果は捨てるので、残りのページを読まない。
+                guard isCurrent(context) else { return }
                 if pagesLoaded > 1 {
                     try await withThrowingTaskGroup(of: (Int, BookPageDTO).self) { group in
                         for p in 2...pagesLoaded {
                             group.addTask {
-                                let result = try await self.fetchChunkRetryingOnceWhenBusy(page: p, size: chunkSize, gen: gen)
+                                let result = try await self.fetchChunkRetryingOnceWhenBusy(page: p, size: chunkSize, for: context)
                                 return (p, result)
                             }
                         }
@@ -615,7 +630,7 @@ final class RemoteLibraryState {
                         }
                     }
                 }
-                guard gen == loadGeneration else { return }   // より新しい liveReload/loadMore が走った → このフェッチは破棄
+                guard isCurrent(context) else { return }   // より新しい liveReload/loadMore が走った → このフェッチは破棄
                 var acc: [BookListItemDTO] = []
                 for p in 1...pagesLoaded {
                     if let result = resultsByPage[p] { acc.append(contentsOf: result.items) }
@@ -631,15 +646,15 @@ final class RemoteLibraryState {
                 if losesLoadedChunk { Task { await loadMore() } }
             } else {
                 // ページ表示: 現在ページをそのまま再取得（page を変えない）。
-                var result = try await fetchChunkRetryingOnceWhenBusy(page: page, size: per, gen: gen)
-                guard gen == loadGeneration else { return }
+                var result = try await fetchChunkRetryingOnceWhenBusy(page: page, size: per, for: context)
+                guard isCurrent(context) else { return }
                 var finalPage = page
                 // Fix (G12b-3c): 他クライアントの削除で総ページ数が縮み、現在ページが総ページ数を
                 // 超えた場合、空リストのまま表示せず最終ページへ clamp して再取得する。
                 if result.items.isEmpty, result.total > 0, page > 1 {
                     let lastPage = max(1, Int(ceil(Double(result.total) / Double(per))))
-                    result = try await fetchChunkRetryingOnceWhenBusy(page: lastPage, size: per, gen: gen)
-                    guard gen == loadGeneration else { return }
+                    result = try await fetchChunkRetryingOnceWhenBusy(page: lastPage, size: per, for: context)
+                    guard isCurrent(context) else { return }
                     finalPage = lastPage
                 }
                 books = result.items
@@ -649,7 +664,7 @@ final class RemoteLibraryState {
             errorText = nil
             await resolveRoleIfNeeded()
         } catch is SearchFallbackRestart {
-            guard gen == loadGeneration else { return }
+            guard isCurrent(context) else { return }
             await restartFromFirstPage(gen: gen)
         } catch let e as RemoteClientError {
             // G21 #4: この liveReload は SSE 由来のデバウンス flush から呼ばれ、後続イベントで
@@ -658,11 +673,11 @@ final class RemoteLibraryState {
             // （現在の一覧はローカルで既に正しく、追い越した reload が続けて反映する）。
             if case .cancelled = e { return }
             // 追い越された取り直しの失敗は出さない（新しい読み込みが結果を出す）。
-            guard gen == loadGeneration else { return }
+            guard isCurrent(context) else { return }
             presentRemoteError(e)
         } catch {
             if Task.isCancelled { return }
-            guard gen == loadGeneration else { return }
+            guard isCurrent(context) else { return }
             errorText = String(localized: "読み込みに失敗しました")
         }
         persistBrowseState()
