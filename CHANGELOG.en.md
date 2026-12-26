@@ -9,6 +9,8 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 ## [Unreleased]
 
+## [0.18.5] - 2026-12-26 — Dependency updates and fixes for remote lists (Phase G89–G90)
+
 ### Changed
 
 - Updated dependencies: Hummingbird 2.30.0 (and the networking packages it uses), GRDB 7.12.1, swift-argument-parser 1.8.2, Washi 1.29.1, Sparkle 2.11.1, and zip.js 2.28.2.
@@ -19,6 +21,7 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 - With newer versions of `mcp` (2.1.0 and later), a failed MCP call did not show the reason. It does again.
 - In a remote library, changing a rating, the unread mark, a stamp or a cover, or removing books from a shelf, no longer shrinks a list you have scrolled through back to the first 100 books (or returns to page 1 in page view).
 - In a remote library, columns such as Genre no longer stay empty after switching from the cover view to the list view or adding a column from the menu bar.
+- In a remote library, results for the old and the new search text could be mixed right after you changed the search. They no longer are.
 
 ## [0.18.4] - 2026-12-25 — Fixes for the remote app and the Web (Phase G85–G88)
 
