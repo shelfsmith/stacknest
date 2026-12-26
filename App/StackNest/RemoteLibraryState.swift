@@ -137,9 +137,10 @@ final class RemoteLibraryState {
         }
     }
     /// 検索欄が変わるたびに進む番号。元の語に戻しても一致しないので、間に変わったことが分かる。
-    @ObservationIgnored private var queryVersion = 0
+    /// 画面はこの番号の変化で読み直しを予約する（語を比べると、1 回の画面の更新の間に元へ戻った変化を見落とす）。
+    private(set) var queryVersion = 0
     /// 今の一覧を取った（取りに行っている）ときの `queryVersion`。`queryVersion` と違う間は、検索欄が変わってから
-    /// 読み直すまでの間（`RemoteLibraryView` が検索欄の変化で `scheduleSearchReload` を呼ぶ。`query` を変える所を
+    /// 読み直すまでの間（`RemoteLibraryView` が `queryVersion` の変化で `scheduleSearchReload` を呼ぶ。`query` を変える所を
     /// 足すときは、読み直しも必ず呼ぶ）。その間に、別の語の続きを足さない。
     @ObservationIgnored private var listQueryVersion = 0
     /// G76: 検索欄の正規表現のエラー（サーバが Accept-Language で訳した文）。赤い帯（`errorText`）とは別に、
@@ -760,8 +761,10 @@ final class RemoteLibraryState {
             guard gen == loadGeneration, queryVersion == listQueryVersion else { return }
             await restartFromFirstPage(gen: gen)
         } catch let e as RemoteClientError {
+            guard queryVersion == listQueryVersion else { return }   // 検索欄が変わった。読み直しが結果を出す
             presentRemoteError(e)
         } catch {
+            guard queryVersion == listQueryVersion else { return }
             errorText = String(localized: "読み込みに失敗しました")
         }
     }

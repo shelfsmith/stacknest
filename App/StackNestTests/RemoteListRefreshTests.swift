@@ -374,6 +374,32 @@ final class RemoteListRefreshTests {
         #expect(ListRefreshStub.requests.suffix(2) == [.init(page: 1, fields: "", query: "本"), .init(page: 2, fields: "", query: "本")])
     }
 
+    @Test("続きを読む間に検索欄が変わったら、その失敗は帯に出さない")
+    func aFailedLoadMoreForAnOldSearchIsSilent() async {
+        let s = await twoChunks()
+        let gate = DispatchSemaphore(value: 0)
+        ListRefreshStub.failNext([.server])
+        ListRefreshStub.hold(gate)
+        let before = ListRefreshStub.requests.count
+        let more = Task { await s.loadMore() }
+        await wait { ListRefreshStub.requests.count > before }
+        s.query = "本"
+        gate.signal()
+        await more.value
+        #expect(s.errorText == nil)
+    }
+
+    @Test("検索欄が元の語に戻っても、変わったことが画面に伝わる")
+    func aRevertedSearchTextIsStillAChange() {
+        let s = makeState(.infinite)
+        let version = s.queryVersion
+        s.query = ""
+        #expect(s.queryVersion == version)
+        s.query = "本"
+        s.query = ""
+        #expect(s.queryVersion != version)
+    }
+
     @Test("続きを読む間に検索欄が変わったら、前の語の続きも新しい語の続きも足さない", arguments: [false, true])
     func loadMoreStopsWhenTheSearchTextChanges(overtaken: Bool) async {
         let s = await twoChunks()

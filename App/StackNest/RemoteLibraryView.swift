@@ -71,7 +71,7 @@ struct RemoteLibraryView: View {
         // 発火し scheduleSearchReload() が 300ms デバウンスして reload する（キー入力毎の
         // ネットワーク再取得を避ける）。× クリアで query="" → onChange → 全件再読込。
         .searchable(text: $state.query, placement: .toolbar, prompt: "検索")
-        .onChange(of: state.query) { _, _ in state.scheduleSearchReload() }
+        .onChange(of: state.queryVersion) { _, _ in state.scheduleSearchReload() }
         // 4.2c-4 (smoke v4 自由記載): ツールバー配置をローカルブラウザに揃える。
         // - grid/list 切替を中央(principal)に・順序を grid→list（ローカルと同一）。
         // - フィルタボタン（= ユーザーの言う「ソートボタン」）を primaryAction に（ローカルと同部品）。
