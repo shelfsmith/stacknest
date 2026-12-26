@@ -130,8 +130,18 @@ final class RemoteLibraryState {
     var per: Int
     var query = "" {
         // G76: 検索欄が変わったら、失敗した語の覚え（送り直さないための）を捨てる。
-        didSet { if query != oldValue { failedSearch = nil } }
+        didSet {
+            guard query != oldValue else { return }
+            failedSearch = nil
+            queryVersion += 1
+        }
     }
+    /// 検索欄が変わるたびに進む番号。元の語に戻しても一致しないので、間に変わったことが分かる。
+    @ObservationIgnored private var queryVersion = 0
+    /// 今の一覧を取った（取りに行っている）ときの `queryVersion`。`queryVersion` と違う間は、検索欄が変わってから
+    /// 読み直すまでの間（`RemoteLibraryView` が検索欄の変化で `scheduleSearchReload` を呼ぶ。`query` を変える所を
+    /// 足すときは、読み直しも必ず呼ぶ）。その間に、別の語の続きを足さない。
+    @ObservationIgnored private var listQueryVersion = 0
     /// G76: 検索欄の正規表現のエラー（サーバが Accept-Language で訳した文）。赤い帯（`errorText`）とは別に、
     /// 検索欄の近くに出す。直した語が通ると nil に戻る。
     private(set) var searchError: String?
@@ -370,16 +380,16 @@ final class RemoteLibraryState {
         }
     }
 
-    /// 位置を保つ取り直し（`liveReload`）を始めたときの世代と検索欄。
+    /// 位置を保つ取り直し（`liveReload`）を始めたときの世代と、検索欄の番号。
     private struct RefreshContext {
         let gen: Int
-        let query: String
+        let queryVersion: Int
     }
 
     /// 取り直しの結果をまだ使えるか。より新しい読み込みが走ったか、検索欄が変わったら使わない。検索欄が変わると
     /// 少し後に読み直すので（`scheduleSearchReload`）、その間に前の語と新しい語の一覧を混ぜない。
     private func isCurrent(_ context: RefreshContext) -> Bool {
-        context.gen == loadGeneration && context.query == query
+        context.gen == loadGeneration && context.queryVersion == queryVersion
     }
 
     /// `fetchChunk` と同じ。混雑で断られたら、待って 1 回だけ取り直す。待つ間に取り直しが古くなったら、
@@ -410,19 +420,23 @@ final class RemoteLibraryState {
 
     /// G76: 取る語が変わったので、1 ページ目から 1 つの語で取り直す（一覧の窓は 1 チャンクに縮むので先頭へ戻す）。
     private func restartFromFirstPage(gen: Int) async {
+        let context = RefreshContext(gen: gen, queryVersion: queryVersion)
         do {
             let result = try await fetchChunk(page: 1, size: fetchSize)
-            guard gen == loadGeneration else { return }
+            guard isCurrent(context) else { return }
             page = 1
+            listQueryVersion = context.queryVersion
             books = result.items
             total = result.total
             errorText = nil
             listScrollResetVersion += 1
         } catch let e as RemoteClientError {
             if case .cancelled = e { return }
+            guard isCurrent(context) else { return }
             presentRemoteError(e)
         } catch {
             if Task.isCancelled { return }
+            guard isCurrent(context) else { return }
             errorText = String(localized: "読み込みに失敗しました")
         }
     }
@@ -466,6 +480,7 @@ final class RemoteLibraryState {
     func load() async {
         loadGeneration += 1
         userLoadGeneration += 1
+        listQueryVersion = queryVersion
         let gen = loadGeneration
         do {
             let result = try await fetchChunk(page: page, size: per)
@@ -492,6 +507,7 @@ final class RemoteLibraryState {
         let overtakesLoadMore = !clearFirst && loadingMoreUserGeneration == userLoadGeneration
         loadGeneration += 1
         userLoadGeneration += 1
+        listQueryVersion = queryVersion
         let gen = loadGeneration
         let userGen = userLoadGeneration
         // 位置を保つ取り直しが重なったときは残す（前の取り直しが断った続きを、後の取り直しが呼び直す）。
@@ -597,7 +613,7 @@ final class RemoteLibraryState {
     func liveReload() async {
         loadGeneration += 1
         let gen = loadGeneration
-        let context = RefreshContext(gen: gen, query: query)
+        let context = RefreshContext(gen: gen, queryVersion: queryVersion)
         do {
             if scrollMode == .infinite {
                 // 無限スクロール: 現在ロード済みのページ数ぶんを infiniteChunkSize 単位で複数リクエスト
@@ -641,6 +657,7 @@ final class RemoteLibraryState {
                 // 取り直しの間に loadMore が続きを足していたら、下の入れ替えで消えるので、もう一度読む。
                 let losesLoadedChunk = books.count > pagesLoaded * chunkSize
                 books = acc
+                listQueryVersion = context.queryVersion
                 total = newTotal
                 page = pagesLoaded   // loadMore の次ページ計算（page+1）を現在の窓に整合させる
                 if losesLoadedChunk { Task { await loadMore() } }
@@ -658,11 +675,14 @@ final class RemoteLibraryState {
                     finalPage = lastPage
                 }
                 books = result.items
+                listQueryVersion = context.queryVersion
                 total = result.total
                 page = finalPage
             }
             errorText = nil
             await resolveRoleIfNeeded()
+        } catch is CancellationError {
+            return   // 古くなって送り直さなかった（または取り消された）。新しい読み込みが反映する。
         } catch is SearchFallbackRestart {
             guard isCurrent(context) else { return }
             await restartFromFirstPage(gen: gen)
@@ -702,6 +722,7 @@ final class RemoteLibraryState {
     func loadMore() async {
         guard loadingMoreUserGeneration != userLoadGeneration,
               scrollMode == .infinite,
+              queryVersion == listQueryVersion,   // 検索欄が変わった後は、読み直しを待つ
               remoteNeedsNextChunk(loadedCount: books.count, total: total)
         else { return }
         if firstPageReloadGeneration == loadGeneration {
@@ -722,6 +743,8 @@ final class RemoteLibraryState {
                 gen = loadGeneration
                 let nextPage = page + 1
                 let result = try await fetchChunk(page: nextPage, size: infiniteChunkSize)
+                // 待つ間に検索欄が変わったら、足さず、取り直しもしない（この後の読み直しが 1 ページ目から読む）。
+                guard queryVersion == listQueryVersion else { return }
                 // 世代が同じでも、先に始まっていた取り直しが反映されて page が戻っていれば足さない（間のページが抜ける）。
                 if gen == loadGeneration, nextPage == page + 1 {
                     page = nextPage
@@ -734,7 +757,7 @@ final class RemoteLibraryState {
                       remoteNeedsNextChunk(loadedCount: books.count, total: total) else { return }
             }
         } catch is SearchFallbackRestart {
-            guard gen == loadGeneration else { return }
+            guard gen == loadGeneration, queryVersion == listQueryVersion else { return }
             await restartFromFirstPage(gen: gen)
         } catch let e as RemoteClientError {
             presentRemoteError(e)

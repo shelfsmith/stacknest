@@ -136,6 +136,7 @@ struct RemoteBookTableScrollTests {
         let h = try makeHarness()
         h.state.scrollMode = .infinite
         h.state.query = "x"
+        await h.state.reload()   // 検索欄が変わると、必ず読み直しが続く
         h.table.onNavKey = { [weak c = h.coordinator] in c?.handleNavKey($0) }
         h.show(books(1...200))
         h.state.selection = 200

@@ -12,18 +12,22 @@ private final class ListRefreshStub: URLProtocol, @unchecked Sendable {
     struct Request: Equatable {
         let page: Int
         let fields: String
+        var query = ""
     }
     enum Failure { case busy, server }
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var storedRequests: [Request] = []
     nonisolated(unsafe) private static var storedNext: [Failure] = []
+    nonisolated(unsafe) private static var storedBusyPage: Int?
     nonisolated(unsafe) private static var storedGate: DispatchSemaphore?
     nonisolated(unsafe) private static var storedMe: Data?
 
     static var requests: [Request] { lock.withLock { storedRequests } }
     /// 次からの `/books` を、この順に 1 回ずつ失敗させる。
     static func failNext(_ failures: [Failure]) { lock.withLock { storedNext = failures } }
+    /// 次に来るこのページの `/books` を、1 回だけ混雑で断る。
+    static func refuseOnce(page: Int) { lock.withLock { storedBusyPage = page } }
     /// 非 nil の間に来た `/books` の応答を、この合図まで止める。
     static func hold(_ gate: DispatchSemaphore?) { lock.withLock { storedGate = gate } }
     /// `/me` の応答。nil の間は 404 を返す。
@@ -32,6 +36,7 @@ private final class ListRefreshStub: URLProtocol, @unchecked Sendable {
         lock.withLock {
             storedRequests = []
             storedNext = []
+            storedBusyPage = nil
             storedGate = nil
             storedMe = nil
         }
@@ -73,8 +78,12 @@ private final class ListRefreshStub: URLProtocol, @unchecked Sendable {
             let value: (String) -> String? = { name in items.first { $0.name == name }?.value }
             let pageNo = Int(value("page") ?? "") ?? 1
             let failure: Failure? = Self.lock.withLock {
-                Self.storedRequests.append(Request(page: pageNo, fields: value("fields") ?? ""))
+                Self.storedRequests.append(Request(page: pageNo, fields: value("fields") ?? "", query: value("q") ?? ""))
                 heldBy = Self.storedGate
+                if Self.storedBusyPage == pageNo {
+                    Self.storedBusyPage = nil
+                    return .busy
+                }
                 return Self.storedNext.isEmpty ? nil : Self.storedNext.removeFirst()
             }
             switch failure {
@@ -332,6 +341,55 @@ final class RemoteListRefreshTests {
         await s.liveReload()
         #expect(ListRefreshStub.requests.count == before + 1)
         #expect(s.booksVersion == version)
+        #expect(s.errorText == nil)
+    }
+
+    @Test("2 ページ目が混雑で待つ間に検索欄が変わったら、新しい語のページを混ぜない", arguments: [["本"], ["本", ""]])
+    func aLaterPageIsNotResentWithAnotherSearchText(typed: [String]) async {
+        let s = await twoChunks()
+        s.busyRetrySleep = { [weak s] _ in
+            await MainActor.run { for text in typed { s?.query = text } }
+        }
+        ListRefreshStub.refuseOnce(page: 2)
+        let before = ListRefreshStub.requests.count
+        let version = s.booksVersion
+        await s.liveReload()
+        // 1 ページ目と、断られた 2 ページ目だけ。検索欄が元の語に戻っていても、間に変わっていれば捨てる。
+        #expect(ListRefreshStub.requests.dropFirst(before).map(\.query) == ["", ""])
+        #expect(s.booksVersion == version)
+        #expect(s.errorText == nil)
+    }
+
+    @Test("検索欄が変わってから読み直すまでの間は、続きを読まない")
+    func loadMoreWaitsForTheNewSearch() async {
+        let s = await twoChunks()
+        s.query = "本"
+        await s.loadMore()
+        #expect(s.books.map(\.id) == Array(1...200))
+        #expect(!ListRefreshStub.requests.contains { $0.query == "本" })
+        // 読み直した後は、新しい語で続きを読む。
+        await s.reload()
+        await s.loadMore()
+        #expect(s.books.map(\.id) == Array(1...200))
+        #expect(ListRefreshStub.requests.suffix(2) == [.init(page: 1, fields: "", query: "本"), .init(page: 2, fields: "", query: "本")])
+    }
+
+    @Test("続きを読む間に検索欄が変わったら、前の語の続きも新しい語の続きも足さない", arguments: [false, true])
+    func loadMoreStopsWhenTheSearchTextChanges(overtaken: Bool) async {
+        let s = await twoChunks()
+        let gate = DispatchSemaphore(value: 0)
+        ListRefreshStub.hold(gate)
+        let before = ListRefreshStub.requests.count
+        let more = Task { await s.loadMore() }
+        await wait { ListRefreshStub.requests.count > before }
+        ListRefreshStub.hold(nil)
+        // 位置を保つ取り直しに追い越された続きは、取り直そうとする。
+        if overtaken { await s.liveReload() }
+        s.query = "本"
+        gate.signal()
+        await more.value
+        #expect(s.books.map(\.id) == Array(1...200))
+        #expect(!ListRefreshStub.requests.contains { $0.query == "本" })
         #expect(s.errorText == nil)
     }
 
