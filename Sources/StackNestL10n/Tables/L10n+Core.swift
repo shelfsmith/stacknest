@@ -11,6 +11,7 @@ extension L10nTable {
         "\"%@\"を開けませんでした: %@": L10nEntry("Couldn't open \"%@\": %@"),
         "タイトルは必須項目です": L10nEntry("Title is required"),
         "この PDF は表紙に使えません": L10nEntry("This PDF can't be used as a cover"),
+        "この画像は読み取れないため、表紙に使えません。今の表紙はそのままです。": L10nEntry("This image can't be read, so it can't be used as a cover. The current cover is unchanged."),
         "予期しないエラー: %@": L10nEntry("Unexpected error: %@"),
 
         // MARK: - AppCore/BookCategory.swift

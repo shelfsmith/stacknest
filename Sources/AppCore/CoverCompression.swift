@@ -53,7 +53,9 @@ public enum CoverCompression {
                 // G64: 1 回の作り直しは、始めに読んだ 1 つの一覧で通す。
                 let data = try await CoverRefresher.extractCoverData(sourceURL: sourceURL, preferredName: book.coverImageName,
                                                                      userExtensions: userExtensions)
-                let resized = await CoverRefresher.resizeCoverDataOffMain(data, maxPixelSize: 1200)
+                guard let resized = await CoverRefresher.resizeCoverDataOffMain(data, maxPixelSize: 1200) else {
+                    throw CoverRefreshError.noCoverImage
+                }
                 let bookDir = thumbURL.deletingLastPathComponent()
                 try FileManager.default.createDirectory(at: bookDir, withIntermediateDirectories: true)
                 // Codex(G22) Medium: 抽出の await 中に別クライアントが外部表紙をアップロードした場合、

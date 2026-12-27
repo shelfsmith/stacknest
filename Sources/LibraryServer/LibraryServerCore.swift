@@ -2962,17 +2962,20 @@ public struct LibraryServerCore: Sendable {
         guard let sourceURL = BookFileGuard.openableURL(forPath: path, servedBundles: servedBundles + [bundleURL]) else {
             throw HTTPError(.notFound)
         }
-        let data: Data
+        let resized: Data
         do {
-            data = try await CoverRefresher.extractCoverData(sourceURL: sourceURL, preferredName: preferredName,
-                                                             userExtensions: userExtensions)
+            let data = try await CoverRefresher.extractCoverData(sourceURL: sourceURL, preferredName: preferredName,
+                                                                 userExtensions: userExtensions)
+            guard let readable = await CoverRefresher.resizeCoverDataOffMain(data, maxPixelSize: 1200) else {
+                throw CoverRefreshError.noCoverImage
+            }
+            resized = readable
         } catch CoverRefreshError.unsupportedFormat {
             let ext = (path as NSString).pathExtension
             throw HTTPError(.badRequest, message: L10n.format("この形式（.%@）は表紙を自動生成できません", ext.isEmpty ? "?" : ext))
         } catch CoverRefreshError.noCoverImage {
             throw HTTPError(.badRequest, message: L10n.text("この本には表紙画像がありません"))
         }
-        let resized = await CoverRefresher.resizeCoverDataOffMain(data, maxPixelSize: 1200)
         let url = coverURL(bundleURL: bundleURL, bookID: bookID)
         await simulateRaceBeforeWrite?()   // テスト専用: 再確認直前に割り込ませるためのフック（本番は常に nil）
         // Important #1 の再確認（この行の直後に await は無い＝書き込みまでアトミック）。

@@ -585,16 +585,10 @@ struct DetailPaneView: View {
                         // 選択確定の共通処理（cover write→crop write の atomicity はローカル/リモート共通）。
                         let onPicked: (String, CGRect?) -> Void = { entry, cropRect in
                             Task {
-                                do {
-                                    try await onSetCover(entry, book.id)
-                                } catch {
-                                    return
-                                }
-                                if let cropRect {
-                                    onSetCrop(book.id, BookRow.encodeCoverCropRect(cropRect))
-                                } else {
-                                    onClearCrop(book.id)
-                                }
+                                await Self.applyPickedCover(
+                                    entry: entry, cropRect: cropRect, bookID: book.id,
+                                    setCover: onSetCover, setCrop: onSetCrop, clearCrop: onClearCrop,
+                                    onError: onError)
                             }
                         }
                         // 4.2c-6b: remote プロバイダが注入されていればリモート用ピッカー、なければ従来ローカル。
@@ -701,6 +695,30 @@ struct DetailPaneView: View {
         // （実際に候補が空なら、従来どおりシートが「見つかりません」を出す）。
         if ext.isEmpty { return true }
         return ArchiveAdapter.coverExtractor(for: URL(fileURLWithPath: "x.\(ext)")) != nil
+    }
+
+    /// 「表紙を編集」で選んだ画像を表紙にし、確定できたときだけ切り抜きを書く（切り抜かなければ消す）。
+    /// 画像として読めなければ理由を出す。ほかの失敗は黙って戻る。
+    static func applyPickedCover(
+        entry: String, cropRect: CGRect?, bookID: Int,
+        setCover: (String?, Int) async throws -> Void,
+        setCrop: (Int, String) -> Void,
+        clearCrop: (Int) -> Void,
+        onError: (AppError) -> Void
+    ) async {
+        do {
+            try await setCover(entry, bookID)
+        } catch CoverRefreshError.noCoverImage {
+            onError(.unreadableCoverImage)
+            return
+        } catch {
+            return
+        }
+        if let cropRect {
+            setCrop(bookID, BookRow.encodeCoverCropRect(cropRect))
+        } else {
+            clearCrop(bookID)
+        }
     }
 
     /// 表紙にできるファイル。PDF は 1 ページ目を画像にして使う。

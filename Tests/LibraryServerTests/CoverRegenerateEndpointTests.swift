@@ -282,6 +282,28 @@ struct CoverRegenerateEndpointTests {
         }
     }
 
+    /// 画像の拡張子でも中身が画像でなければ 400 で、今ある表紙は変わらない。
+    @Test func regenerateReturnsBadRequestAndKeepsTheCoverWhenTheFileIsNotAnImage() async throws {
+        let fixture = try TestLibraryFixture(name: "CRNOTIMG", bookCount: 0)
+        defer { fixture.cleanup() }
+        let bookID = try fixture.addUnsupportedFormatBook(extension: "jpg")
+        try fixture.addCover(bookID: bookID)
+        let lib = fixture.servedLibrary()
+        let thumb = lib.bundleURL.appendingPathComponent("Thumbnails/\(bookID)/thumbnail.jpg")
+        let before = try Data(contentsOf: thumb)
+        let app = makeApp(lib)
+        try await app.test(.router) { client in
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/books/\(bookID)/cover/regenerate",
+                method: .post, headers: [.authorization: "Bearer W"]
+            ) { response in
+                #expect(response.status == .badRequest)
+                #expect(String(buffer: response.body).contains("message"))
+            }
+        }
+        #expect(try Data(contentsOf: thumb) == before)
+    }
+
     /// relink 先が単独 PDF でも、自動表紙は作り直され、ページ数も PDF の実ページ数に更新される
     /// （修正前は relink 側が `try?` で失敗を握りつぶすため、PDF 相手だと表紙・ページ数とも
     /// 何も反映されず「原因の複合不具合」が直らないままだった）。

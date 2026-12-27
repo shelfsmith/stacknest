@@ -10,6 +10,7 @@ public enum CoverRefreshError: Error, Sendable, Equatable {
     case unsupportedFormat
     /// G48-2 Task 6: フォーマット自体は読める（EPUB reader が登録済み）が、その本に表紙画像が
     /// 無い場合。`.unsupportedFormat`（reader 未登録・非対応形式）とは原因が異なるため区別する。
+    /// 取り出したデータが画像として読めない場合もこれ。
     case noCoverImage
 }
 
@@ -169,14 +170,15 @@ public enum CoverRefresher {
 
     /// re-review Important fix: `CoverImageResizer.resizeJPEG` は CGImageSource デコード + JPEG
     /// 再エンコードという相応に重い CPU 処理。`extractCoverData` 同様、呼び出し元の actor
-    /// （MainActor 含む）をブロックしないよう detach する。
-    public static func resizeCoverDataOffMain(_ data: Data, maxPixelSize: Int) async -> Data {
+    /// （MainActor 含む）をブロックしないよう detach する。画像として読めなければ nil。
+    public static func resizeCoverDataOffMain(_ data: Data, maxPixelSize: Int) async -> Data? {
         await Task.detached(priority: .userInitiated) {
             CoverImageResizer.resizeJPEG(data, maxPixelSize: maxPixelSize)
         }.value
     }
 
-    /// `Thumbnails/<bookID>/thumbnail.jpg` に表紙画像を保存する。
+    /// `Thumbnails/<bookID>/thumbnail.jpg` に表紙画像を保存する。取り出したデータが画像として読めなければ
+    /// `.noCoverImage` を投げ、今あるファイルもディレクトリも変えない。
     /// - Parameters:
     ///   - bookID: 対象 book の DB id
     ///   - sourceURL: アーカイブ or フォルダの絶対 URL
@@ -191,21 +193,21 @@ public enum CoverRefresher {
         extractor: any CoverImageExtractor
     ) async throws {
         let imageData = try await extractor.extractCoverImage(from: sourceURL, preferredName: preferredName)
-        let bookDir = thumbnailsDirURL.appendingPathComponent("\(bookID)")
-        try FileManager.default.createDirectory(at: bookDir, withIntermediateDirectories: true)
-        let thumbURL = bookDir.appendingPathComponent("thumbnail.jpg")
-        // Phase 2.5h B19: storage 段階で UI 上限 px (1200) へ resize して保存。
-        // 元画像が 1200 px 以下ならそのまま (品質維持)。
-        let resized = CoverImageResizer.resizeJPEG(imageData, maxPixelSize: 1200)
-        try resized.write(to: thumbURL)
+        try regenerateFromImageData(bookID: bookID, imageData: imageData, thumbnailsDirURL: thumbnailsDirURL)
     }
 
     /// 外部画像データから直接 thumbnail.jpg を生成する（アーカイブ抽出なし・G4a 外部表紙）。
+    /// 画像として読めなければ `.noCoverImage` を投げ、今あるファイルもディレクトリも変えない。
     public static func regenerateFromImageData(bookID: Int, imageData: Data, thumbnailsDirURL: URL) throws {
+        // Phase 2.5h B19: storage 段階で UI 上限 px (1200) へ resize して保存。
+        // 元画像が 1200 px 以下ならそのまま (品質維持)。
+        // Resize before touching the disk so that a failure leaves everything as it was.
+        guard let resized = CoverImageResizer.resizeJPEG(imageData, maxPixelSize: 1200) else {
+            throw CoverRefreshError.noCoverImage
+        }
         let bookDir = thumbnailsDirURL.appendingPathComponent("\(bookID)")
         try FileManager.default.createDirectory(at: bookDir, withIntermediateDirectories: true)
         let thumbURL = bookDir.appendingPathComponent("thumbnail.jpg")
-        let resized = CoverImageResizer.resizeJPEG(imageData, maxPixelSize: 1200)
         try resized.write(to: thumbURL)
     }
 }

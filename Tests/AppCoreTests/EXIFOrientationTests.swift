@@ -47,7 +47,7 @@ struct EXIFOrientationTests {
     /// （向きの情報が残る場合は、読む側の `ThumbnailLoader` がそれを当てる — `ThumbnailLoaderTests` 参照）。
     @Test func coverResizerKeepsTheDisplayedOrientation() throws {
         let data = OrientedJPEGFixture.make(width: 2000, height: 1000, orientation: 6)
-        let out = CoverImageResizer.resizeJPEG(data, maxPixelSize: 500)
+        let out = try #require(CoverImageResizer.resizeJPEG(data, maxPixelSize: 500))
         let shown = try #require(OrientedJPEGFixture.displayedSize(out))
         #expect(shown.height > shown.width)
         #expect(max(shown.width, shown.height) <= 500)
@@ -55,7 +55,7 @@ struct EXIFOrientationTests {
 
     @Test func coverResizerPassThroughKeepsTheMark() throws {
         let data = OrientedJPEGFixture.make(width: 400, height: 200, orientation: 6)
-        let out = CoverImageResizer.resizeJPEG(data, maxPixelSize: 800)
+        let out = try #require(CoverImageResizer.resizeJPEG(data, maxPixelSize: 800))
         let shown = try #require(OrientedJPEGFixture.displayedSize(out))
         #expect(shown.width == 200)
         #expect(shown.height == 400)

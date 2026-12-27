@@ -79,8 +79,8 @@ enum G64Fixtures {
 
 /// Quick Look の偽物。呼ばれた URL を数え、決めた結果を返す。
 final class FakeThumbnailer: CoverThumbnailing, @unchecked Sendable {
-    /// 偽物が返す JPEG（中身の判別用に固定のバイト列）。
-    static let marker = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x47, 0x36, 0x34])
+    /// 偽物が返す JPEG（読める画像。ほかの試験の画像とは大きさが違うので中身で判別できる）。
+    static let marker = OrientedJPEGFixture.make(width: 7, height: 5, orientation: 1)
     private let lock = NSLock()
     private var urls: [URL] = []
     private let result: Data?

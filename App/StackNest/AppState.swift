@@ -2442,6 +2442,8 @@ final class AppState {
     /// view 再 render trigger 時に disk + cache 共に新 state を保証する。
     /// name == nil → clearCoverImageName: true (自動に戻す)
     /// name != nil → coverImageName: name (手動指定)
+    /// 指定した画像を取り出せても画像として読めなければ `CoverRefreshError.noCoverImage` を投げ、
+    /// 今の表紙も DB の名前も変えない。
     @MainActor
     func setCoverImageName(
         _ name: String?,
@@ -2459,11 +2461,17 @@ final class AppState {
         // G50: 「自動に戻す」は形式に依らず thumbnail を作り直す。アーカイブ限定にしていたため、
         // 動画で場面を選んだあとに自動へ戻しても、ディスク上は選んだ場面のまま残っていた。
         let thumbDir = bundleURL.appending(path: "Thumbnails")
+        // The extraction itself can also throw `.noCoverImage` (a book without a cover); only unreadable data stops here.
+        var extracted = false
         do {
             let data = try await CoverRefresher.extractCoverData(sourceURL: sourceURL, preferredName: name)
+            extracted = true
             try CoverRefresher.regenerateFromImageData(
                 bookID: bookID, imageData: data, thumbnailsDirURL: thumbDir)
             Self.coverLogger.info("setCoverImageName: file written (pre-DB), bookID=\(bookID, privacy: .public)")
+        } catch CoverRefreshError.noCoverImage where extracted && name != nil {
+            Self.coverLogger.error("setCoverImageName: chosen image is not readable, bookID=\(bookID, privacy: .public)")
+            throw CoverRefreshError.noCoverImage
         } catch {
             Self.coverLogger.error("setCoverImageName: file write failed: \(error.localizedDescription)")
             // file write 失敗しても DB 更新は続行 (UI が古い image のままで残る、許容)
@@ -2604,7 +2612,9 @@ final class AppState {
             let data = try await CoverRefresher.extractCoverData(sourceURL: sourceURL, preferredName: preferredName)
             let bookDir = thumbDir.appendingPathComponent("\(book.id)")
             let thumbURL = bookDir.appendingPathComponent("thumbnail.jpg")
-            let resized = await CoverRefresher.resizeCoverDataOffMain(data, maxPixelSize: 1200)
+            guard let resized = await CoverRefresher.resizeCoverDataOffMain(data, maxPixelSize: 1200) else {
+                throw CoverRefreshError.noCoverImage
+            }
             // G21 followup Important #1 と同じクラスの保護: 抽出の await 中に別クライアント
             // （埋め込みリモートサーバ経由）が外部表紙をアップロードしていた場合、書き込み直前に
             // 再確認して上書きを防ぐ（LibraryServerCore.regenerateThumbnail と同じ理由）。

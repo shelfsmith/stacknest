@@ -36,7 +36,7 @@ struct CoverRefresherResizeTests {
 
     @Test func downsamplesLargeInput() throws {
         let big = try makeJPEG(width: 2000, height: 3000)
-        let resized = CoverImageResizer.resizeJPEG(big, maxPixelSize: 1200)
+        let resized = try #require(CoverImageResizer.resizeJPEG(big, maxPixelSize: 1200))
         let dims = dimensions(of: resized)
         #expect(dims != nil)
         #expect(dims!.0 <= 1200 && dims!.1 <= 1200)
@@ -45,14 +45,16 @@ struct CoverRefresherResizeTests {
 
     @Test func keepsSmallerInputIntact() throws {
         let small = try makeJPEG(width: 800, height: 1200)
-        let resized = CoverImageResizer.resizeJPEG(small, maxPixelSize: 1200)
-        let dims = dimensions(of: resized)
-        #expect(dims != nil)
-        #expect(max(dims!.0, dims!.1) <= 1200)
+        #expect(CoverImageResizer.resizeJPEG(small, maxPixelSize: 1200) == small)
     }
 
-    @Test func emptyInputReturnsEmpty() {
-        let resized = CoverImageResizer.resizeJPEG(Data(), maxPixelSize: 1200)
-        #expect(resized.isEmpty)
+    @Test func emptyInputReturnsNil() {
+        #expect(CoverImageResizer.resizeJPEG(Data(), maxPixelSize: 1200) == nil)
+    }
+
+    @Test func unreadableInputReturnsNil() async {
+        let text = Data("not an image".utf8)
+        #expect(CoverImageResizer.resizeJPEG(text, maxPixelSize: 1200) == nil)
+        #expect(await CoverRefresher.resizeCoverDataOffMain(text, maxPixelSize: 1200) == nil)
     }
 }

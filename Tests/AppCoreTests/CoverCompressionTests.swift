@@ -68,6 +68,41 @@ struct CoverCompressionTests {
         #expect(updated == 1)
     }
 
+    /// 読めない 1 冊は今の表紙のまま残り、前後の本は処理される。
+    @Test func keepsTheCoverOfAnUnreadableBookAndContinues() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cc_\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let bundle = dir.appendingPathComponent("lib.stacknest")
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        let db = try Database.openFile(at: bundle.appendingPathComponent("library.sqlite"), mode: .createOrReplace)
+        try db.migrate()
+
+        let image = try makeJPEG(width: 2000, height: 3000)
+        var thumbs: [URL] = []
+        for (i, source) in [image, Data("not an image".utf8), image].enumerated() {
+            let sourceURL = dir.appendingPathComponent("book\(i).jpg")
+            try source.write(to: sourceURL)
+            let id = try db.insertBookReturningID(BookRecord(
+                id: 0, title: "b\(i)", path: sourceURL.path, coverImageName: nil, dateAdded: Date()))
+            let thumb = bundle.appendingPathComponent("Thumbnails/\(id)/thumbnail.jpg")
+            try FileManager.default.createDirectory(
+                at: thumb.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try image.write(to: thumb)
+            thumbs.append(thumb)
+        }
+        var last = (0, 0)
+        let updated = try await CoverCompression.compressOversizedCovers(
+            db: db, bundleURL: bundle, progress: { last = ($0, $1) }, isCancelled: { false })
+
+        #expect(updated == 2)
+        #expect(last == (3, 3))
+        #expect(try Data(contentsOf: thumbs[1]) == image)
+        for i in [0, 2] {
+            let dims = try #require(dimensions(of: Data(contentsOf: thumbs[i])))
+            #expect(max(dims.0, dims.1) == 1200)
+        }
+    }
+
     /// 指定サイズの単色 JPEG Data を生成する helper（CoverRefresherResizeTests と同じ手法）。
     private func makeJPEG(width: Int, height: Int) throws -> Data {
         let ctx = CGContext(

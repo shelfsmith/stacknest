@@ -5,12 +5,13 @@ import ImageIO
 import UniformTypeIdentifiers
 
 /// B19 (Phase 2.5h): cover の JPEG Data を `maxPixelSize` で resize したものに変換する純粋関数。
-/// `maxPixelSize` 以下の入力はそのまま返す (品質維持)。空 Data は空のまま返す。
+/// `maxPixelSize` 以下の入力はそのまま返す (品質維持)。空・大きさを測れない・書き出せないデータは nil。
+/// 上限以下のものは大きさを測るだけで、全体のデコードはしない。
 public enum CoverImageResizer {
-    public static func resizeJPEG(_ data: Data, maxPixelSize: Int) -> Data {
+    public static func resizeJPEG(_ data: Data, maxPixelSize: Int) -> Data? {
         guard !data.isEmpty,
               let source = CGImageSourceCreateWithData(data as CFData, nil) else {
-            return data
+            return nil
         }
         // 既存 size 計測
         let opts: [CFString: Any] = [
@@ -19,7 +20,7 @@ public enum CoverImageResizer {
         guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, opts as CFDictionary) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int,
               let h = props[kCGImagePropertyPixelHeight] as? Int else {
-            return data  // 計測できない場合は無加工で返す
+            return nil  // 画像として読めない
         }
         if max(w, h) <= maxPixelSize {
             return data
@@ -31,11 +32,11 @@ public enum CoverImageResizer {
         ]
         let mutable = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(mutable, UTType.jpeg.identifier as CFString, 1, nil) else {
-            return data
+            return nil
         }
         CGImageDestinationAddImageFromSource(dest, source, 0, writeOpts as CFDictionary)
         guard CGImageDestinationFinalize(dest) else {
-            return data
+            return nil
         }
         return mutable as Data
     }

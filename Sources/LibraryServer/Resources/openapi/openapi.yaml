@@ -3227,7 +3227,7 @@ paths:
       description: |
         1 冊の表紙（サムネイル）を今のファイルから作り直す。中のページを表紙に選んでいればそのページから作る。
         外部の画像の表紙（`PUT …/cover-image` で差し替えたもの）は作り直さず、今の詳細をそのまま返す。
-        ファイルが無い・表紙を作れない形式・画像が 1 枚も無い本は 400。作り直したら `bookChanged` イベントを出す。
+        ファイルが無い・表紙を作れない形式・画像が 1 枚も無い・画像として読めない本は 400 で、今の表紙は変えない。作り直したら `bookChanged` イベントを出す。
         **edit 以上の tier が必要。** 施錠した書庫では書庫の鍵（`X-Library-Token`）が要る。
       tags: [Cover]
       operationId: regenerateCover
@@ -3256,7 +3256,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/BookDetailDTO'
         '400':
-          description: 本のファイルが無い・表紙を作れない形式・画像が無い
+          description: 本のファイルが無い・表紙を作れない形式・画像が無い・画像として読めない
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':

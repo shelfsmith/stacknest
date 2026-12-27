@@ -45,6 +45,26 @@ struct BookImporterTests {
         #expect(try db.fetchAllBooks().count == 0)
     }
 
+    @Test func unreadableImageFilesAreAddedWithoutACover() async throws {
+        let (importer, db, dir) = try makeImporter()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let image = dir.appendingPathComponent("text.jpg")
+        try Data("not an image".utf8).write(to: image)
+        let folder = dir.appendingPathComponent("folder")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("not an image".utf8).write(to: folder.appendingPathComponent("page.jpg"))
+
+        let r = await importer.add(urls: [image, folder], autoClassifyEnabled: false, thickThreshold: 100, preferEPUBTitle: false, userExtensions: [:])
+        #expect(r.addedIDs.count == 2)
+        #expect(r.failed.isEmpty)
+        #expect(r.coverFailures == [image, folder])
+        #expect(try db.fetchAllBooks().count == 2)
+        for id in r.addedIDs {
+            #expect(!FileManager.default.fileExists(
+                atPath: dir.appendingPathComponent("Thumbnails/\(id)/thumbnail.jpg").path))
+        }
+    }
+
     private static func onePixelPNG() -> Data {
         Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC")!
     }
