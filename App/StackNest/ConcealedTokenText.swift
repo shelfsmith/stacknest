@@ -6,15 +6,18 @@ import SwiftUI
 /// 表示中かどうかは保存しない。View が消えたとき・窓が閉じたとき・トークンが変わったときに伏せ直す。
 struct ConcealedTokenText: View {
     private let token: String
+    private let font: Font
     private let onMount: ((Binding<Bool>) -> Void)?
 
-    init(token: String) {
-        self.init(token: token, onMount: nil)
+    /// `font` はトークンの文字の書体。ボタンの文字は、周りの書体に従う。
+    init(token: String, font: Font = .caption.monospaced()) {
+        self.init(token: token, font: font, onMount: nil)
     }
 
     /// `onMount` は、載ったときに表示の状態を受け取る（試験用）。
-    init(token: String, onMount: ((Binding<Bool>) -> Void)?) {
+    init(token: String, font: Font = .caption.monospaced(), onMount: ((Binding<Bool>) -> Void)?) {
         self.token = token
+        self.font = font
         self.onMount = onMount
     }
 
@@ -25,13 +28,14 @@ struct ConcealedTokenText: View {
 
     var body: some View {
         // The state lives in the inner view, so a new identity discards it when the token changes.
-        RevealableTokenText(token: token, onMount: onMount)
+        RevealableTokenText(token: token, font: font, onMount: onMount)
             .id(token)
     }
 }
 
 private struct RevealableTokenText: View {
     let token: String
+    let font: Font
     let onMount: ((Binding<Bool>) -> Void)?
     @State private var isRevealed = false
     @State private var host = HostWindow()
@@ -45,7 +49,7 @@ private struct RevealableTokenText: View {
     var body: some View {
         HStack(spacing: 8) {
             tokenText
-                .font(.caption.monospaced())
+                .font(font)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .foregroundStyle(.secondary)

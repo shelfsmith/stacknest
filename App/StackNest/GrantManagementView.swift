@@ -80,7 +80,7 @@ struct GrantManagementSection: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .help(scopeHelp(grant.scope))
             }
-            ConcealedTokenText(token: grant.token)
+            ConcealedTokenText(token: grant.token, font: .system(.caption2, design: .monospaced))
                 .font(.caption)
             HStack(spacing: 12) {
                 Button("QR") { qrTarget = grant }
@@ -297,7 +297,7 @@ struct GrantQRSheet: View {
                                 .multilineTextAlignment(.center)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        ConcealedTokenText(token: grant.token)
+                        ConcealedTokenText(token: grant.token, font: .system(.caption2, design: .monospaced))
                             .font(.caption)
                         Text("iPhone のカメラで読み取ると Safari が開き自動でペアリングされます。")
                             .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
