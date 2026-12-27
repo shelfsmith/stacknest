@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import CryptoKit
 import Foundation
 import Security
 
@@ -158,6 +159,34 @@ public enum ServerPreferences {
     }
     public static func setAcceptsOnlyTailscalePeers(_ on: Bool, defaults: UserDefaults = .standard) {
         defaults.set(on, forKey: acceptsOnlyTailscalePeersKey)
+    }
+
+    // MARK: - 外部ビューアの開き直しの券の秘密
+
+    private static let viewerReopenSecretKey = "viewer_reopen_secret"
+    private static let viewerReopenSecretLength = 32
+
+    /// 券の秘密を読む。無ければ nil で、作らない。長さの違う値も無いものとみなす。
+    public static func viewerReopenSecretIfPresent(defaults: UserDefaults = .standard) -> Data? {
+        guard let secret = defaults.data(forKey: viewerReopenSecretKey),
+              secret.count == viewerReopenSecretLength else { return nil }
+        return secret
+    }
+
+    /// 券の秘密を返す。無ければ作って保存する。開き直しの設定をオンにしたときだけ呼ぶ
+    /// （券を作る・確かめるときは `viewerReopenSecretIfPresent` で読む）。
+    @discardableResult
+    public static func ensureViewerReopenSecret(defaults: UserDefaults = .standard) -> Data {
+        viewerReopenSecretIfPresent(defaults: defaults) ?? regenerateViewerReopenSecret(defaults: defaults)
+    }
+
+    /// 券の秘密を作り直して保存・返す。それまでの券はどれも通らなくなる。
+    @discardableResult
+    public static func regenerateViewerReopenSecret(defaults: UserDefaults = .standard) -> Data {
+        let secret = SymmetricKey(size: SymmetricKeySize(bitCount: viewerReopenSecretLength * 8))
+            .withUnsafeBytes { Data($0) }
+        defaults.set(secret, forKey: viewerReopenSecretKey)
+        return secret
     }
 
     // MARK: - 同梱 CLI パス（MCP の自動解決用）

@@ -42,6 +42,8 @@ public final class ViewerSettings {
     private let allowMultipleViewerWindowsKey = "viewerAllowMultipleWindows"
     /// G60: 「StackNest と読書位置を同期する（対応アプリのみ）」。
     private let syncsReadingPositionWithExternalViewerKey = "externalViewerSyncsReadingPosition"
+    /// 「外部ビューアからの開き直しを許可する」。
+    private let allowsReopenFromExternalViewerKey = "viewer_allows_reopen"
     private let loupeMagnificationKey = "viewerLoupeMagnification"
     private let loupeShapeKey = "viewerLoupeShape"
     private let loupeSizeKey = "viewerLoupeSize"
@@ -170,6 +172,15 @@ public final class ViewerSettings {
     public var syncsReadingPositionWithExternalViewer: Bool {
         didSet { defaults.set(syncsReadingPositionWithExternalViewer, forKey: syncsReadingPositionWithExternalViewerKey) }
     }
+
+    /// 外部ビューアが、前に渡した本の開き直しを頼めるか（app-global・既定 false）。
+    /// 参照ファイルで渡す仕組みを使うので、実際に受けるかは同期の設定も合わせた `acceptsViewerReopen` で見る。
+    public var allowsReopenFromExternalViewer: Bool {
+        didSet { defaults.set(allowsReopenFromExternalViewer, forKey: allowsReopenFromExternalViewerKey) }
+    }
+
+    /// 開き直しの頼みを受けるか。読書位置の同期がオフなら受けない。
+    public var acceptsViewerReopen: Bool { allowsReopenFromExternalViewer && syncsReadingPositionWithExternalViewer }
 
     /// G60 v3: 参照ファイルを渡してから、ビューアが本専用トークンを使ったかを確かめるまでの秒数の隠しキー
     /// （設定画面には出さない。`defaults write <bundle id> externalViewerUseCheckDelaySeconds -int 30` で変える）。
@@ -513,6 +524,8 @@ public final class ViewerSettings {
         self.allowMultipleViewerWindows = defaults.bool(forKey: allowMultipleViewerWindowsKey)
         // G60: キー不在で false（defaults.bool の既定と一致）。
         self.syncsReadingPositionWithExternalViewer = defaults.bool(forKey: syncsReadingPositionWithExternalViewerKey)
+        // キー不在で false（defaults.bool の既定と一致）。
+        self.allowsReopenFromExternalViewer = defaults.bool(forKey: allowsReopenFromExternalViewerKey)
         // G40: 保存値が範囲外／未知でも畳んで読む。キー不在なら既定。
         if defaults.object(forKey: loupeMagnificationKey) == nil {
             self.loupeMagnification = Double(LoupeMagnification.defaultValue)
