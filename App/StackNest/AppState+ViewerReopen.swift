@@ -5,7 +5,7 @@ import LibraryStore
 
 /// 外部ビューアの頼みで、前に渡した本を同じビューアへ渡し直す。
 extension AppState {
-    /// 確かめの順は、施錠 → 本と本の印 → 今のビューア → 用意 → 渡す。書庫が開いているかは呼び出し側が見る。
+    /// 確かめの順は、開き直しの設定 → 施錠 → 本と本の印 → 今のビューア → 用意 → 渡す。書庫が開いているかは呼び出し側が見る。
     ///
     /// 結果は返すだけで、画面には出さない。既読・最後に読んだ本・最近開いたライブラリ・お知らせも変えない。
     func reopenInExternalViewer(_ claim: ViewerReopenClaim) async -> ViewerReopenResult {
@@ -34,6 +34,7 @@ extension AppState {
 
     /// 頼みに応えてよいかを、今の状態で確かめる。用意の前と渡す直前の両方で使う（途中に中断は無い）。
     private func checkReopen(_ claim: ViewerReopenClaim) -> ReopenCheck {
+        guard viewerSettings.acceptsViewerReopen else { return .refused(.disabled) }
         // Before looking the book up: a locked library must not reveal which books it has.
         if let refusal = reopenLockRefusal() { return .refused(refusal) }
         let book: BookRow?

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 import Testing
 import Foundation
+import HTTPTypes
+import Hummingbird
+import Logging
+import NIOEmbedded
 import AppCore
 @testable import LibraryServer
 @testable import StackNest
@@ -283,6 +287,63 @@ struct ViewerReopenCoordinatorTests {
         ServerPreferences.regenerateViewerReopenSecret(defaults: defaults)
         #expect(endpoint.signer() != nil)
         #expect(endpoint.signer()?.claim(from: ticket) == nil)
+    }
+
+    /// 口の組み立てから道・券の確かめ・まとめ役までつながっている（口は開かず、要求を直に渡す）。
+    /// まとめ役はこの Mac の設定を読むだけなので、設定がオフなら `disabled`、オンなら `libraryNotOpen` になる。
+    @Test func requestsReachTheCoordinatorThroughTheLocalEndpoint() async throws {
+        let bag = TemporaryDefaultsBag()
+        let defaults = bag.make("viewer-reopen")
+        let controller = LocalControlController()
+        let config = LocalControlController.makeConfig(
+            port: 12345, mode: .viewerTokensOnly, viewerRelay: controller.viewerRelay, defaults: defaults)
+        let responder = controller.makeCore(config: config).buildRouter().buildResponder()
+        let unknown = ViewerReopenClaim(libraryUUID: UUID().uuidString, bookID: 1, bookStamp: "added:1",
+                                        viewerBundleIdentifier: "com.example.viewer")
+        let secret = ServerPreferences.ensureViewerReopenSecret(defaults: defaults)
+        let ticket = try #require(ViewerReopenTicketSigner(secret: secret).ticket(for: unknown))
+        let otherSecret = ServerPreferences.ensureViewerReopenSecret(defaults: bag.make("viewer-reopen-other"))
+        let otherTicket = try #require(ViewerReopenTicketSigner(secret: otherSecret).ticket(for: unknown))
+
+        func send(_ ticket: String, origin: String? = nil) async throws -> (status: Int, body: String) {
+            var headers: HTTPFields = [.authorization: "Bearer \(ticket)", .contentType: "application/json"]
+            if let origin { headers[.origin] = origin }
+            let request = Request(
+                head: HTTPRequest(method: .post, scheme: "http", authority: "127.0.0.1:12345",
+                                  path: "/api/v1/viewer/reopen", headerFields: headers),
+                body: RequestBody(buffer: ByteBuffer(string: #"{"version":1}"#)))
+            let context = LibraryRequestContext(
+                source: .init(channel: NIOAsyncTestingChannel(), logger: Logger(label: "viewer-reopen-test")))
+            do {
+                let response = try await responder.respond(to: request, context: context)
+                let writer = CollectingBodyWriter()
+                try await response.body.write(writer)
+                return (response.status.code, writer.text)
+            } catch let error as HTTPError {
+                // Refusals without a body are thrown; the application turns them into responses.
+                return (error.status.code, error.body ?? "")
+            }
+        }
+
+        let accepted = try await send(ticket)
+        let reachedTheCoordinator = (accepted.status == 403 && accepted.body == #"{"reason":"disabled"}"#)
+            || (accepted.status == 409 && accepted.body == #"{"reason":"libraryNotOpen"}"#)
+        #expect(reachedTheCoordinator, "\(accepted.status) \(accepted.body)")
+
+        let refused = try await send(otherTicket)
+        #expect(refused.status == 401)
+        #expect(refused.body == #"{"reason":"invalidTicket"}"#)
+
+        let fromBrowser = try await send(ticket, origin: "http://127.0.0.1:12345")
+        #expect(fromBrowser.status == 403)
+        #expect(fromBrowser.body.isEmpty)
+    }
+
+    /// 応答の本文を文字列に集める。
+    private final class CollectingBodyWriter: ResponseBodyWriter {
+        private(set) var text = ""
+        func write(_ buffer: ByteBuffer) async throws { text += String(buffer: buffer) }
+        func finish(_ trailingHeaders: HTTPFields?) async throws {}
     }
 
     /// 開き直しの入口は 127.0.0.1 の口だけで、アプリは URL スキームを登録しない。

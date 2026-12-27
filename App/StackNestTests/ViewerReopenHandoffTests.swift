@@ -182,17 +182,19 @@ extension ExternalViewerSyncWiringTests {
         // MARK: - 断り
 
         enum Refusal: CaseIterable, Sendable {
+            case turnedOff, turnedOffWhileCounting
             case libraryClosed, otherLibrary, databaseClosed, databaseClosedWhileCounting
             case locked, passwordChanged, lockedWhileCounting
             case missingBook, otherStamp, bookRemovedWhileCounting, bookReplacedWhileCounting
             case otherViewer, viewerChangedWhileCounting, viewerWithoutBundleID, viewerWithoutSupport, viewerAppMissing, builtInViewer, epub, unreadableAsPages
             case pageCountFails, endpointStopped, endpointStoppedWhileCounting, referenceNotWritten, launchFails
             // 2 つ重なったときは、先に確かめる方の結果になる。
-            case lockedAndMissing, otherStampAndOtherViewer, otherViewerAndPageCountFails
+            case turnedOffAndLocked, lockedAndMissing, otherStampAndOtherViewer, otherViewerAndPageCountFails
             case lockedAndBookRemovedWhileCounting, lockedAndPageCountFailsWhileCounting
 
             var expected: ViewerReopenResult {
                 switch self {
+                case .turnedOff, .turnedOffWhileCounting, .turnedOffAndLocked: .disabled
                 case .libraryClosed, .otherLibrary, .databaseClosed, .databaseClosedWhileCounting: .libraryNotOpen
                 case .locked, .passwordChanged, .lockedWhileCounting, .lockedAndMissing,
                      .lockedAndBookRemovedWhileCounting, .lockedAndPageCountFailsWhileCounting: .libraryLocked
@@ -211,6 +213,12 @@ extension ExternalViewerSyncWiringTests {
             let f = try Fixture(); defer { f.tearDown() }
             var claim = f.claim()
             switch refusal {
+            case .turnedOff: f.env.settings.allowsReopenFromExternalViewer = false
+            case .turnedOffWhileCounting:
+                f.whileCounting = { [unowned f] in f.env.settings.allowsReopenFromExternalViewer = false }
+            case .turnedOffAndLocked:
+                f.env.settings.allowsReopenFromExternalViewer = false
+                try f.lock("H1")
             case .libraryClosed: AppState.activeInstances.remove(f.state)
             case .otherLibrary:
                 claim = ViewerReopenClaim(libraryUUID: UUID().uuidString, bookID: 1, bookStamp: "added:100",
@@ -345,6 +353,7 @@ extension ExternalViewerSyncWiringTests {
             let twin = AppState(bundleURL: f.env.base.appendingPathComponent("twin.stacknest"))
             twin.database = db
             twin.librarySettings = try LibrarySettings(database: db)
+            twin.viewerSettings = f.env.settings
             AppState.activeInstances.add(twin)
             defer { AppState.activeInstances.remove(twin) }
             ServedLibraryPublisher.republish()
