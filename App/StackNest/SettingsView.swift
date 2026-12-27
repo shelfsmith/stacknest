@@ -40,6 +40,8 @@ struct SettingsView: View {
     @State private var localControlRefresh = UUID()
     /// G60 v3: 「外部ビューア」の節の状態の行（`refreshViewerSupportLine` が入れる。nil なら出さない）。
     @State private var viewerSupportLine: String?
+    /// 「これまでの券を無効にする…」の確認を出しているか。
+    @State private var confirmsTicketInvalidation = false
     /// G64: 足した拡張子（「拡張子」の行とシート・種類ごとの行の説明）。
     @State private var extensionsModel = UserExtensionSettingsModel()
     @State private var showExtensionsSheet = false
@@ -292,6 +294,7 @@ struct SettingsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    viewerReopenRows
                 }
 
                 Section("リモートキャッシュ") {
@@ -407,6 +410,36 @@ struct SettingsView: View {
         .sheet(isPresented: $showExtensionsSheet) {
             UserExtensionsSheet(model: extensionsModel)
         }
+    }
+
+    /// 外部ビューアからの開き直しの設定。上の「StackNest と読書位置を同期する」に従うので字下げし、同期がオフなら淡色にする。
+    /// 行は出し入れしない（出し入れすると窓の高さを測り直す必要がある）。
+    @ViewBuilder
+    private var viewerReopenRows: some View {
+        let reopen = ViewerReopenSetting(settings: settings, defaults: .standard)
+        Group {
+            Toggle("外部ビューアからの開き直しを許可する", isOn: Binding(
+                get: { settings.allowsReopenFromExternalViewer },
+                set: { reopen.setAllowed($0) }))
+            Text("ビューアの履歴などから、前に渡した本を開き直せるようにします。開いていて解錠済みの、この Mac のライブラリの本だけが対象です。オフにしている間は断りますが、オンに戻すと、前に渡した本もまた開き直せます。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                // .disabled() doesn't dim text.
+                .opacity(reopen.canChangeAllowed ? 1.0 : 0.5)
+            Button("これまでの券を無効にする…") { confirmsTicketInvalidation = true }
+                .controlSize(.small)
+                .disabled(!reopen.canInvalidateTickets)
+                .confirmationDialog("前に渡した本を開き直せないようにしますか？", isPresented: $confirmsTicketInvalidation,
+                                    titleVisibility: .visible) {
+                    Button("無効にする", role: .destructive) { reopen.invalidateTickets() }
+                    Button("キャンセル", role: .cancel) {}
+                        .keyboardShortcut(.defaultAction)
+                } message: {
+                    Text("これまでに渡した本は、StackNest から一度開き直すまで、ビューアから開き直せなくなります。")
+                }
+        }
+        .padding(.leading, 20)
+        .disabled(!reopen.canChangeAllowed)
     }
 
     /// G60 v3: 画像の本の外部ビューアの対応の状態を計算し直す（Info.plist と確認の記録を読む）。

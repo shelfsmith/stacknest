@@ -2166,6 +2166,26 @@
         }
       }
     },
+    "これまでの券を無効にする…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Invalidate Existing Tickets…"
+          }
+        }
+      }
+    },
+    "これまでに渡した本は、StackNest から一度開き直すまで、ビューアから開き直せなくなります。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Books that StackNest handed over earlier can't be reopened from the viewer until you open them again from StackNest."
+          }
+        }
+      }
+    },
     "このキーは「%@」に使用中です" : {
       "localizations" : {
         "en" : {
@@ -3981,6 +4001,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Enter the current password to change the password"
+          }
+        }
+      }
+    },
+    "ビューアの履歴などから、前に渡した本を開き直せるようにします。開いていて解錠済みの、この Mac のライブラリの本だけが対象です。オフにしている間は断りますが、オンに戻すと、前に渡した本もまた開き直せます。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lets you reopen books that StackNest handed over earlier, for example from the viewer's history. Only books in libraries on this Mac that are open and unlocked can be reopened. While this is off, StackNest refuses to reopen books, but once you turn it back on, books it handed over earlier can be reopened again."
           }
         }
       }
@@ -6445,6 +6475,16 @@
         }
       }
     },
+    "前に渡した本を開き直せないようにしますか？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop viewers from reopening earlier books?"
+          }
+        }
+      }
+    },
     "前" : {
       "localizations" : {
         "en" : {
@@ -6995,6 +7035,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "External viewers haven't loaded %lld books."
+          }
+        }
+      }
+    },
+    "外部ビューアからの開き直しを許可する" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow External Viewers to Reopen Books"
           }
         }
       }
@@ -8479,6 +8529,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Unlimited"
+          }
+        }
+      }
+    },
+    "無効にする" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Invalidate"
           }
         }
       }

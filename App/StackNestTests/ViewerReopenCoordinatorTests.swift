@@ -285,6 +285,12 @@ struct ViewerReopenCoordinatorTests {
         #expect(endpoint.signer()?.claim(from: ticket) == nil)
     }
 
+    /// 開き直しの入口は 127.0.0.1 の口だけで、アプリは URL スキームを登録しない。
+    @Test func noURLSchemeIsRegistered() {
+        #expect(Bundle.main.bundleIdentifier == "app.shelfsmith.stacknest", "アプリの Info.plist を見ている")
+        #expect(Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") == nil)
+    }
+
     private func hasReopenRoute(_ core: LibraryServerCore) -> Bool {
         core.buildRouter().routes.contains { $0.method == .post && $0.path.description == "/api/v1/viewer/reopen" }
     }
