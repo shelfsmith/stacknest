@@ -7,7 +7,7 @@ import Foundation
 @Suite("G65: openapi.yaml の各操作の欠け")
 struct OpenAPICompletenessTests {
     static let tiers: Set<String> = ["none", "read", "edit", "admin", "relay"]
-    static let responseNames: Set<String> = ["Unauthorized", "Forbidden", "LibraryLocked", "ForbiddenOrLocked", "NotFound", "LibraryUnavailable",
+    static let responseNames: Set<String> = ["Unauthorized", "Forbidden", "LibraryLocked", "ForbiddenOrLocked", "LockChangeRefused", "NotFound", "LibraryUnavailable",
                                               "LibraryUnavailableOrBusy"]
 
     /// 施錠を見る操作か（書庫の道で、`x-stacknest-lock: none` と書いていない）。
@@ -20,6 +20,13 @@ struct OpenAPICompletenessTests {
     @Test func everyOperationCarriesTheRequiredItems() throws {
         let problems = try Self.problems(in: OpenAPISpecReader.specText())
         #expect(problems.isEmpty, Comment(rawValue: "\n" + problems.joined(separator: "\n")))
+    }
+
+    /// 今のパスワードを照らす施錠の変更・解除だけが、パスワード違いも含む 403 を参照する。
+    @Test func onlyLockChangesDocumentTheWrongPasswordRefusal() throws {
+        let ops = try OpenAPISpecReader.operations(in: OpenAPISpecReader.specText())
+        let ids = ops.filter { $0.responses["403"] == "LockChangeRefused" }.compactMap { $0.fields["operationId"] }
+        #expect(Set(ids) == ["setLibraryLock", "clearLibraryLock"])
     }
 
     /// 欠けの一覧（空なら良い）。試験から悪い YAML も渡せるよう、文字列を取る。
@@ -57,11 +64,11 @@ struct OpenAPICompletenessTests {
                 problems.append("\(op.key): 401 に Unauthorized が無い")
             }
             let forbidden = op.responses["403"] ?? "-"
-            if ["edit", "admin", "relay"].contains(tier), !["Forbidden", "ForbiddenOrLocked"].contains(forbidden) {
+            if ["edit", "admin", "relay"].contains(tier), !["Forbidden", "ForbiddenOrLocked", "LockChangeRefused"].contains(forbidden) {
                 problems.append("\(op.key): 403 に Forbidden か ForbiddenOrLocked が無い")
             }
             let lockScoped = op.path.hasPrefix("/libraries/{lib}") || op.path.hasPrefix("/local/libraries/{uuid}")
-            if lockScoped, op.fields["x-stacknest-lock"] != "none", !["LibraryLocked", "ForbiddenOrLocked"].contains(forbidden) {
+            if lockScoped, op.fields["x-stacknest-lock"] != "none", !["LibraryLocked", "ForbiddenOrLocked", "LockChangeRefused"].contains(forbidden) {
                 problems.append("\(op.key): 403 に LibraryLocked か ForbiddenOrLocked が無い（施錠を見ないなら x-stacknest-lock: none）")
             }
             let lockChecked = Self.isLockChecked(op)

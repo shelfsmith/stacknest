@@ -2979,7 +2979,9 @@ public struct LibraryServerCore: Sendable {
         return try writeCover(cover, bookID: bookID, bundleURL: bundleURL, db: db)
     }
 
-    /// 表紙のファイルの目印。外部の表紙は atomic に書かれるので、同じ大きさの画像に入れ直しても変わる。
+    /// 表紙のファイルの目印。外部の表紙を入れ直したかを見分けるのに使う。
+    /// サーバの道（`PUT /cover-image`）は atomic に書くので、入れ直すと inode も変わる。
+    /// アプリは同じファイルに上書きするので inode は変わらず、更新時刻と大きさで見分ける。
     private struct CoverFileStamp: Equatable {
         let modified: Date?
         let size: Int?

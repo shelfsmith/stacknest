@@ -5,6 +5,7 @@ import Foundation
 import HTTPTypes
 import Hummingbird
 import HummingbirdTesting
+import Synchronization
 import LibraryServerAPI
 import AppCore
 @testable import LibraryServer
@@ -567,6 +568,46 @@ struct UnlockTests {
             let r = try await send(client, .post, "\(uuid)/unlock", #"{"password":"nope"}"#)
             #expect(r.status == .forbidden)
             #expect(r.headers[Self.refusal] == nil)
+        }
+    }
+
+    /// 本文の無い解除も、今のパスワードが送られていないものとして印を付ける。
+    @Test func removingALockWithoutABodyIsMarked() async throws {
+        let (fixture, app, uuid) = try makeAdminApp()
+        defer { fixture.cleanup() }
+        try await app.test(.router) { client in
+            let token = try await issueToken(client, uuid)
+            let r = try await client.execute(
+                uri: "/api/v1/libraries/\(uuid)/lock", method: .delete,
+                headers: [.authorization: "Bearer W", .init("X-Library-Token")!: token]) { $0 }
+            #expect(r.status == .forbidden)
+            #expect(r.headers[Self.refusal] == "password")
+            #expect(r.headers[Self.lockedMark] == nil)
+        }
+    }
+
+    /// 施錠の有無を読んだ直後に書庫が閉じたら、照らすパスワードが無いので印を付けない。
+    /// `library_settings` の読み取りは、施錠の門・施錠の有無・照合の順。2 つ目の実行中に閉じる。
+    @Test(arguments: [HTTPRequest.Method.post, .delete])
+    func aLibraryClosedBeforeTheCheckIsNotMarked(_ method: HTTPRequest.Method) async throws {
+        let (fixture, app, uuid) = try makeAdminApp()
+        defer { fixture.cleanup() }
+        try await app.test(.router) { client in
+            let token = try await issueToken(client, uuid)
+            let reads = Mutex(0)
+            let db = fixture.db
+            try db.write { conn in
+                conn.trace { event in
+                    guard "\(event)".contains("library_settings") else { return }
+                    if reads.withLock({ $0 += 1; return $0 }) == 2 { db.close() }
+                }
+            }
+            let r = try await send(client, method, "\(uuid)/lock", libraryToken: token,
+                                   #"{"password":"next","currentPassword":"nope"}"#)
+            #expect(reads.withLock { $0 } == 2)
+            #expect(r.status == .forbidden)
+            #expect(r.headers[Self.refusal] == nil)
+            #expect(r.headers[Self.lockedMark] == nil)
         }
     }
 }

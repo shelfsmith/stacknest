@@ -96,6 +96,23 @@ components:
           schema:
             type: string
             enum: ['1']
+    LockChangeRefused:
+      description: |
+        次のどれか。理由はヘッダで見分ける。
+        - 鍵の tier が足りない（または `info` の「ネットワーク」に書いた口の確かめに当たった）。下のヘッダはどちらも付かない。
+        - 施錠した書庫に書庫の鍵なしで来た。ヘッダ `X-Library-Locked: 1` が付く。
+        - 今のパスワード（`currentPassword`）が無い・違う。ヘッダ `X-StackNest-Refusal: password` が付く（0.18.5 以前のサーバは付けない）。
+      headers:
+        X-Library-Locked:
+          description: 施錠による拒否のとき `1`
+          schema:
+            type: string
+            enum: ['1']
+        X-StackNest-Refusal:
+          description: 今のパスワードが無い・違うとき `password`
+          schema:
+            type: string
+            enum: [password]
     NotFound:
       description: 書庫・本などが無い、または鍵の scope の外（在るか無いかを漏らさないため 403 ではなく 404）
     LibraryUnavailable:
@@ -1828,7 +1845,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/ForbiddenOrLocked'
+          $ref: '#/components/responses/LockChangeRefused'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -1877,7 +1894,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/ForbiddenOrLocked'
+          $ref: '#/components/responses/LockChangeRefused'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -3187,6 +3204,7 @@ paths:
         `setCoverImageName=true` のとき coverImageName を更新してサムネイルを再生成する。
         指定した画像から表紙を作れない（画像として読めない・ファイルが無い・作れない形式）ときは 400 で、名前・表紙・クロップ矩形のどれも変えない。
         表紙を作っている間に別のクライアントが外部の画像の表紙を入れたときは、そちらを残し、名前もクロップ矩形も変えずに今の詳細を 200 で返す。
+        自動の表紙に戻すとき（`coverImageName` が null）も、外部の画像の表紙を残したらクロップ矩形を変えない。
         `setCoverCropRect=true` のとき coverCropRect を更新する。
         **edit 以上の tier が必要。**
         `bookChanged` イベントを出す。

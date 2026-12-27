@@ -741,7 +741,8 @@ public struct RemoteLibraryClient: Sendable {
     /// body(JSON) を読む（`shelves/:id/books` の DELETE と同じ作法・
     /// `Sources/LibraryServer/LibraryServerCore.swift` の lock ルート参照）。nil のときは
     /// ボディ自体を送らない（サーバは空ボディを「現パスワード無し」として扱い、ロックが
-    /// 無い庫への旧クライアントの無ボディ DELETE と後方互換を保つ）。現パスワードの照合は解錠と同じ数で数え、
+    /// 無い庫への旧クライアントの無ボディ DELETE と後方互換を保つ）。誤り/未指定なら 403
+    /// （`RemoteClientError.wrongPassword`。0.18.5 以前のサーバでは `forbidden`）。現パスワードの照合は解錠と同じ数で数え、
     /// 試行が多すぎるときは 429（`RemoteClientError.server(429)`）。
     public func clearLock(currentPassword: String? = nil, libraryUUID: String, libraryToken: String?) async throws {
         let url = makeURL("libraries/\(libraryUUID)/lock")

@@ -121,6 +121,7 @@ test("unlockLibrary: パスワード違いの印のある 403 だけ wrongPasswo
     const cases = [
         [reply(403, { "X-StackNest-Refusal": "password" }), "wrongPassword"],
         [reply(403, { "X-StackNest-Refusal": "other" }), "refused"],
+        [reply(403, { "X-StackNest-Refusal": "password", "X-Library-Locked": "1" }), "refused"],
         [reply(400, { "X-StackNest-Refusal": "password" }), "refused"],
         [locked(), "refused"], [refused(), "refused"], [reply(400), "refused"],
         [reply(200, {}, "{}"), "refused"],

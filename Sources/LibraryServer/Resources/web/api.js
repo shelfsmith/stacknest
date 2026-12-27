@@ -344,7 +344,8 @@ export async function unlockLibrary(uuid, password) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ password }),
     });
-    if (res.status === 403 && res.headers?.get("X-StackNest-Refusal") === "password") return "wrongPassword";
+    // The lock mark wins, as in the app.
+    if (res.status === 403 && !isLockedResponse(res) && res.headers?.get("X-StackNest-Refusal") === "password") return "wrongPassword";
     if (res.status === 401 || res.status === 403 || res.status === 400) return "refused";
     if (!res.ok) {
         const err = new Error(`HTTP ${res.status}`);

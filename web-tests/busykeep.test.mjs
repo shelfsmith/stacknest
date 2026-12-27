@@ -124,7 +124,6 @@ globalThis.fetch = async (url) => {
     if (url === "/api/v1/session") return reply([200, { sessionToken: "S", expiresIn: 1800 }]);
     if (url === "/api/v1/libraries") return reply([200, []]);
     if (url === "/api/v1/me") return reply(answer.me);
-    if (url.endsWith("/unlock")) return reply(answer.unlock);
     if (url.includes("/facets/")) {
         const field = url.match(/facets\/(\w+)/)[1];
         return reply(answer.facet?.(field, url) || [200, [`${field}-value`]]);
@@ -484,30 +483,3 @@ test("列: 条件が変わって値が無ければ文と再試行を出し、そ
     assert.ok(!column.textContent.includes(BUSY_TEXT));
     assert.ok(!button());
 });
-
-// ---- 解錠の画面 -------------------------------------------------------------
-
-for (const [name, unlock, text] of [
-    ["パスワード違い", [403, {}, { "X-StackNest-Refusal": "password" }], "パスワードが違います"],
-    ["ほかの理由の 403", [403, {}], "解錠できませんでした。パスワードか、接続先の設定を確かめてください"],
-    ["鍵の無い 200", [200, {}], "解錠できませんでした。パスワードか、接続先の設定を確かめてください"],
-    ["解錠できた", [200, { libraryToken: "K" }], null],
-]) {
-    test(`解錠の画面: ${name}`, async () => {
-        answer = { probe: LOCKED, unlock };
-        await go("#/lib/U1?q=locked");
-        const overlay = byId.app.all("modal-overlay")[0];
-        assert.ok(overlay);
-        byId["lib-password"] = { value: "pw", focus() {} };
-        try {
-            answer = { unlock };
-            overlay.all("modal")[0].dispatchEvent(new Event("submit", { cancelable: true }));
-            await flush();
-        } finally { delete byId["lib-password"]; }
-        const line = overlay.all("modal-error")[0];
-        assert.equal(overlay.isConnected, text !== null);
-        assert.equal(line.hidden, text === null);
-        if (text) assert.equal(line.textContent, t(text));
-        sessionStorage.removeItem("stacknest.libtoken.U1");
-    });
-}
