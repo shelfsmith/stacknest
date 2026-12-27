@@ -49,6 +49,17 @@ struct ExternalViewerHandoff {
         try await BookContentFactory.make(for: book, userExtensions: ext).pageCount
     }
 
+    /// ローカルの本の参照ファイルに載せる、開き直しの券を作る。nil なら載せない。署名するのは `live` だけ。
+    var reopenTicket: (ViewerReopenClaim) -> String? = { _ in nil }
+
+    /// 開き直しを受ける設定で、秘密があるときだけ券を作る。秘密が無くても、ここでは作らない。
+    static func signedReopenTicket(for claim: ViewerReopenClaim, settings: ViewerSettings,
+                                   defaults: UserDefaults) -> String? {
+        guard settings.acceptsViewerReopen,
+              let secret = ServerPreferences.viewerReopenSecretIfPresent(defaults: defaults) else { return nil }
+        return ViewerReopenTicketSigner(secret: secret).ticket(for: claim)
+    }
+
     static var live: ExternalViewerHandoff {
         ExternalViewerHandoff(
             tokens: .shared,
@@ -65,7 +76,8 @@ struct ExternalViewerHandoff {
             confirmedViewers: .shared,
             startRelayPrefetch: { relayID, focus in
                 await LocalControlController.shared.viewerRelay.startPrefetch(relayID: relayID, focus: focus)
-            })
+            },
+            reopenTicket: { signedReopenTicket(for: $0, settings: .shared, defaults: .standard) })
     }
 
     enum Failure: Error, Equatable {
@@ -184,14 +196,15 @@ struct ExternalViewerHandoff {
         // （読めない参照ファイルを渡さず、呼び出し側がファイルで開く）。
         guard isLocalEndpointRunning() else { return .failure(.localEndpointNotRunning) }
         // 本の印に結び付ける（本の番号が使い回されても、別の本には効かない・Codex P1）。
+        let bookStamp = ViewerTokenRecord.bookStamp(dateAdded: book.dateAdded)
         let issued = tokens.issue(libraryUUID: libraryUUID, bookID: book.id,
-                                  bookStamp: ViewerTokenRecord.bookStamp(dateAdded: book.dateAdded), issuer: .localEndpoint,
+                                  bookStamp: bookStamp, issuer: .localEndpoint,
                                   lockCredential: lock, now: now())
         // ポートは参照ファイルを組む直前に読む（口がポート競合で取り直していても、その時点の値を使う。
         // `isLocalEndpointRunning` はバインド前から true なので、取り直しの最中に開くと古いポートを指しうる。
         // その場合は開き直せば直る＝許容）。
         guard let base = URL(string: "http://127.0.0.1:\(localPort())/") else { return .failure(.referenceNotWritten) }
-        let reference: StackNestBookReference
+        var reference: StackNestBookReference
         do {
             // G63 段 4: 部品の型は、読む側が断る値（ページ数の上限・鍵の文字など）では作れない。作れなければ渡さない
             // （書き出しの失敗と同じ扱い。呼び出し側は従来の開き方に戻す）。
@@ -206,6 +219,11 @@ struct ExternalViewerHandoff {
                 startPage: StackNestBookReference.clampedStartPage(startPage, pageCount: pageCount))
         } catch {
             return .failure(.referenceNotWritten)
+        }
+        // 開き直しの券。作れなくても、券なしで渡す。
+        if let viewerID = viewer.declaration.bundleIdentifier {
+            reference = reference.with(reopenTicketToken: reopenTicket(ViewerReopenClaim(
+                libraryUUID: libraryUUID, bookID: book.id, bookStamp: bookStamp, viewerBundleIdentifier: viewerID)))
         }
         // 確認は、127.0.0.1 の口と同じトークンの保存先を直接読む（HTTP を通さない・spec §5.7）。
         let tokens = self.tokens
@@ -476,6 +494,26 @@ struct ExternalViewerHandoff {
             }
         }
         return failures
+    }
+
+    /// 開き直しの頼みで用意した 1 冊を渡し、ビューアの起動の完了まで待つ。渡せなければ理由を返す。
+    /// `deliver` と違い、使われたかの確認は始めない。
+    func deliverReporting(_ item: PreparedHandoff, viewer: ReferenceViewer) async -> Failure? {
+        if let failure = item.recheck() { return failure }
+        let file: URL
+        do {
+            file = try references.write(item.reference, origin: item.origin,
+                                        libraryUUID: item.libraryUUID, bookID: item.bookID)
+        } catch {
+            return .referenceNotWritten
+        }
+        do {
+            try await HelperLauncher.launchReporting(file, viewer.appURL)
+            return nil
+        } catch {
+            // The reason is never shown for a reopen, and the system's message may name the file.
+            return .launchFailed("")
+        }
     }
 
     /// G60 v3: 渡してから一定時間後に確かめる（spec §5.7）。使われていなければ呼び出し側に知らせ、

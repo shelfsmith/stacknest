@@ -518,4 +518,30 @@ struct HelperLauncherTests {
         try declareReferenceSupport(folderViewer)
         #expect(HelperLauncher.referenceViewer(category: .folder, settings: settings)?.formatVersion == 1)
     }
+
+    // MARK: - 起動の完了を待つ
+
+    private struct OpenError: Error {}
+
+    @Test @MainActor func waitForCompletionReturnsWhenTheAppOpened() async throws {
+        try await HelperLauncher.waitForCompletion(timeout: .seconds(600)) { $0(nil) }
+    }
+
+    @Test @MainActor func waitForCompletionThrowsTheOpenError() async {
+        await #expect(throws: OpenError.self) {
+            try await HelperLauncher.waitForCompletion(timeout: .seconds(600)) { done in
+                DispatchQueue.global().async { done(OpenError()) }
+            }
+        }
+    }
+
+    /// 完了の知らせが来なければ、上限で失敗として戻る。後から来た知らせは無視する。
+    @Test @MainActor func waitForCompletionGivesUpAndIgnoresALateReport() async {
+        var report: (@Sendable ((any Error)?) -> Void)?
+        await #expect(throws: HelperLauncher.LaunchTimeout.self) {
+            try await HelperLauncher.waitForCompletion(timeout: .milliseconds(20)) { report = $0 }
+        }
+        report?(nil)
+        report?(OpenError())
+    }
 }

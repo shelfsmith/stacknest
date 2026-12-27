@@ -24,6 +24,55 @@ public enum HelperLauncher {
         }
     }
 
+    /// 1 つのファイルを `launchMany` と同じ設定で開き、起動の完了を待つ（`launch` と同じく試験の継ぎ目）。
+    /// 開けなければ、完了の知らせのエラーを投げる。30 秒たっても知らせが来なければ `LaunchTimeout` を投げる。
+    @MainActor
+    public static var launchReporting: (_ fileURL: URL, _ viewerURL: URL) async throws -> Void = { fileURL, viewerURL in
+        try await waitForCompletion(timeout: .seconds(30)) { done in
+            let config = NSWorkspace.OpenConfiguration()
+            NSWorkspace.shared.open([fileURL], withApplicationAt: viewerURL, configuration: config) { _, error in
+                done(error)
+            }
+        }
+    }
+
+    /// 起動の完了の知らせが、待つ上限までに来なかった。
+    struct LaunchTimeout: Error {}
+
+    /// `start` に渡した閉包が呼ばれるか `timeout` が過ぎるまで待つ。先に来た方だけを結果にし、後から来た方は無視する。
+    @MainActor
+    static func waitForCompletion(timeout: Duration,
+                                  _ start: (@escaping @Sendable ((any Error)?) -> Void) -> Void) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            let pending = PendingCompletion(continuation)
+            // Detached: the limit must not depend on the main actor being free.
+            let timer = Task.detached {
+                guard (try? await Task.sleep(for: timeout)) != nil else { return }
+                pending.finish(LaunchTimeout())
+            }
+            start { error in
+                timer.cancel()
+                pending.finish(error)
+            }
+        }
+    }
+
+    /// 1 回だけ再開する継続。
+    private final class PendingCompletion: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Void, any Error>?
+
+        init(_ continuation: CheckedContinuation<Void, any Error>) { self.continuation = continuation }
+
+        func finish(_ error: (any Error)?) {
+            let waiting = lock.withLock {
+                defer { continuation = nil }
+                return continuation
+            }
+            if let error { waiting?.resume(throwing: error) } else { waiting?.resume() }
+        }
+    }
+
     /// Opens `book.path` using the user-configured external viewer.
     /// path から `BookCategory.classify` で category を判定し、
     /// `settings.resolvedViewerPath(forPath:category:)` (= EPUB は専用指定 → default fallback、

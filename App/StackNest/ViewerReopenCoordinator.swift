@@ -57,9 +57,12 @@ final class ViewerReopenCoordinator {
         return await reply(for: claim)
     }
 
-    /// `shared` が使う入口。本を渡す処理はまだ無く、いつも `libraryNotOpen` を返す。
+    /// `shared` が使う入口。開いている書庫を UUID で探し、その窓に本を渡し直させる。
     static func reopen(_ claim: ViewerReopenClaim) async -> ViewerReopenResult {
-        .libraryNotOpen
+        guard let state = AppState.activeInstances.allObjects.first(where: {
+            !$0.isClosing && $0.librarySettings?.libraryUUID == claim.libraryUUID
+        }) else { return .libraryNotOpen }
+        return await state.reopenInExternalViewer(claim)
     }
 
     // MARK: - 回数

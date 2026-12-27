@@ -1014,7 +1014,7 @@ struct ExternalViewerSyncWiringTests {
         return (s, fallbacks)
     }
 
-    private func remoteBook(id: Int, filename: String, lastPage: Int) -> BookListItemDTO {
+    func remoteBook(id: Int, filename: String, lastPage: Int) -> BookListItemDTO {
         BookListItemDTO(
             id: id, title: "本の題名", author: nil, series: nil, volume: nil,
             rating: 0, unseen: true, bookType: 0, pages: 20, lastPage: lastPage,
@@ -1030,7 +1030,7 @@ struct ExternalViewerSyncWiringTests {
             coverImageName: nil, coverCropRectJSON: nil, pageDirection: nil)
     }
 
-    private func archiveManifest() -> ManifestDTO {
+    func archiveManifest() -> ManifestDTO {
         ManifestDTO(pageCount: 20, direction: "ltr", format: "archive", etag: "e")
     }
 

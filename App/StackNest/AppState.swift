@@ -1824,38 +1824,43 @@ final class AppState {
     }
 
     /// 施錠の値を読めなかった（窓を閉じた・DB の失敗）ときの印。どの検証済みの値とも一致しないので、渡す前の確かめで
-    /// 「施錠している」になる（`prepareHandOffToExternalViewer`）。
+    /// 「施錠している」になる（`prepareLocalHandoff`）。
     static let unreadableLockCredential = "\u{0}unreadable-lock-credential"
+
+    /// 渡す前に照らす施錠の値。施錠していなければ nil、読めなければ `unreadableLockCredential`。
+    ///
+    /// ロックの世代は、127.0.0.1 の口が照合に使うのと同じ DB の値（`lock_password_hash`。口は
+    /// `ServedLibrary.readLockCredential()`／`lockCredentialOrUnavailable()` で読む）から、発行の直前に読む。メモリ上の
+    /// `LibrarySettings.lockPasswordHash` と食い違うと、施錠庫の本が毎回 403 になる。
+    /// 窓を閉じた後・DB が閉じているとき・読めなかったときは「施錠していない」に倒さない（倒すと、施錠に結び付かない鍵を
+    /// 出し、渡す直前の確かめ直しも通ってしまう）。どの検証済みの値とも一致しない印を返し、「施錠している」として断らせる。
+    private func handoffLockCredential() -> String? {
+        guard !isClosing, let database else { return Self.unreadableLockCredential }
+        do {
+            return try database.getLibrarySettingRequiringOpen(key: "lock_password_hash")
+        } catch {
+            return Self.unreadableLockCredential
+        }
+    }
+
+    /// 渡す前に見る施錠の状態。`open` は、施錠していないか、この窓が今のパスワードで解錠している。
+    enum HandoffLockState { case open, locked, unreadable }
+
+    func handoffLockState() -> HandoffLockState {
+        switch handoffLockCredential() {
+        case nil: .open
+        case Self.unreadableLockCredential?: .unreadable
+        case let current?: current == verifiedHash ? .open : .locked
+        }
+    }
 
     /// G60: 1 冊を参照ファイルで渡す用意をする（渡すのは `openInExternalViewerSyncing` がまとめて）。開く位置は保存済みの読書位置。
     /// `handoff` はユーザーの選択 1 回の印、`position` はその選択の中の順（「読み込んでいません」のお知らせをまとめるため）。
     private func prepareHandOffToExternalViewer(_ book: BookRow, viewer: ReferenceViewer, handoff: UUID, position: Int,
                                                 userExtensions: UserExtensionMap = UserExtensionStore.shared.snapshot)
         async -> Result<ExternalViewerHandoff.PreparedHandoff, ExternalViewerHandoff.Failure> {
-        guard let settings = librarySettings else { return .failure(.tokenUnavailable) }
-        let startPage = (try? database?.loadViewerState(bookID: book.id))?.lastPage ?? 0
-        // ロックの世代は、127.0.0.1 の口が照合に使うのと同じ DB の値（`lock_password_hash`。口は G62 から
-        // `ServedLibrary.readLockCredential()`／`lockCredentialOrUnavailable()` で読む）から、発行の直前に読む。メモリ上の `LibrarySettings.lockPasswordHash` と食い違うと、施錠庫の本が毎回 403 になる。
-        // 窓を閉じた後・読めなかったときは「施錠していない」に倒さない（2 回目のレビュー M-C: 閉じた後は `try?` が nil を返し、
-        // 施錠に結び付かない鍵を出し、渡す直前の確かめ直しも素通りした）。どの検証済みの値とも一致しない印を返し、
-        // 「施錠している」として断らせる。
-        let lockCredential: () -> String? = { [weak self] in
-            guard let self, !self.isClosing, let database = self.database else { return Self.unreadableLockCredential }
-            do {
-                return try database.getLibrarySetting(key: "lock_password_hash")
-            } catch {
-                return Self.unreadableLockCredential
-            }
-        }
-        return await viewerHandoff.prepareLocal(
-            book: book,
-            libraryUUID: settings.ensureLibraryUUID(),
-            viewer: viewer,
-            lockCredential: lockCredential,
-            verifiedLockHash: { [weak self] in self?.verifiedHash },
-            startPage: startPage,
-            direction: book.pageDirection ?? viewerSettings.pageDirection,
-            userExtensions: userExtensions,
+        await prepareLocalHandoff(
+            book, viewer: viewer, userExtensions: userExtensions,
             onNotUsed: { [weak self] name in
                 self?.presentViewerDidNotLoad(book, viewerName: name, handoff: handoff, position: position)
             },
@@ -1865,6 +1870,52 @@ final class AppState {
                 guard let self, !self.isClosing else { return false }
                 return !self.settledViewerDidNotLoadBookIDs(handoff: handoff).contains(book.id)
             })
+    }
+
+    /// 1 冊を参照ファイルで渡す用意（いつもの受け渡しと、外部ビューアの頼みによる渡し直しで共用）。
+    private func prepareLocalHandoff(_ book: BookRow, viewer: ReferenceViewer, userExtensions: UserExtensionMap,
+                                     onNotUsed: @escaping @MainActor @Sendable (_ viewerName: String) -> Void = { _ in },
+                                     onUsed: @escaping @MainActor @Sendable () -> Void = {},
+                                     keepsChecking: @escaping @MainActor () -> Bool = { true })
+        async -> Result<ExternalViewerHandoff.PreparedHandoff, ExternalViewerHandoff.Failure> {
+        guard let settings = librarySettings else { return .failure(.tokenUnavailable) }
+        let startPage = (try? database?.loadViewerState(bookID: book.id))?.lastPage ?? 0
+        return await viewerHandoff.prepareLocal(
+            book: book,
+            libraryUUID: settings.ensureLibraryUUID(),
+            viewer: viewer,
+            lockCredential: { [weak self] in
+                guard let self else { return Self.unreadableLockCredential }
+                return self.handoffLockCredential()
+            },
+            verifiedLockHash: { [weak self] in self?.verifiedHash },
+            startPage: startPage,
+            direction: book.pageDirection ?? viewerSettings.pageDirection,
+            userExtensions: userExtensions,
+            onNotUsed: onNotUsed,
+            onUsed: onUsed,
+            keepsChecking: keepsChecking)
+    }
+
+    // MARK: - 外部ビューアの頼みによる渡し直し（手順は `AppState+ViewerReopen.swift`）
+
+    /// 渡し直す先。今の設定で、この本を参照ファイルで渡す外部ビューア。参照ファイルで渡さない本なら nil。
+    func reopenViewer(for book: BookRow) async -> ReferenceViewer? {
+        guard let viewer = referenceViewer(for: book),
+              await servesPagesByReference(book, userExtensions: userExtensions()) else { return nil }
+        return viewer
+    }
+
+    /// 渡し直す用意。使われたかの確認は始めないので、その知らせは受けない。
+    func prepareReopenHandoff(_ book: BookRow, viewer: ReferenceViewer) async
+        -> Result<ExternalViewerHandoff.PreparedHandoff, ExternalViewerHandoff.Failure> {
+        await prepareLocalHandoff(book, viewer: viewer, userExtensions: userExtensions())
+    }
+
+    /// 用意した本を渡し、ビューアの起動の完了まで待つ。
+    func deliverReopened(_ item: ExternalViewerHandoff.PreparedHandoff, viewer: ReferenceViewer) async
+        -> ExternalViewerHandoff.Failure? {
+        await viewerHandoff.deliverReporting(item, viewer: viewer)
     }
 
     /// G60 v3: 出している「読み込んでいません」のお知らせ: ボタンの id（`watchNotice` は監視フォルダなどと共用なので、
