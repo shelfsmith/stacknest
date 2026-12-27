@@ -69,6 +69,32 @@ struct StartupRestoreTrackerTests {
         #expect(!t.isRestoring)
     }
 
+    /// 窓の復元が、起動の始まりの知らせより先に終わることもある。
+    @Test func libraryOpenedBeforeBeginIsNotAwaited() {
+        let t = makeTracker()
+        t.settled(a)
+        #expect(!t.isRestoring)
+        t.begin()
+        #expect(t.isRestoring)
+        t.expect([a])
+        #expect(!t.isRestoring)
+    }
+
+    /// 終わった後に開いたライブラリは覚えない（次の `begin`・`expect` で、開き終わった扱いにならない）。
+    @Test(arguments: [true, false])
+    func settlingAfterTheEndChangesNothing(endsByLimit: Bool) {
+        let t = makeTracker()
+        t.begin()
+        t.expect(endsByLimit ? [a] : [])
+        if endsByLimit { clock.advance(by: .seconds(20)) }
+        #expect(!t.isRestoring)
+        t.settled(b)
+        #expect(!t.isRestoring)
+        t.begin()
+        t.expect([b])
+        #expect(t.isRestoring)
+    }
+
     @Test(arguments: [true, false])
     func endsAfterTheLimit(expects: Bool) {
         let t = makeTracker()
@@ -80,13 +106,14 @@ struct StartupRestoreTrackerTests {
         #expect(!t.isRestoring)
     }
 
-    @Test func trailingSlashDoesNotMatter() throws {
+    @Test(arguments: ["/lib/A.stacknest/", "/lib/./A.stacknest", "/lib/x/../A.stacknest"])
+    func differentSpellingsOfTheSamePathMatch(path: String) throws {
         let t = makeTracker()
-        let plain = try #require(URL(string: "file:///lib/A.stacknest"))
-        let slashed = try #require(URL(string: "file:///lib/A.stacknest/"))
+        let other = try #require(URL(string: "file://" + path))
         t.begin()
-        t.expect([slashed])
-        t.settled(plain)
+        t.expect([other])
+        #expect(t.isRestoring)
+        t.settled(a)
         #expect(!t.isRestoring)
     }
 }

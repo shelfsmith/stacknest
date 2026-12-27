@@ -95,6 +95,12 @@ final class ViewerReopenCoordinator {
         let id = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
+                guard inFlight[claim] != nil else {
+                    // Never drop the continuation, even if the record is unexpectedly gone.
+                    assertionFailure("no reopen in progress for this request")
+                    continuation.resume(returning: .preparing)
+                    return
+                }
                 let limit = replyLimit
                 let timeout = Task {
                     guard (try? await Task.sleep(for: limit)) != nil else { return }

@@ -14,7 +14,7 @@ public final class StartupRestoreTracker {
     private var startedAt: ContinuousClock.Instant?
     /// 復元する予定のライブラリのパス。予定がまだ決まっていなければ nil。
     private var expected: Set<String>?
-    /// 開く試みが終わったライブラリのパス。OS が窓を先に復元すると、予定が決まる前に終わることがある。
+    /// 開く試みが終わったライブラリのパス。OS が窓を先に復元すると、予定が決まる前や `begin()` の前に終わることがある。
     private var finished: Set<String> = []
 
     public init(limit: Duration = .seconds(20), now: @escaping () -> ContinuousClock.Instant = { .now }) {
@@ -30,8 +30,8 @@ public final class StartupRestoreTracker {
 
     /// そのライブラリを開く試みが終わった（開けた・開けなかった・取りやめた）。
     public func settled(_ url: URL) {
-        // Nothing to record once the restore is over.
-        guard isRestoring else { return }
+        // Nothing to record once the restore is over. A library may also settle before `begin()`: keep that one.
+        guard startedAt == nil || isRestoring else { return }
         finished.insert(Self.key(url))
     }
 

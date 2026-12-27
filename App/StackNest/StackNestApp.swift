@@ -848,8 +848,6 @@ struct LibraryWindowContainer: View {
 
     private func openBundleIfNeeded() async {
         guard let bundleURL = bundleURL else { return }
-        // 開けた・開けなかった・取りやめた のどの出口でも、起動時の復元の待ちから外す。
-        defer { StartupRestoreTracker.shared.settled(bundleURL) }
 
         // Check if this URL is already open in another window
         if !OpenLibraryRegistry.shared.register(bundleURL) {
@@ -859,6 +857,9 @@ struct LibraryWindowContainer: View {
             return
         }
         ownership.didRegister()
+        // 開けた・開けなかった・取りやめた のどの出口でも、起動時の復元の待ちから外す。
+        // 上の重複の出口では外さない（登録した側の窓が、まだ開いている途中かもしれない）。
+        defer { StartupRestoreTracker.shared.settled(bundleURL) }
 
         // Phase 2.6d: cross-Mac lock. Acquire before opening the SQLite DB.
         switch LibraryOpenLockManager.shared.acquire(bundleURL: bundleURL) {

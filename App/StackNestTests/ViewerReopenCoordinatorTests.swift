@@ -211,6 +211,43 @@ struct ViewerReopenCoordinatorTests {
         #expect(c.inFlightCountForTesting == 0)
     }
 
+    /// 相乗りした側だけが取り消されても、始めた側は結果を受け取る。
+    @Test func cancelledJoinerDoesNotAffectTheFirstRequest() async throws {
+        let f = Fixture(open: false)
+        let c = f.coordinator()
+        let first = Task { await c.handle(claim()) }
+        try await waitUntil("the first request waits") { c.waitingCountForTesting == 1 && f.started.count == 1 }
+        let joiner = Task { await c.handle(claim()) }
+        try await waitUntil("the joiner waits") { c.waitingCountForTesting == 2 }
+
+        joiner.cancel()
+        #expect(await joiner.value == .preparing)
+        #expect(c.waitingCountForTesting == 1)
+
+        f.open()
+        #expect(await first.value == .handedOver)
+        #expect(f.started == [1])
+        #expect(c.inFlightCountForTesting == 0)
+    }
+
+    /// すでに取り消された要求も待ちを残さず、始めた `reopen` は最後まで走る。
+    @Test func alreadyCancelledRequestLeavesNoWaiter() async throws {
+        let f = Fixture(open: false)
+        let c = f.coordinator()
+        let request = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await c.handle(claim())
+        }
+        #expect(await request.value == .preparing)
+        #expect(c.waitingCountForTesting == 0)
+        #expect(c.inFlightCountForTesting == 1)
+
+        f.open()
+        try await waitUntil("the record is removed") { c.inFlightCountForTesting == 0 }
+        #expect(f.finished == [1])
+        #expect(!f.sawCancellation)
+    }
+
     // MARK: - 口のつなぎ
 
     /// 127.0.0.1 の口は、どちらの形でも道を持つ。
