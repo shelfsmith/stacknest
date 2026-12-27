@@ -5,7 +5,10 @@ public enum RemoteClientError: Error, Equatable, Sendable {
     case offline
     case timeout
     case unauthorized     // 401
-    case forbidden        // 403（権限不足 / 誤パスワード）
+    case forbidden        // 403（権限不足・接続先の設定など、下のどれでもないもの）
+    /// 403 のうち、送ったパスワードが違ったもの（施錠の変更・解除では、今のパスワードを送っていないときも）。
+    /// 0.18.5 以前のサーバは印を付けないので、パスワード違いでも `forbidden` になる。
+    case wrongPassword
     case notFound         // 404
     case badRequest(String?)  // 400（サーバの詳細文言つき。例: 監視フォルダの不正パス）
     case server(Int)
@@ -44,13 +47,19 @@ extension RemoteClientError {
     /// G25d: サーバが施錠ゲートで拒否したことを示すヘッダ。
     public static let libraryLockedHeader = "X-Library-Locked"
 
-    /// 403 応答を、ヘッダの印と本文の `code` を見て `libraryLocked`・`forbiddenWithReason`・`forbidden` に振り分ける。
+    /// 403 で断った理由を示すヘッダ。値が `password` ならパスワード違い（ほかの値は今のところ無い）。
+    public static let refusalHeader = "X-StackNest-Refusal"
+
+    /// 403 応答を、ヘッダの印と本文の `code` を見て `libraryLocked`・`wrongPassword`・`forbiddenWithReason`・`forbidden` に振り分ける。
     /// - Parameters:
     ///   - headers: 応答ヘッダ（キーの大文字小文字は問わない）。施錠ゲートの印は本文より先に見る。
     ///   - body: 応答の本文（`{"error":{"message","code"}}`）。code と message がそろうときだけ使う。
     public static func forbidden(headers: [String: String], body: Data? = nil) -> RemoteClientError {
-        let flagged = headers.first { $0.key.caseInsensitiveCompare(libraryLockedHeader) == .orderedSame }?.value
-        if flagged == "1" { return .libraryLocked }
+        func value(_ name: String) -> String? {
+            headers.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
+        }
+        if value(libraryLockedHeader) == "1" { return .libraryLocked }
+        if value(refusalHeader) == "password" { return .wrongPassword }
         if let body, let decoded = try? JSONDecoder().decode(CodedBody.self, from: body),
            let code = decoded.error.code, !code.isEmpty,
            let message = decoded.error.message, !message.isEmpty {

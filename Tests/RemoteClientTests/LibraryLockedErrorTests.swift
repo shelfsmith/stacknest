@@ -50,4 +50,18 @@ struct LibraryLockedErrorTests {
         let body = Data(#"{"error":{"message":"m","code":"path_operations_disabled"}}"#.utf8)
         #expect(RemoteClientError.forbidden(headers: ["X-Library-Locked": "1"], body: body) == .libraryLocked)
     }
+
+    @Test("パスワード違いの印がある 403 は wrongPassword（ヘッダ名の大文字小文字は問わない）")
+    func passwordRefusalIsDistinguished() {
+        #expect(RemoteClientError.refusalHeader == "X-StackNest-Refusal")
+        #expect(RemoteClientError.forbidden(headers: ["X-StackNest-Refusal": "password"]) == .wrongPassword)
+        #expect(RemoteClientError.forbidden(headers: ["x-stacknest-refusal": "password"], body: Data()) == .wrongPassword)
+        #expect(RemoteClientError.forbidden(headers: ["X-StackNest-Refusal": "other"]) == .forbidden)
+    }
+
+    @Test("施錠ゲートの印が両方あれば libraryLocked")
+    func lockedFlagWinsOverPasswordRefusal() {
+        #expect(RemoteClientError.forbidden(headers: ["X-StackNest-Refusal": "password", "X-Library-Locked": "1"])
+                == .libraryLocked)
+    }
 }

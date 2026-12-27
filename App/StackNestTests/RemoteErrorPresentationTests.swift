@@ -118,14 +118,24 @@ struct RemoteErrorPresentationTests {
         #expect(s.errorText == shown)
     }
 
-    @Test("施錠の変更・解除の 429 はパスワードの試行の文、403 は現在のパスワードの文、ほかは渡した文")
+    @Test("パスワード違いをほかの入口で出すときも、パスワードの文にする（鍵は捨てない）")
+    func wrongPasswordHasItsOwnMessage() {
+        let s = makeState(libraryToken: "TOKEN")
+        s.presentRemoteError(.wrongPassword)
+        #expect(s.errorText == "パスワードが違います")
+        #expect(s.libraryToken == "TOKEN")
+    }
+
+    @Test("施錠の変更・解除の 429 はパスワードの試行の文、パスワード違いは現在のパスワードの文、ほかの 403 は確かめる所の文、残りは渡した文")
     func lockChangeFailureMessages() {
         let fallback = "fallback"
         let limited = RemoteLibraryState.lockChangeFailureMessage(for: RemoteClientError.server(429), fallback: fallback)
         let forbidden = RemoteLibraryState.lockChangeFailureMessage(for: RemoteClientError.forbidden, fallback: fallback)
         #expect(limited == RemoteLibraryState.passwordAttemptsLimitedMessage)
-        #expect(forbidden == String(localized: "現在のパスワードが違います"))
-        #expect(limited != forbidden)
+        let wrong = RemoteLibraryState.lockChangeFailureMessage(for: RemoteClientError.wrongPassword, fallback: fallback)
+        #expect(limited == "パスワードの試行が多すぎます。しばらく待ってからやり直してください。")
+        #expect(wrong == "現在のパスワードが違います")
+        #expect(forbidden == "変更できませんでした。現在のパスワードか、権限・接続先の設定を確かめてください")
         #expect(RemoteLibraryState.lockChangeFailureMessage(for: RemoteClientError.server(500), fallback: fallback) == fallback)
         #expect(RemoteLibraryState.lockChangeFailureMessage(for: CancellationError(), fallback: fallback) == fallback)
     }
@@ -1458,6 +1468,18 @@ final class RemoteLimitPresentationTests {
         #expect(s.locked)
         #expect(s.libraryToken == "KEY")
         #expect(s.errorText == "別の文")
+    }
+
+    @Test("解錠の失敗の文: パスワード違い・ほかの理由の 403・試行が多すぎる", arguments: [
+        (403, ["X-StackNest-Refusal": "password"], "パスワードが違います"),
+        (403, [:], "解錠できませんでした。パスワードか、接続先の設定を確かめてください"),
+        (429, [:], "パスワードの試行が多すぎます。しばらく待ってからやり直してください。"),
+    ] as [(Int, [String: String], String)])
+    func aFailedUnlockSaysWhy(_ status: Int, _ headers: [String: String], _ text: String) async {
+        let s = lockedOutState({ [library($0, locked: true)] }, unlock: .init(status: status, headers: headers))
+        await s.unlock(password: "x")
+        #expect(s.errorText == text)
+        #expect(isLockedOut(s))
     }
 
     @Test("解錠を待つ間に施錠が外れて一覧へ戻ったら、解錠の失敗の文を一覧に出さない", arguments: [403, 429, 500])

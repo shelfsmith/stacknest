@@ -336,14 +336,16 @@ export function fetchFacet(uuid, field, { browse = [], q = "" } = {}) {
 }
 
 /// ロック庫の解錠。成功で libraryToken を sessionStorage に保存し、その書庫の保存済みのページを捨てる。
-/// 認証失敗（パスワード違い）は false を返す。
+/// 戻り値は文字列なので、呼び手は `=== "ok"` で比べる: "ok"（鍵を受け取った）・
+/// "wrongPassword"（`X-StackNest-Refusal: password` の付いた 403）・"refused"（ほかの理由で断られた・鍵が届かない）。
 export async function unlockLibrary(uuid, password) {
     const res = await api(`/libraries/${encodeURIComponent(uuid)}/unlock`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ password }),
     });
-    if (res.status === 401 || res.status === 403 || res.status === 400) return false;
+    if (res.status === 403 && res.headers?.get("X-StackNest-Refusal") === "password") return "wrongPassword";
+    if (res.status === 401 || res.status === 403 || res.status === 400) return "refused";
     if (!res.ok) {
         const err = new Error(`HTTP ${res.status}`);
         err.status = res.status;
@@ -353,7 +355,7 @@ export async function unlockLibrary(uuid, password) {
     if (json && typeof json.libraryToken === "string") {
         saveLibToken(uuid, json.libraryToken);
         dropPages(uuid);   // not awaited
-        return true;
+        return "ok";
     }
-    return false;
+    return "refused";
 }

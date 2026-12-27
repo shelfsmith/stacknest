@@ -1770,7 +1770,15 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          description: パスワード不正
+          description: |
+            パスワードが違う、施錠していない書庫に送った、または `info` の「ネットワーク」に書いた口の確かめに当たった。
+            パスワードを照らして違ったときだけ、ヘッダ `X-StackNest-Refusal: password` が付く（0.18.5 以前のサーバは付けない）。
+          headers:
+            X-StackNest-Refusal:
+              description: パスワード違いのとき `password`
+              schema:
+                type: string
+                enum: [password]
         '404':
           $ref: '#/components/responses/NotFound'
         '429':
@@ -1788,7 +1796,7 @@ paths:
       summary: 書庫の施錠・パスワードの変更（admin）
       description: |
         書庫にパスワードを設定する（施錠）。既に施錠した書庫では、パスワードを変える。
-        変えるときは、書庫の鍵（`X-Library-Token`）に加えて今のパスワード（`currentPassword`）が要り、無い・違うなら 403（施錠による 403 ではないので `X-Library-Locked` は付かない）。
+        変えるときは、書庫の鍵（`X-Library-Token`）に加えて今のパスワード（`currentPassword`）が要り、無い・違うなら 403 とヘッダ `X-StackNest-Refusal: password`（施錠による 403 ではないので `X-Library-Locked` は付かない。ほかの理由の 403 には `X-StackNest-Refusal` は付かない）。
         パスワードを変えると、それまでに出した書庫の鍵は使えなくなる。施錠・変更の前に発行した本専用の鍵は、その本を読めなくなる（403）。同時に別の変更が先に入ったら 409（何も変えない）。
         今のパスワードの照合は、解錠（`/libraries/{lib}/unlock`）と同じく書庫と呼び手の組ごとに数え、失敗の回数と締め出しを解錠・解除と共有する。締め出し中や照合中の試行が多いときは 429。本文が読めない・`currentPassword` が無い・空の要求は数えない。新しく施錠するとき（今のパスワードが要らない）は数えず、締め出し中でも施錠できる。照合に成功すると回数が消える。
         `settingsChanged` イベントを出す。**admin の tier が必要。**
@@ -1837,7 +1845,7 @@ paths:
     delete:
       summary: 書庫の施錠の解除（admin）
       description: |
-        書庫のパスワードを消す。施錠した書庫では、書庫の鍵（`X-Library-Token`）に加えて本文の今のパスワード（`currentPassword`）が要り、無い・違うなら 403（`X-Library-Locked` は付かない）。
+        書庫のパスワードを消す。施錠した書庫では、書庫の鍵（`X-Library-Token`）に加えて本文の今のパスワード（`currentPassword`）が要り、無い・違うなら 403 とヘッダ `X-StackNest-Refusal: password`（`X-Library-Locked` は付かない。ほかの理由の 403 には `X-StackNest-Refusal` は付かない）。
         施錠していない書庫では、本文を読まずに 204（消すものが無いので何も変えず、`settingsChanged` イベントも出さない）。解除すると、それまでに出した書庫の鍵は使えなくなる。同時に別の変更が先に入ったら 409。
         今のパスワードの照合は、解錠（`/libraries/{lib}/unlock`）と同じく書庫と呼び手の組ごとに数え、失敗の回数と締め出しを解錠・変更と共有する。締め出し中や照合中の試行が多いときは 429。本文が読めない・`currentPassword` が無い・空の要求は数えない。照合に成功すると回数が消える。
         施錠を外したときだけ `settingsChanged` イベントを出す。**admin の tier が必要。**

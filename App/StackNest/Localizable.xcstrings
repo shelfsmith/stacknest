@@ -6938,6 +6938,16 @@
         }
       }
     },
+    "変更できませんでした。現在のパスワードか、権限・接続先の設定を確かめてください" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't change the lock. Check the current password, your permissions, or the server settings."
+          }
+        }
+      }
+    },
     "変更は選択中の全件に適用されます" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9441,6 +9451,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Unlock"
+          }
+        }
+      }
+    },
+    "解錠できませんでした。パスワードか、接続先の設定を確かめてください" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't unlock. Check the password or the server settings."
           }
         }
       }

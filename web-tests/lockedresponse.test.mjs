@@ -83,11 +83,11 @@ test("a locked reply to a request sent without a key drops the pages as well", a
 
 test("a successful unlock drops the saved pages of that library; a refused one does not", async () => {
     globalThis.fetch = async () => new Response(null, { status: 403 });
-    assert.equal(await unlockLibrary("U1", "x"), false);
+    assert.equal(await unlockLibrary("U1", "x"), "refused");
     await settle();
     assert.equal(records.size, 3);
     globalThis.fetch = async () => new Response(JSON.stringify({ libraryToken: "NEW" }));
-    assert.equal(await unlockLibrary("U1", "x"), true);
+    assert.equal(await unlockLibrary("U1", "x"), "ok");
     await settle();
     assert.equal(libToken("U1"), "NEW");
     assert.deepEqual([...records.keys()], ["U2|1|0|full|v"]);
@@ -144,7 +144,7 @@ test("a removal that failed is tried again at the next locked reply, of any libr
 test("a removal that failed after unlocking is remembered", async () => {
     globalThis.fetch = async () => new Response(JSON.stringify({ libraryToken: "NEW" }));
     failingRemovals = 1;
-    assert.equal(await unlockLibrary("U1", "x"), true);
+    assert.equal(await unlockLibrary("U1", "x"), "ok");
     await settle();
     assert.deepEqual([...local.values()], ['["U1"]']);
     assert.deepEqual(unhandled, []);

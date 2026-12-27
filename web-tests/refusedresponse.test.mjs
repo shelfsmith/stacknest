@@ -116,11 +116,22 @@ for (const [name, call] of Object.entries(REQUESTS)) {
     });
 }
 
-test("unlockLibrary: 403 は印の有無によらず false", async () => {
-    for (const reply of [locked, refused]) {
-        globalThis.fetch = async () => reply();
-        assert.equal(await api.unlockLibrary("U", "pw"), false);
+test("unlockLibrary: パスワード違いの印のある 403 だけ wrongPassword、ほかの断りは refused、鍵が届けば ok", async () => {
+    const reply = (status, headers = {}, body = null) => new Response(body, { status, headers });
+    const cases = [
+        [reply(403, { "X-StackNest-Refusal": "password" }), "wrongPassword"],
+        [reply(403, { "X-StackNest-Refusal": "other" }), "refused"],
+        [reply(400, { "X-StackNest-Refusal": "password" }), "refused"],
+        [locked(), "refused"], [refused(), "refused"], [reply(400), "refused"],
+        [reply(200, {}, "{}"), "refused"],
+        [reply(200, {}, '{"libraryToken":"K"}'), "ok"],
+    ];
+    for (const [res, expected] of cases) {
+        globalThis.fetch = async () => res;
+        assert.equal(await api.unlockLibrary("U", "pw"), expected);
     }
+    globalThis.fetch = async () => reply(429);
+    await assert.rejects(api.unlockLibrary("U", "pw"), (e) => e.status === 429 && e.message === "HTTP 429");
 });
 
 // ---- 一覧 ---------------------------------------------------------------------

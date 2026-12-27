@@ -204,6 +204,20 @@ struct StubBackedRemoteClientTests {
             }
         }
 
+        @Test func passwordRefusalReachesTheCaller() async throws {
+            StubURLProtocol.stub = .init(status: 403, headers: ["X-StackNest-Refusal": "password"], body: Data())
+            let client = makeClient()
+            await #expect(throws: RemoteClientError.wrongPassword) {
+                _ = try await client.unlock(libraryUUID: "u1", password: "bad")
+            }
+            await #expect(throws: RemoteClientError.wrongPassword) {
+                try await client.setLock(password: "p", currentPassword: "bad", libraryUUID: "u1", libraryToken: nil)
+            }
+            await #expect(throws: RemoteClientError.wrongPassword) {
+                try await client.clearLock(currentPassword: "bad", libraryUUID: "u1", libraryToken: nil)
+            }
+        }
+
         @Test func codedForbiddenBodyReachesTheCaller() async throws {
             StubURLProtocol.stub = .init(status: 403, headers: ["Content-Type": "application/json"],
                                          body: Data(#"{"error":{"message":"not allowed","code":"path_operations_disabled"}}"#.utf8))

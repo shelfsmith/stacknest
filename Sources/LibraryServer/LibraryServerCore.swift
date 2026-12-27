@@ -512,7 +512,18 @@ public struct LibraryServerCore: Sendable {
         }
     }
 
-    /// 施錠の変更・解除で現パスワードを照合し、照合した credential 世代を返す。違えば 403。
+    /// パスワード違いの 403。ほかの理由の 403 と見分けられるよう、`X-StackNest-Refusal: password` を付ける。
+    /// 照合して違ったときと、施錠の変更・解除で今のパスワードが送られていないときにだけ使う。
+    private static var wrongPassword: HTTPError {
+        HTTPError(.forbidden, headers: [.init("X-StackNest-Refusal")!: "password"])
+    }
+
+    /// 照合に失敗したときの 403。照らすパスワードがもう無い（施錠していない・書庫を閉じた）なら、パスワード違いとは言わない。
+    private static func passwordCheckFailure(_ lib: ServedLibrary) -> HTTPError {
+        lib.currentLockCredential() == nil ? HTTPError(.forbidden) : wrongPassword
+    }
+
+    /// 施錠の変更・解除で現パスワードを照合し、照合した credential 世代を返す。違えば 403（`X-StackNest-Refusal: password`）。
     /// 解錠と同じ試行の枠（書庫＋`libraryPrincipal`）で数え、締め出し中・同時の上限では 429＋`Retry-After`。
     /// 枠は照合の直後に返す（後に続く書き込みの成否は試行の数に関係しない）。
     /// 本文を読み、現パスワードが空でないことを確かめてから呼ぶ（本文の誤りと現パスワードなしは数えない）。
@@ -528,7 +539,7 @@ public struct LibraryServerCore: Sendable {
         }
         let verified = lib.verifiedCredential(for: currentPassword)
         await unlockRateLimiter.finishAttempt(lib.uuid, principal: principal, success: verified != nil)
-        guard let verified else { throw HTTPError(.forbidden) }
+        guard let verified else { throw Self.passwordCheckFailure(lib) }
         return verified
     }
 
@@ -844,7 +855,7 @@ public struct LibraryServerCore: Sendable {
             // G25d: 照合した credential 世代を受け取り、その世代にトークンを束縛する。
             let credential = lib.verifiedCredential(for: body.password)
             await unlockRateLimiter.finishAttempt(uuid, principal: principal, success: credential != nil)
-            guard let credential else { throw HTTPError(.forbidden) }
+            guard let credential else { throw Self.passwordCheckFailure(lib) }
             // 鍵は解錠した主体（grant・固定トークンは鍵ごと）に結び付ける。別の主体の接続では施錠の 403 になる。
             let issued = await tokenStore.issueToken(for: uuid, credential: credential, principal: principal)
             return UnlockReply(libraryToken: issued)
@@ -1830,7 +1841,7 @@ public struct LibraryServerCore: Sendable {
                 // 無い/誤っている → 403（401 ではない）。比較は LibraryLock.verifiedCredential 経由
                 // （constant-time 比較・旧形式からの遅延移行を再利用し、自前比較を書かない）。
                 guard let currentPassword = body.currentPassword, !currentPassword.isEmpty else {
-                    throw HTTPError(.forbidden)
+                    throw Self.wrongPassword
                 }
                 expectedHash = try await verifyCurrentLockPassword(currentPassword, lib: lib, context: context)
             } else {
@@ -1869,7 +1880,7 @@ public struct LibraryServerCore: Sendable {
                 return HTTPResponse.Status.noContent
             }
             let currentPassword = try await Self.decodeOptionalLockRemoveBody(request, context: context)
-            guard let currentPassword, !currentPassword.isEmpty else { throw HTTPError(.forbidden) }
+            guard let currentPassword, !currentPassword.isEmpty else { throw Self.wrongPassword }
             let verified = try await verifyCurrentLockPassword(currentPassword, lib: lib, context: context)
             // G25c: 解除も組でまとめて消す（片方だけ残る中間状態を作らない）。
             let applied = try lib.db.compareAndDeleteLibrarySettings(

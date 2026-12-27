@@ -858,7 +858,8 @@ final class RemoteLibraryState {
             // 待つ間に解錠フォームが消えていたら（施錠が外れたなど）、解錠の失敗の文を一覧に出さない。
             guard isLockedOut else { return }
             switch error as? RemoteClientError {
-            case .forbidden?: errorText = String(localized: "パスワードが違います")
+            case .wrongPassword?: errorText = String(localized: "パスワードが違います")
+            case .forbidden?: errorText = String(localized: "解錠できませんでした。パスワードか、接続先の設定を確かめてください")
             case .server(429)?: errorText = Self.passwordAttemptsLimitedMessage
             case let e?: presentRemoteError(e)
             case nil: errorText = String(localized: "解錠に失敗しました")
@@ -1918,7 +1919,7 @@ final class RemoteLibraryState {
 
     /// ライブラリロックを設定・変更（admin 必須）。
     /// G27a Task6: `currentPassword` は既存ロックの変更時のみ必須（サーバが既存ハッシュの
-    /// 有無で要否を判定する）。誤り/未指定で拒否されたら 403 を「現在のパスワードが違います」
+    /// 有無で要否を判定する）。誤り/未指定で拒否されたら「現在のパスワードが違います」
     /// として区別する（他の失敗と混同させない）。
     /// 設定できたら同じパスワードで解錠して鍵を受け取り、この窓は一覧のまま使い続ける。鍵を取れなくても施錠は
     /// 成功なので true を返し、解錠フォームを出す。
@@ -1969,11 +1970,12 @@ final class RemoteLibraryState {
         }
     }
 
-    /// 施錠の変更・解除の失敗を画面の文にする。403 は現在のパスワードの誤り、
+    /// 施錠の変更・解除の失敗を画面の文にする。パスワード違いと、ほかの理由の 403（古いサーバのパスワード違いを含む）を分け、
     /// 429 はパスワードの試行が多すぎる（解錠と同じ数で締め出された・照合中の試行が多い）。
     static func lockChangeFailureMessage(for error: Error, fallback: String) -> String {
         switch error as? RemoteClientError {
-        case .forbidden?: return String(localized: "現在のパスワードが違います")
+        case .wrongPassword?: return String(localized: "現在のパスワードが違います")
+        case .forbidden?: return String(localized: "変更できませんでした。現在のパスワードか、権限・接続先の設定を確かめてください")
         case .server(429)?: return passwordAttemptsLimitedMessage
         default: return fallback
         }
@@ -3925,6 +3927,7 @@ final class RemoteLibraryState {
         case .timeout: return String(localized: "接続がタイムアウトしました")
         case .unauthorized: return String(localized: "トークンが無効です")
         case .forbidden: return String(localized: "アクセスが拒否されました")
+        case .wrongPassword: return String(localized: "パスワードが違います")
         case .forbiddenWithReason(_, let message): return message   // サーバが Accept-Language で訳した文
         case .libraryLocked: return String(localized: "ライブラリのパスワードが変更されました。解錠し直してください。")
         case .notFound: return String(localized: "見つかりませんでした")

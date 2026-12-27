@@ -476,12 +476,14 @@ function promptUnlock(uuid) {
         const pw = document.getElementById("lib-password").value;
         if (!pw) { errorLine.textContent = t("パスワードを入力してください"); errorLine.hidden = false; return; }
         try {
-            const ok = await unlockLibrary(uuid, pw);
-            if (ok) {
+            const result = await unlockLibrary(uuid, pw);
+            if (result === "ok") {
                 overlay.remove();
                 route(); // 同じ #/lib/<uuid> を再評価（今度は books 取得が通る）
             } else {
-                errorLine.textContent = t("パスワードが違います");
+                errorLine.textContent = result === "wrongPassword"
+                    ? t("パスワードが違います")
+                    : t("解錠できませんでした。パスワードか、接続先の設定を確かめてください");
                 errorLine.hidden = false;
             }
         } catch (e) {

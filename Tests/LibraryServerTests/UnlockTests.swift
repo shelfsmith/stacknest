@@ -2,6 +2,7 @@
 import Testing
 import StackNestTestSupport
 import Foundation
+import HTTPTypes
 import Hummingbird
 import HummingbirdTesting
 import LibraryServerAPI
@@ -456,6 +457,116 @@ struct UnlockTests {
             ) { response in
                 #expect(response.status == .ok)
             }
+        }
+    }
+
+    // MARK: - 断った理由のヘッダ（`X-StackNest-Refusal: password`）
+
+    private static let refusal = HTTPField.Name("X-StackNest-Refusal")!
+    private static let lockedMark = HTTPField.Name("X-Library-Locked")!
+
+    /// 施錠した書庫（パスワード `pw123`）のサーバ。鍵 `W` は `adminTier` なら管理、違えば編集まで。
+    private func makeAdminApp(locked: Bool = true, adminTier: Bool = true, allowedAuthorities: Set<String>? = nil) throws
+        -> (TestLibraryFixture, some ApplicationProtocol, String) {
+        let fixture = try TestLibraryFixture(name: "Refusal", bookCount: 0, locked: locked,
+                                             password: locked ? "pw123" : "")
+        let lib = fixture.servedLibrary()
+        let app = LibraryServerCore(
+            config: .init(port: 0, token: "R", editToken: "W", adminTier: adminTier, allowedAuthorities: allowedAuthorities),
+            dataSource: StaticLibraryDataSource(libraries: [lib])
+        ).buildApplication()
+        return (fixture, app, lib.uuid)
+    }
+
+    private func send(_ client: some TestClientProtocol, _ method: HTTPRequest.Method, _ path: String,
+                      libraryToken: String? = nil, _ body: String) async throws -> TestResponse {
+        var headers: HTTPFields = [.authorization: "Bearer W", .contentType: "application/json"]
+        if let libraryToken { headers[.init("X-Library-Token")!] = libraryToken }
+        return try await client.execute(uri: "/api/v1/libraries/\(path)", method: method, headers: headers,
+                                        body: .init(string: body)) { $0 }
+    }
+
+    private struct IssuedToken: Decodable { let libraryToken: String }
+
+    private func issueToken(_ client: some TestClientProtocol, _ uuid: String) async throws -> String {
+        let r = try await send(client, .post, "\(uuid)/unlock", #"{"password":"pw123"}"#)
+        #expect(r.status == .ok)
+        #expect(r.headers[Self.refusal] == nil)
+        return try JSONDecoder().decode(IssuedToken.self, from: Data(buffer: r.body)).libraryToken
+    }
+
+    @Test func wrongPasswordOnUnlockIsMarked() async throws {
+        let (fixture, app, uuid) = try makeAdminApp()
+        defer { fixture.cleanup() }
+        try await app.test(.router) { client in
+            let r = try await send(client, .post, "\(uuid)/unlock", #"{"password":"nope"}"#)
+            #expect(r.status == .forbidden)
+            #expect(r.headers[Self.refusal] == "password")
+            #expect(r.headers[Self.lockedMark] == nil)
+            #expect(r.body.readableBytes == 0)
+        }
+    }
+
+    /// 現在のパスワードが違うとき・送られていないとき。
+    @Test(arguments: [HTTPRequest.Method.post, .delete], [#","currentPassword":"nope""#, #","currentPassword":"""#, ""])
+    func wrongOrMissingCurrentPasswordIsMarked(_ method: HTTPRequest.Method, _ current: String) async throws {
+        let (fixture, app, uuid) = try makeAdminApp()
+        defer { fixture.cleanup() }
+        try await app.test(.router) { client in
+            let token = try await issueToken(client, uuid)
+            let r = try await send(client, method, "\(uuid)/lock", libraryToken: token, #"{"password":"next"\#(current)}"#)
+            #expect(r.status == .forbidden)
+            #expect(r.headers[Self.refusal] == "password")
+            #expect(r.headers[Self.lockedMark] == nil)
+            #expect(r.body.readableBytes == 0)
+        }
+    }
+
+    /// 権限の不足（管理でない鍵）と施錠（書庫の鍵なし）の 403 には付かない。
+    @Test(arguments: [HTTPRequest.Method.post, .delete], [false, true])
+    func otherRefusalsOfALockChangeAreNotMarked(_ method: HTTPRequest.Method, _ adminTier: Bool) async throws {
+        let (fixture, app, uuid) = try makeAdminApp(adminTier: adminTier)
+        defer { fixture.cleanup() }
+        try await app.test(.router) { client in
+            let r = try await send(client, method, "\(uuid)/lock", #"{"password":"next","currentPassword":"nope"}"#)
+            #expect(r.status == .forbidden)
+            #expect(r.headers[Self.lockedMark] == (adminTier ? "1" : nil))
+            #expect(r.headers[Self.refusal] == nil)
+        }
+    }
+
+    /// `Host` で断った 403 には付かない（`.router` の Host は `localhost`）。
+    @Test func aRefusedHostIsNotMarked() async throws {
+        let (fixture, app, uuid) = try makeAdminApp(allowedAuthorities: ["127.0.0.1:51234"])
+        defer { fixture.cleanup() }
+        try await app.test(.router) { client in
+            let r = try await send(client, .post, "\(uuid)/unlock", #"{"password":"nope"}"#)
+            #expect(r.status == .forbidden)
+            #expect(r.headers[Self.refusal] == nil)
+        }
+    }
+
+    @Test func tooManyAttemptsAreNotMarked() async throws {
+        let (fixture, app, uuid) = try makeAdminApp()
+        defer { fixture.cleanup() }
+        try await app.test(.router) { client in
+            var last = try await send(client, .post, "\(uuid)/unlock", #"{"password":"nope"}"#)
+            for _ in 0..<20 where last.status == .forbidden {
+                last = try await send(client, .post, "\(uuid)/unlock", #"{"password":"nope"}"#)
+            }
+            #expect(last.status == .tooManyRequests)
+            #expect(last.headers[Self.refusal] == nil)
+        }
+    }
+
+    /// 施錠していない書庫には照らすパスワードが無いので、403 でも付かない。
+    @Test func unlockingAnOpenLibraryIsNotMarked() async throws {
+        let (fixture, app, uuid) = try makeAdminApp(locked: false)
+        defer { fixture.cleanup() }
+        try await app.test(.router) { client in
+            let r = try await send(client, .post, "\(uuid)/unlock", #"{"password":"nope"}"#)
+            #expect(r.status == .forbidden)
+            #expect(r.headers[Self.refusal] == nil)
         }
     }
 }

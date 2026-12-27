@@ -727,7 +727,7 @@ public struct RemoteLibraryClient: Sendable {
     /// POST lock — ライブラリにパスワードロックを設定・変更する（RW/admin）。
     /// G27a Task6: `currentPassword` は既存ロックの**変更時のみ必須**（サーバが既存ハッシュの
     /// 有無で判定する。新規設定時は nil で良い）。誤り/未指定で既存ロックを変更しようとすると
-    /// サーバは 403 を返す（`RemoteClientError.forbidden`）。現パスワードの照合は解錠と同じ数で数え、
+    /// サーバは 403 を返す（`RemoteClientError.wrongPassword`。0.18.5 以前のサーバでは `forbidden`）。現パスワードの照合は解錠と同じ数で数え、
     /// 試行が多すぎるときは 429（`RemoteClientError.server(429)`）。
     public func setLock(password: String, currentPassword: String? = nil,
                         libraryUUID: String, libraryToken: String?) async throws {

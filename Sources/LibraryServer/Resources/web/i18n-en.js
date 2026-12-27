@@ -46,6 +46,7 @@ export const EN = {
     "解錠": "Unlock",
     "パスワードを入力してください": "Enter the password",
     "パスワードが違います": "The password is incorrect",
+    "解錠できませんでした。パスワードか、接続先の設定を確かめてください": "Couldn't unlock. Check the password or the server settings.",
     "解錠に失敗しました": "Couldn't unlock",
 
     // ---- books.js: 一覧・検索・並び替え・ファセット・詳細モーダル ----
