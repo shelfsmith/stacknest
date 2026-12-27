@@ -3177,6 +3177,7 @@ paths:
       description: |
         表紙画像エントリ名またはクロップ矩形を更新する。
         `setCoverImageName=true` のとき coverImageName を更新してサムネイルを再生成する。
+        指定した画像から表紙を作れない（画像として読めない・ファイルが無い・作れない形式）ときは 400 で、名前・表紙・クロップ矩形のどれも変えない。
         `setCoverCropRect=true` のとき coverCropRect を更新する。
         **edit 以上の tier が必要。**
         `bookChanged` イベントを出す。
@@ -3212,6 +3213,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BookDetailDTO'
+        '400':
+          description: 表紙を作れない（ファイルが無い・作れない形式・画像が無い・画像として読めない）
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':

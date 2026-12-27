@@ -3,6 +3,7 @@ import Testing
 import Foundation
 import Hummingbird
 import HummingbirdTesting
+import AppCore
 import LibraryServerAPI
 @testable import LibraryServer
 @testable import LibraryStore
@@ -196,6 +197,85 @@ struct CoverEditEndpointsTests {
         }
         #expect(try fixture.db.fetchBook(id: bookID)?.coverImageName == "p10.png")
         #expect(FileManager.default.fileExists(atPath: thumb.path))
+    }
+
+    /// `page0.jpg` が読める画像、`page1.jpg` が読めないデータのフォルダ本と、今の表紙・切り抜き。
+    private func addBookWithUnreadablePage(
+        _ fixture: TestLibraryFixture, coverImageName: String?
+    ) throws -> (id: Int, thumb: URL, cover: Data, crop: CGRect?) {
+        let (id, dir) = try fixture.addFolderBook(imageCount: 2)
+        let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC"))
+        try png.write(to: dir.appendingPathComponent("page0.jpg"))
+        try fixture.addCover(bookID: id)
+        if let coverImageName {
+            try fixture.db.updateBook(id: id, patch: BookPatch(coverImageName: coverImageName))
+        }
+        try fixture.db.updateBookCoverCropRect(
+            id: id, json: BookRow.encodeCoverCropRect(CGRect(x: 0, y: 0, width: 0.5, height: 1)))
+        let crop = try fixture.db.fetchBook(id: id)?.coverCropRect
+        let thumb = fixture.bundleURL.appendingPathComponent("Thumbnails/\(id)/thumbnail.jpg")
+        return (id, thumb, try Data(contentsOf: thumb), crop)
+    }
+
+    private func putCover(_ lib: ServedLibrary, _ id: Int, _ json: String) async throws -> HTTPResponse.Status {
+        try await makeApp(lib).test(.router) { client in
+            try await client.execute(
+                uri: "/api/v1/libraries/\(lib.uuid)/books/\(id)/cover", method: .put,
+                headers: [.authorization: "Bearer W", .contentType: "application/json"],
+                body: .init(string: json)
+            ) { $0.status }
+        }
+    }
+
+    @Test func putCoverWithAnUnreadableImageChangesNothing() async throws {
+        let fixture = try TestLibraryFixture(name: "CoverUnreadable", bookCount: 0)
+        defer { fixture.cleanup() }
+        let book = try addBookWithUnreadablePage(fixture, coverImageName: "page0.jpg")
+        let status = try await putCover(fixture.servedLibrary(), book.id,
+            #"{"setCoverImageName":true,"coverImageName":"page1.jpg","setCoverCropRect":true,"coverCropRect":null}"#)
+        #expect(status == .badRequest)
+        let row = try #require(try fixture.db.fetchBook(id: book.id))
+        #expect(row.coverImageName == "page0.jpg")
+        #expect(row.coverCropRect != nil && row.coverCropRect == book.crop)
+        #expect(try Data(contentsOf: book.thumb) == book.cover)
+    }
+
+    @Test func putCoverReplacesAnExternalCoverWithAReadableImage() async throws {
+        let fixture = try TestLibraryFixture(name: "CoverFromExternal", bookCount: 0)
+        defer { fixture.cleanup() }
+        let book = try addBookWithUnreadablePage(fixture, coverImageName: CoverSource.externalSentinel)
+        let status = try await putCover(fixture.servedLibrary(), book.id,
+            #"{"setCoverImageName":true,"coverImageName":"page0.jpg"}"#)
+        #expect(status == .ok)
+        #expect(try fixture.db.fetchBook(id: book.id)?.coverImageName == "page0.jpg")
+        #expect(try Data(contentsOf: book.thumb) != book.cover)
+    }
+
+    /// 表紙を作っている間に別のクライアントが外部の表紙を入れたら、そちらを残す。
+    @Test func choosingAnImageKeepsAnExternalCoverUploadedMeanwhile() async throws {
+        let fixture = try TestLibraryFixture(name: "CoverUploadRace", bookCount: 0)
+        defer { fixture.cleanup() }
+        let book = try addBookWithUnreadablePage(fixture, coverImageName: nil)
+        let row = try #require(try fixture.db.fetchBook(id: book.id))
+        let outcome = try await LibraryServerCore.chooseCoverImage(
+            "page0.jpg", for: row, bundleURL: fixture.bundleURL, db: fixture.db,
+            simulateRaceBeforeSave: {
+                try? fixture.db.updateBook(id: book.id, patch: BookPatch(coverImageName: CoverSource.externalSentinel))
+            })
+        #expect(outcome == .skippedExternal)
+        #expect(CoverSource.isExternal(try fixture.db.fetchBook(id: book.id)?.coverImageName))
+        #expect(try Data(contentsOf: book.thumb) == book.cover)
+    }
+
+    @Test func putCoverReturnsAnExternalCoverToAutomatic() async throws {
+        let fixture = try TestLibraryFixture(name: "CoverToAuto", bookCount: 0)
+        defer { fixture.cleanup() }
+        let book = try addBookWithUnreadablePage(fixture, coverImageName: CoverSource.externalSentinel)
+        let status = try await putCover(fixture.servedLibrary(), book.id,
+            #"{"setCoverImageName":true,"coverImageName":null}"#)
+        #expect(status == .ok)
+        #expect(try fixture.db.fetchBook(id: book.id)?.coverImageName == nil)
+        #expect(try Data(contentsOf: book.thumb) != book.cover)
     }
 
     /// JSON 文字列値をエスケープして埋め込む（cropJSON は JSON 文字列）。

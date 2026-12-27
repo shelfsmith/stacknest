@@ -1598,14 +1598,17 @@ public struct LibraryServerCore: Sendable {
                 if row.path != nil, BookFileGuard.openableURL(for: row, servedBundles: servedBundles) == nil {
                     throw HTTPError(.notFound)
                 }
-                var patch = BookPatch()
-                if let name = body.coverImageName { patch.coverImageName = name }
-                else { patch.clearCoverImageName = true }
-                try lib.db.updateBook(id: row.id, patch: patch)
-                try await Self.regenerateThumbnail(
-                    bookID: row.id, sourceURLPath: row.path, preferredName: body.coverImageName,
-                    bundleURL: lib.bundleURL, db: lib.db, userExtensions: config.userExtensions(),
-                    servedBundles: servedBundles)
+                if let name = body.coverImageName {
+                    try await Self.chooseCoverImage(
+                        name, for: row, bundleURL: lib.bundleURL, db: lib.db,
+                        userExtensions: config.userExtensions(), servedBundles: servedBundles)
+                } else {
+                    try lib.db.updateBook(id: row.id, patch: BookPatch(clearCoverImageName: true))
+                    try await Self.regenerateThumbnail(
+                        bookID: row.id, sourceURLPath: row.path, preferredName: nil,
+                        bundleURL: lib.bundleURL, db: lib.db, userExtensions: config.userExtensions(),
+                        servedBundles: servedBundles)
+                }
             }
             if body.setCoverCropRect {
                 try lib.db.updateBookCoverCropRect(id: row.id, json: body.coverCropRect)
@@ -2956,28 +2959,67 @@ public struct LibraryServerCore: Sendable {
         servedBundles: [URL] = [],
         simulateRaceBeforeWrite: (@Sendable () async -> Void)? = nil
     ) async throws -> CoverRegenOutcome {
+        let cover = try await makeCover(
+            sourceURLPath: sourceURLPath, preferredName: preferredName, bundleURL: bundleURL,
+            userExtensions: userExtensions, servedBundles: servedBundles)
+        await simulateRaceBeforeWrite?()   // テスト専用: 再確認直前に割り込ませるためのフック（本番は常に nil）
+        return try writeCover(cover, bookID: bookID, bundleURL: bundleURL, db: db)
+    }
+
+    /// 本の中の画像 `name` を表紙にする。表紙を作ってから DB の名前を書くので、作れなければ何も変わらない。
+    /// 名前は書き込みの前に変える（外部の表紙の本は、名前が `@external` のままだと `writeCover` が書かない）。
+    /// 作っている間に別のクライアントが外部の表紙を入れていたら、そちらを残して何もしない。
+    @discardableResult
+    static func chooseCoverImage(
+        _ name: String, for row: BookRow, bundleURL: URL, db: Database,
+        userExtensions: UserExtensionMap = UserExtensionStore.shared.snapshot,
+        servedBundles: [URL] = [],
+        simulateRaceBeforeSave: (@Sendable () async -> Void)? = nil
+    ) async throws -> CoverRegenOutcome {
+        let cover = try await makeCover(
+            sourceURLPath: row.path, preferredName: name, bundleURL: bundleURL,
+            userExtensions: userExtensions, servedBundles: servedBundles)
+        await simulateRaceBeforeSave?()   // テスト専用（本番は常に nil）
+        // No await from here to the write.
+        if !CoverSource.isExternal(row.coverImageName),
+           let fresh = try? db.fetchBook(id: row.id), CoverSource.isExternal(fresh.coverImageName),
+           FileManager.default.fileExists(atPath: coverURL(bundleURL: bundleURL, bookID: row.id).path) {
+            return .skippedExternal
+        }
+        try db.updateBook(id: row.id, patch: BookPatch(coverImageName: name))
+        return try writeCover(cover, bookID: row.id, bundleURL: bundleURL, db: db)
+    }
+
+    /// 表紙を取り出して縮める（何も書かない）。パスが無い・作れない形式・画像が無い・読めないなら 400、
+    /// 開く前の確かめで断られたら 404。
+    private static func makeCover(
+        sourceURLPath: String?, preferredName: String?, bundleURL: URL,
+        userExtensions: UserExtensionMap, servedBundles: [URL]
+    ) async throws -> Data {
         guard let path = sourceURLPath else {
             throw HTTPError(.badRequest, message: L10n.text("本の実ファイルが見つかりません"))
         }
         guard let sourceURL = BookFileGuard.openableURL(forPath: path, servedBundles: servedBundles + [bundleURL]) else {
             throw HTTPError(.notFound)
         }
-        let resized: Data
         do {
             let data = try await CoverRefresher.extractCoverData(sourceURL: sourceURL, preferredName: preferredName,
                                                                  userExtensions: userExtensions)
-            guard let readable = await CoverRefresher.resizeCoverDataOffMain(data, maxPixelSize: 1200) else {
+            guard let resized = await CoverRefresher.resizeCoverDataOffMain(data, maxPixelSize: 1200) else {
                 throw CoverRefreshError.noCoverImage
             }
-            resized = readable
+            return resized
         } catch CoverRefreshError.unsupportedFormat {
             let ext = (path as NSString).pathExtension
             throw HTTPError(.badRequest, message: L10n.format("この形式（.%@）は表紙を自動生成できません", ext.isEmpty ? "?" : ext))
         } catch CoverRefreshError.noCoverImage {
             throw HTTPError(.badRequest, message: L10n.text("この本には表紙画像がありません"))
         }
+    }
+
+    /// 直前の行を確かめて表紙を書く。確かめと書き込みの間に待ちを入れないよう、同期の関数にしている。
+    private static func writeCover(_ resized: Data, bookID: Int, bundleURL: URL, db: Database) throws -> CoverRegenOutcome {
         let url = coverURL(bundleURL: bundleURL, bookID: bookID)
-        await simulateRaceBeforeWrite?()   // テスト専用: 再確認直前に割り込ませるためのフック（本番は常に nil）
         // Important #1 の再確認（この行の直後に await は無い＝書き込みまでアトミック）。
         if let fresh = try? db.fetchBook(id: bookID), CoverSource.isExternal(fresh.coverImageName),
            FileManager.default.fileExists(atPath: url.path) {
