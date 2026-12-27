@@ -2369,7 +2369,8 @@ final class RemoteLibraryState {
     }
 
     /// 表紙更新（coverImageName/coverCropRect）。成功後は表紙キャッシュ無効化＋再読込で反映。
-    func setRemoteCover(bookID: Int, coverImageName: String?, setName: Bool, cropJSON: String?, setCrop: Bool) async {
+    /// 失敗は `errorText` に文を出してから投げ直す。呼び手は、表紙が変わらなかったときに切り抜きを続けて送らない。
+    func setRemoteCover(bookID: Int, coverImageName: String?, setName: Bool, cropJSON: String?, setCrop: Bool) async throws {
         do {
             _ = try await client.setRemoteCover(
                 libraryUUID: libraryUUID, bookID: bookID,
@@ -2386,7 +2387,10 @@ final class RemoteLibraryState {
             if selection == bookID { await selectBook(bookID) }
         } catch {
             if case RemoteClientError.forbidden = error { errorText = String(localized: "編集権限がありません") }
-            else { errorText = String(localized: "表紙の更新に失敗しました") }
+            else if case RemoteClientError.badRequest(let message?) = error, !message.isEmpty {
+                errorText = message   // 画像として読めないなど。サーバが Accept-Language で訳した文
+            } else { errorText = String(localized: "表紙の更新に失敗しました") }
+            throw error
         }
     }
 

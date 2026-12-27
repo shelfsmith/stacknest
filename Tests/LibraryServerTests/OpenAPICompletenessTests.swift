@@ -65,11 +65,11 @@ struct OpenAPICompletenessTests {
             }
             let forbidden = op.responses["403"] ?? "-"
             if ["edit", "admin", "relay"].contains(tier), !["Forbidden", "ForbiddenOrLocked", "LockChangeRefused"].contains(forbidden) {
-                problems.append("\(op.key): 403 に Forbidden か ForbiddenOrLocked が無い")
+                problems.append("\(op.key): 403 に Forbidden・ForbiddenOrLocked・LockChangeRefused のどれも無い")
             }
             let lockScoped = op.path.hasPrefix("/libraries/{lib}") || op.path.hasPrefix("/local/libraries/{uuid}")
             if lockScoped, op.fields["x-stacknest-lock"] != "none", !["LibraryLocked", "ForbiddenOrLocked", "LockChangeRefused"].contains(forbidden) {
-                problems.append("\(op.key): 403 に LibraryLocked か ForbiddenOrLocked が無い（施錠を見ないなら x-stacknest-lock: none）")
+                problems.append("\(op.key): 403 に LibraryLocked・ForbiddenOrLocked・LockChangeRefused のどれも無い（施錠を見ないなら x-stacknest-lock: none）")
             }
             let lockChecked = Self.isLockChecked(op)
             let twoAlternatives = ["- bearerAuth: []", "libraryToken: []", "- bearerAuth: []"]

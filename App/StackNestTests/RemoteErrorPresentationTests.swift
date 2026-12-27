@@ -1304,6 +1304,61 @@ final class RemoteLimitPresentationTests {
         #expect(RemoteRefusalStub.lastBody("PUT /books/1/cover-image") == image)
     }
 
+    /// 「表紙を編集」で画像を選んだときと同じ順に送る（`RemoteLibraryView` のつなぎ方と同じ）。
+    private func pickCover(_ s: RemoteLibraryState, cropRect: CGRect?) async -> [AppError] {
+        var crops: [Task<Void, Never>] = []
+        var shown: [AppError] = []
+        await DetailPaneView.applyPickedCover(
+            entry: "p2.jpg", cropRect: cropRect, bookID: 1,
+            setCover: { name, id in
+                try await s.setRemoteCover(bookID: id, coverImageName: name, setName: true, cropJSON: nil, setCrop: false)
+            },
+            setCrop: { id, json in
+                crops.append(Task {
+                    try? await s.setRemoteCover(bookID: id, coverImageName: nil, setName: false, cropJSON: json, setCrop: true)
+                })
+            },
+            clearCrop: { id in
+                crops.append(Task {
+                    try? await s.setRemoteCover(bookID: id, coverImageName: nil, setName: false, cropJSON: nil, setCrop: true)
+                })
+            },
+            onError: { shown.append($0) })
+        for crop in crops { await crop.value }
+        return shown
+    }
+
+    @Test("表紙の画像を選んで失敗したら、理由を 1 回だけ出し、切り抜きは送らない",
+          arguments: ["400", "400 empty", "403", "500", "offline"], [false, true])
+    func aFailedCoverChangeKeepsTheCrop(_ kind: String, _ cropped: Bool) async {
+        let fallback = String(localized: "表紙の更新に失敗しました")
+        let (reply, text): (RemoteRefusalStub.Reply, String) = switch kind {
+        case "400": (.refused(400, code: nil, message: reason), reason)
+        case "400 empty": (.refused(400, code: nil, message: ""), fallback)
+        case "403": (.init(status: 403), String(localized: "編集権限がありません"))
+        case "offline": (.init(failure: .notConnectedToInternet), fallback)
+        default: (.init(status: 500), fallback)
+        }
+        let s = makeState(["PUT /books/1/cover": [reply]])
+        let shown = await pickCover(s, cropRect: cropped ? CGRect(x: 0, y: 0, width: 0.5, height: 1) : nil)
+        #expect(s.errorText == text)
+        #expect(shown.isEmpty)
+        #expect(RemoteRefusalStub.count("PUT /books/1/cover") == 1)
+    }
+
+    @Test("表紙の画像を選んで成功したら、続けて切り抜きを送る（切り抜かなければ消す）", arguments: [false, true])
+    func aCoverChangeSendsTheCrop(_ cropped: Bool) async throws {
+        let s = makeState(["PUT /books/1/cover": [.json(detail(id: 1, previous: nil))]])
+        let rect = CGRect(x: 0, y: 0, width: 0.5, height: 1)
+        #expect(await pickCover(s, cropRect: cropped ? rect : nil).isEmpty)
+        #expect(s.errorText == nil)
+        #expect(RemoteRefusalStub.count("PUT /books/1/cover") == 2)
+        let body = try #require(RemoteRefusalStub.lastBody("PUT /books/1/cover"))
+        let sent = try JSONDecoder().decode(CoverUpdateRequest.self, from: body)
+        #expect(!sent.setCoverImageName && sent.setCoverCropRect)
+        #expect(sent.coverCropRect == (cropped ? BookRow.encodeCoverCropRect(rect) : nil))
+    }
+
     /// 送った中身だけを見る。成功させると共有の表紙キャッシュに触るので、応答は失敗にしておく。
     @Test("表紙に PDF を渡すと、1 ページ目の画像を送る")
     func pdfCoverIsSentAsAnImage() async throws {

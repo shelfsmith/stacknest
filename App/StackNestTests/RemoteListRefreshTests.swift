@@ -166,7 +166,7 @@ final class RemoteListRefreshTests {
         case .stamp: s.applyStamp(field: .genre, value: "A")
         case .shelf: await s.removeSelectionFromShelf(9, ids: [1])
         case .cover:
-            await s.setRemoteCover(bookID: 1, coverImageName: "1.jpg", setName: true, cropJSON: nil, setCrop: false)
+            try await s.setRemoteCover(bookID: 1, coverImageName: "1.jpg", setName: true, cropJSON: nil, setCrop: false)
         case .regenerateCover: await s.regenerateCover(bookID: 1)
         case .externalCover:
             let rep = try #require(NSBitmapImageRep(

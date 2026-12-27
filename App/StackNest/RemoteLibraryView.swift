@@ -227,13 +227,14 @@ struct RemoteLibraryView: View {
             onApplyPatch: { id, patch in Task { await state.applyRemotePatch(bookID: id, patch: patch) } },
             onApplyPatchMulti: { ids, patch in state.startBatchEdit(ids: Set(ids), patch: patch) },
             onSetCover: { name, id in
-                await state.setRemoteCover(bookID: id, coverImageName: name, setName: true, cropJSON: nil, setCrop: false)
+                // The state has already shown the reason; throwing only keeps the crop from being sent.
+                try await state.setRemoteCover(bookID: id, coverImageName: name, setName: true, cropJSON: nil, setCrop: false)
             },
             onClearCrop: { id in
-                Task { await state.setRemoteCover(bookID: id, coverImageName: nil, setName: false, cropJSON: nil, setCrop: true) }
+                Task { try? await state.setRemoteCover(bookID: id, coverImageName: nil, setName: false, cropJSON: nil, setCrop: true) }
             },
             onSetCrop: { id, json in
-                Task { await state.setRemoteCover(bookID: id, coverImageName: nil, setName: false, cropJSON: json, setCrop: true) }
+                Task { try? await state.setRemoteCover(bookID: id, coverImageName: nil, setName: false, cropJSON: json, setCrop: true) }
             },
             onJump: { field, value in Task { await state.jumpToFilter(field: field, value: value) } },
             onError: { state.presentDetailPaneError($0) },
