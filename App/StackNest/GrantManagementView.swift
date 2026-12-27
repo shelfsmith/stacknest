@@ -80,27 +80,14 @@ struct GrantManagementSection: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .help(scopeHelp(grant.scope))
             }
-            Text(grant.token)
-                .font(.system(.caption2, design: .monospaced))
-                .textSelection(.enabled).lineLimit(1).truncationMode(.middle)
-                .foregroundStyle(.secondary)
+            ConcealedTokenText(token: grant.token)
+                .font(.caption)
             HStack(spacing: 12) {
                 Button("QR") { qrTarget = grant }
                     .disabled(!server.isRunning)
                     .help(server.isRunning ? "この共有トークンの QR を表示" : "サーバ稼働中のみ")
                 Button("編集…") { editorTarget = .edit(grant) }
-                Button("トークンコピー") {
-                    // #14: 共有トークンは秘匿情報のため、平文コピーに加えて
-                    // org.nspasteboard.ConcealedType マーカーを同一 pasteboard item に載せる。
-                    // クリップボード履歴アプリ（Maccy 等）はこの慣習（nspasteboard.org）を尊重し、
-                    // 当該アイテムを履歴に保存しない。通常の貼り付け動作（.string）は変わらない。
-                    let pasteboard = NSPasteboard.general
-                    pasteboard.clearContents()
-                    let item = NSPasteboardItem()
-                    item.setString(grant.token, forType: .string)
-                    item.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-                    pasteboard.writeObjects([item])
-                }
+                Button("トークンコピー") { TokenPasteboard.copy(grant.token) }
                 Button("トークン再生成…") { pendingRegenerate = grant }
                 Button("削除…", role: .destructive) { pendingDelete = grant }
             }
@@ -310,10 +297,8 @@ struct GrantQRSheet: View {
                                 .multilineTextAlignment(.center)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        Text(grant.token)
-                            .font(.system(.caption2, design: .monospaced))
-                            .textSelection(.enabled).lineLimit(1).truncationMode(.middle)
-                            .foregroundStyle(.secondary)
+                        ConcealedTokenText(token: grant.token)
+                            .font(.caption)
                         Text("iPhone のカメラで読み取ると Safari が開き自動でペアリングされます。")
                             .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }

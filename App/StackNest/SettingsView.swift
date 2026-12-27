@@ -122,12 +122,9 @@ struct SettingsView: View {
                         HStack {
                             Text("トークン")
                             Spacer()
-                            Text(ServerPreferences.localControlToken())
-                                .font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
-                                .foregroundStyle(.secondary)
+                            ConcealedTokenText(token: ServerPreferences.localControlToken())
                             Button("コピー") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(ServerPreferences.localControlToken(), forType: .string)
+                                TokenPasteboard.copy(ServerPreferences.localControlToken())
                             }
                             Button("再生成") {
                                 _ = ServerPreferences.regenerateLocalControlToken()

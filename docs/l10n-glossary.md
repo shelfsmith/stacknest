@@ -289,3 +289,5 @@ App のカタログは同じ日本語キーに 1 つの訳しか持てない。�
 | 拡張子 | シート「拡張子と種類」の列の見出し（G64） | `settings.extensions.column.extension` | Extension | （新規） |
 | 種類 | シート「拡張子と種類」の列の見出しと Picker（G64） | `settings.extensions.category` | Category | Type（本の種類） |
 | 削除 | シート「拡張子と種類」の行の削除ボタン（G64・アクセシビリティのラベルとヘルプも） | `settings.extensions.remove` | Remove | Delete |
+| 表示 | トークンの伏せ字を解くボタン | `token.action.show` | Show | View（設定のタブ名・ツールバーの Picker） |
+| 隠す | トークンを伏せ直すボタン | `token.action.hide` | Hide | （新規。上と対にした） |
