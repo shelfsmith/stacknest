@@ -91,8 +91,10 @@ struct UnreadableCoverTests {
         for cropRect in [nil, CGRect(x: 0, y: 0, width: 0.5, height: 1)] {
             let result = await pick(cropRect: cropRect, failure: CoverRefreshError.noCoverImage)
             #expect(result.errors.count == 1)
-            #expect(result.errors.first?.errorDescription
-                    == "この画像は読み取れないため、表紙に使えません。今の表紙はそのままです。")
+            guard case .unreadableCoverImage? = result.errors.first else {
+                Issue.record("expected .unreadableCoverImage")
+                continue
+            }
             #expect(result.crops.isEmpty)
         }
     }
@@ -124,6 +126,37 @@ struct UnreadableCoverTests {
         try await f.state.setCoverImageName("p2.jpg", for: 1, undoManager: nil)
         #expect(f.cover == f.before)
         #expect(try f.coverName() == "p2.jpg")
+    }
+
+    /// 取り出し自体が「表紙の画像が無い」で終わるのは、画像が読めないのとは別の失敗。
+    @Test("表紙の画像が無い本では、名前を指定しても今までどおり DB の更新を続ける")
+    func aBookWithoutACoverStillUpdatesTheName() async throws {
+        let f = try Fixture(p1: Self.jpeg(gray: 0.5), p2: Self.jpeg(gray: 0.9))
+        defer { f.cleanup() }
+        let epub = try RemoteOpenCancellationTests.makeMinimalEPUB(in: f.root)
+        try f.db.updateBookPath(id: 1, newPath: epub.path)
+        try f.state.refreshDisplayedBooks()
+        await #expect(throws: CoverRefreshError.noCoverImage) {
+            _ = try await CoverRefresher.extractCoverData(sourceURL: epub, preferredName: "p2.jpg")
+        }
+        try await f.state.setCoverImageName("p2.jpg", for: 1, undoManager: nil)
+        #expect(f.cover == f.before)
+        #expect(try f.coverName() == "p2.jpg")
+    }
+
+    @Test("選んだ画像が読めなければ、表紙のキャッシュを捨てない")
+    func anUnreadableImageKeepsTheCachedCover() async throws {
+        let f = try Fixture(p1: Self.jpeg(gray: 0.5), p2: Self.text)
+        defer { f.cleanup() }
+        let loader = try #require(f.state.thumbnailLoader)
+        let cached = try #require(await loader.thumbnail(for: 1, maxPixelSize: 400))
+        await #expect(throws: CoverRefreshError.noCoverImage) {
+            try await f.state.setCoverImageName("p2.jpg", for: 1, undoManager: nil)
+        }
+        #expect(await loader.thumbnail(for: 1, maxPixelSize: 400) === cached)
+        // The same check notices a purge.
+        try await f.state.setCoverImageName("p1.jpg", for: 1, undoManager: nil)
+        #expect(await loader.thumbnail(for: 1, maxPixelSize: 400) !== cached)
     }
 
     @Test("外部の画像が読めなければ投げて、表紙も DB の名前も変えない")
