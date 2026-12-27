@@ -13,12 +13,14 @@ info:
       - セッションの鍵: `POST /session` に `Authorization: Bearer` で鍵を出して引き換える 30 分の鍵。`GET /events` の `?token=` で渡したときだけ効く（ヘッダで出してもセッションとしては引かれない）。
       - 本専用の鍵（外部ビューア用）: その本の 4 つの道（manifest・pages・cover・progress）だけに通る。ヘッダだけで、`?token=` では通らない。
       - 中継の鍵: 127.0.0.1 の口の `/relay/{relayID}/` の 4 つの道だけに通る。ほかの鍵は read・edit・admin でも 403。
+      - 開き直しの券: 127.0.0.1 の口の `POST /viewer/reopen` だけに通る。この道はほかの鍵を受けず（401）、券でほかの道は使えない（401）。
     - **渡し方。** ヘッダ `Authorization: Bearer <token>`。クエリの `?token=` は `GET /events` だけで、セッションの鍵だけを受ける（グラント・固定の鍵をクエリで渡すと 401。ほかの道・ほかのメソッドのクエリは鍵が無いものとして 401。127.0.0.1 の口は `/events` でもクエリを受けない）。`Authorization: Bearer` のヘッダがあれば、クエリは見ない（ヘッダの鍵だけで決まる）。`/api/v1/server/info` は認証不要。
     - **書庫の鍵。** 施錠した書庫の道は、`POST /libraries/{lib}/unlock` で得た鍵を `X-Library-Token` のヘッダで渡さないと 403 とヘッダ `X-Library-Locked: 1` を返す。例外として、本専用の鍵は、発行時の施錠の世代が今も同じなら、書庫の鍵なしでその本の道を通る。施錠の状態は毎回書庫の DB から読み、読めない（書庫を閉じた直後・読み取りの失敗）ときは 503（`X-Library-Locked` は付かない。送り直せば通ることがある）。
     - **範囲外の書庫は 404。** path に書庫を持つ道では、scope の外の書庫は、在るか無いかを漏らさないため 403 ではなく 404。例外: `GET /viewer-tokens/{tokenID}` は scope の外の書庫の記録に 403。グラントの作成・更新で、呼び手の権限を超える scope・tier を指定したら 403（在るグラントが scope の外なら 404）。
     - **tier の確認は書庫の解決より先。** 低い tier の鍵には、書庫や本の有無を返さない。
     - **`/local/*` の口。** 127.0.0.1 の口で「ローカルコントロールを許可」が ON のときだけある（admin。タグ `Local` を参照）。
     - **中継の道（`/relay/...`）。** 127.0.0.1 の口で中継を設定したときだけ存在する。中継の鍵だけが通る。
+    - **開き直しの道（`/viewer/reopen`）。** 127.0.0.1 の口だけにあり、共有サーバには無い（404）。開き直しの券だけが通る（`x-stacknest-tier: ticket`）。
 
     **ネットワーク:**
     - LAN 内の共有の口と、127.0.0.1 のローカルコントロールの口（API 専用）の両方に対応。127.0.0.1 の口の CLI の鍵と `/local/*` は、アプリの設定 ▸ 一般 の「ローカルコントロールを許可（127.0.0.1）」が ON のときだけ使える（新しく入れたときは OFF）。OFF でも、外部ビューアと読書位置を同期する設定が ON なら、この口は本専用の鍵と中継の鍵だけを受ける形で動く。
@@ -35,7 +37,7 @@ info:
 
     **リクエストの本文:**
     - JSON の本文を受ける操作（`requestBody` が `application/json` のもの）は、ヘッダ `Content-Type: application/json` を求める（`; charset=utf-8` などのパラメータは付けてよい。大文字小文字は問わない）。無い・違うときは 415（本文は読まずに返すので、本文が空でも 415）。
-    - 本文を受けない操作は `Content-Type` を見ない。`DELETE /libraries/{lib}/lock` の任意の本文は、本文があるときだけ確かめる。画像を受ける操作（`PUT /libraries/{lib}/books/{id}/cover-image` の `image/*`）と中継の道（`/relay/{relayID}/progress`。本文はそのまま相手のサーバへ渡す）は、ここでは確かめない。
+    - 本文を受けない操作は `Content-Type` を見ない。`DELETE /libraries/{lib}/lock` の任意の本文は、本文があるときだけ確かめる。画像を受ける操作（`PUT /libraries/{lib}/books/{id}/cover-image` の `image/*`）と中継の道（`/relay/{relayID}/progress`。本文はそのまま相手のサーバへ渡す）、開き直しの道（`POST /viewer/reopen`）は、ここでは確かめない。
 
     **日時フォーマット:** ISO 8601（例: `2024-01-15T10:30:00Z`）。
 
@@ -51,6 +53,7 @@ components:
   # `x-stacknest-lock: none` でないもの。`/local` では finder-tags の 3 つと rename-files）は、
   # 書庫の鍵つき（bearerAuth + libraryToken）と鍵なし（bearerAuth）の 2 通りを並べる。
   # 施錠を見ない操作は全体の既定（bearerAuth）のまま `security` を書かない。認証なしの操作だけ `security: []`。
+  # 開き直しの券で通る操作（`x-stacknest-tier: ticket`）だけ、`security` に reopenTicket を書く。
   securitySchemes:
     bearerAuth:
       type: http
@@ -63,6 +66,13 @@ components:
         本専用トークンで使えるのは、その本の `GET manifest`・`GET pages/{n}`・`GET cover`・`POST progress` だけ。
         127.0.0.1 の口がリモートの本の中継のために出す本専用トークン（中継のトークン）は、
         その中継の `/relay/{relayID}/` の同じ 4 つだけ（G60 v3 試用）。
+    reopenTicket:
+      type: http
+      scheme: bearer
+      description: |
+        開き直しの券。`Authorization: Bearer <券>` のヘッダで渡す（クエリでは受けない）。
+        StackNest が 127.0.0.1 の本を外部ビューアへ渡すときに、参照ファイルの `reopenTicket` に入れる。
+        使えるのは `POST /viewer/reopen` だけで、`bearerAuth` の鍵とは別のもの（互いの代わりにはならない）。期限は無い。
     libraryToken:
       type: apiKey
       in: header
@@ -78,6 +88,21 @@ components:
       description: 鍵が無い、または無効（期限切れのセッションの鍵・失効した本専用の鍵を含む）
     Forbidden:
       description: 鍵の tier が足りない（中継の道では、中継の鍵でない）。`info` の「ネットワーク」に書いた口の確かめに当たったときも、認証より先に 403（本文の文言なし）
+    InvalidTicket:
+      description: 開き直しの券が無い・壊れている・無効にされた、または `Authorization` ヘッダが 1 つでない（ほかの鍵も通らない）。`reason` は `invalidTicket`
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ViewerReopenRefusal'
+    ReopenRefused:
+      description: |
+        次のどちらか。
+        - StackNest の設定で開き直しが許可されていない。`reason` は `disabled`。
+        - `info` の「ネットワーク」に書いた口の確かめに当たった（`Origin` の付いた要求・違う `Host` など）。券の確かめより先で、本文は無い。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ViewerReopenRefusal'
     LibraryLocked:
       description: 施錠した書庫に、書庫の鍵（`X-Library-Token` ヘッダ）なしで来た（別の呼び手（grant。固定の鍵はその鍵）が解錠した鍵を含む）
       headers:
@@ -330,6 +355,26 @@ components:
         tokenID:
           type: string
           description: 秘密でないトークンの ID（G60 v3）。`GET /viewer-tokens/{tokenID}` で使われたかを確かめる
+
+    ViewerReopenReply:
+      type: object
+      description: 外部ビューアの開き直しの成功の応答
+      required: [result]
+      properties:
+        result:
+          type: string
+          enum: [handedOver, preparing]
+          description: "`handedOver` は渡し直した（200）。`preparing` は用意に時間がかかっている（202）"
+
+    ViewerReopenRefusal:
+      type: object
+      description: 外部ビューアの開き直しを断るときの応答。知らない符号は `handoffFailed` と同じに扱う
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          enum: [invalidTicket, disabled, starting, tooManyRequests, libraryNotOpen, libraryLocked, viewerChanged, bookNotFound, handoffFailed]
+          description: 断った理由の符号
 
     ViewerTokenStatusReply:
       type: object
@@ -4380,6 +4425,100 @@ paths:
           description: 本文が 64 KiB を超えた
         '502':
           description: リモートに届かない・リダイレクト
+
+  /viewer/reopen:
+    post:
+      summary: 外部ビューアからの開き直し
+      description: |
+        **127.0.0.1 の口だけ**にある道（共有サーバには無く、404）。
+        外部ビューアが、前に渡された本をもう一度渡すよう StackNest に頼む。StackNest は、その本を新しい参照ファイルで同じビューアへ渡し直す。
+        どの本をどのビューアへ渡すかは券で決まり、本文でもクエリでも指定できない。応答に本や参照ファイルは入らない。
+        通るのは開き直しの券だけで、`Authorization: Bearer` のヘッダでだけ受け付ける（`securitySchemes` の `reopenTicket`）。
+        確かめる順は、券・本文・そのほか。券が通らなければ、本文が誤っていても 401。
+        `Content-Type` は確かめない。本文の知らない項目は読み飛ばす。
+      tags: [Viewer]
+      operationId: reopenInViewer
+      x-stacknest-tier: ticket
+      security:
+        - reopenTicket: []
+      requestBody:
+        required: true
+        description: 1 KiB まで
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version:
+                  type: integer
+                  enum: [1]
+                  description: 頼みの形の版
+      responses:
+        '200':
+          description: 本を渡し直した（`result` は `handedOver`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViewerReopenReply'
+        '202':
+          description: 用意に時間がかかっている（`result` は `preparing`）。用意は続き、終わると本を渡す
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViewerReopenReply'
+        '400':
+          description: 本文が、`version` が 1 の JSON でない（本文の符号は無い）
+        '401':
+          $ref: '#/components/responses/InvalidTicket'
+        '403':
+          $ref: '#/components/responses/ReopenRefused'
+        '404':
+          description: 本が無い、または別の本に変わった（`reason` は `bookNotFound`）。この道の無い口の 404 には本文が無い
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViewerReopenRefusal'
+        '409':
+          description: |
+            今は渡し直せない。`reason` は次のどれか。
+            - `libraryNotOpen`: 本のライブラリが開かれていない
+            - `libraryLocked`: 本のライブラリが施錠されている
+            - `viewerChanged`: その本を開くビューアが、券を受け取ったアプリではなくなった
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViewerReopenRefusal'
+        '413':
+          description: 本文が 1 KiB を超えた（本文の符号は無い）
+        '429':
+          description: 回数が多すぎる（`reason` は `tooManyRequests`）
+          headers:
+            Retry-After:
+              description: 再試行までの秒数
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViewerReopenRefusal'
+        '500':
+          description: 用意か受け渡しに失敗した（`reason` は `handoffFailed`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViewerReopenRefusal'
+        '503':
+          description: StackNest が起動の途中（`reason` は `starting`）
+          headers:
+            Retry-After:
+              description: 再試行までの秒数（`1`）
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViewerReopenRefusal'
 
   /libraries/{lib}/books/{id}/epub-progress:
     post:

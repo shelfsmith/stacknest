@@ -14,6 +14,15 @@ enum G65ServerFixture {
     static let editToken = "G65-EDIT"
     static let adminToken = "G65-ADMIN"
 
+    /// 開き直しの券を作り、確かめる鍵（試験用の固定の秘密）。
+    static let reopenSigner = ViewerReopenTicketSigner(secret: Data(repeating: 65, count: 32))
+
+    /// `reopenSigner` で通る券。
+    static func reopenTicket() -> String? {
+        reopenSigner.ticket(for: ViewerReopenClaim(libraryUUID: unservedUUID, bookID: 1, bookStamp: "added:0",
+                                                   viewerBundleIdentifier: "com.example.viewer"))
+    }
+
     /// read・edit・admin の 3 グラント（scope は全書庫）を持つ、メモリ上のグラントの置き場。
     static func makeRepo() -> InMemoryGrantRepository {
         let epoch = Date(timeIntervalSince1970: 0)
@@ -53,7 +62,9 @@ enum G65ServerFixture {
                           viewerTokens: viewerTokens,
                           // 省くと LibraryServerCore.init の precondition でプロセスが落ちる。
                           viewerTokenIssuer: .localEndpoint,
-                          viewerRelay: ViewerRelayConfig(registry: ViewerRelayRegistry())),
+                          viewerRelay: ViewerRelayConfig(registry: ViewerRelayRegistry()),
+                          // 券を確かめるだけで、本は渡さない。
+                          viewerReopen: ViewerReopenEndpoint(signer: { reopenSigner }, reopen: { _ in .disabled })),
             dataSource: StaticLibraryDataSource(libraries: libraries))
     }
 

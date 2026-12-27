@@ -93,8 +93,8 @@ struct OpenAPILockProbeTests {
         let locked = ops.filter { Self.probe(for: $0) == .locked }.count
         let notLocked = ops.filter { Self.probe(for: $0) == .notLocked }.count
         let skipped = ops.count - locked - notLocked
-        #expect((locked, notLocked, skipped) == (66, 17, 2),
-                "施錠が要る・要らない・呼ばないの数が \(locked)・\(notLocked)・\(skipped)（66・17・2 を期待）")
+        #expect((locked, notLocked, skipped) == (66, 18, 2),
+                "施錠が要る・要らない・呼ばないの数が \(locked)・\(notLocked)・\(skipped)（66・18・2 を期待）")
     }
 
     @Test func documentedLockMatchesTheCode() async throws {

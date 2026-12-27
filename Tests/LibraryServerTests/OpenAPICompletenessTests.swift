@@ -6,9 +6,12 @@ import Foundation
 /// G65（spec §6.3 前半）: openapi.yaml の各操作が必要な項目を持つこと。
 @Suite("G65: openapi.yaml の各操作の欠け")
 struct OpenAPICompletenessTests {
-    static let tiers: Set<String> = ["none", "read", "edit", "admin", "relay"]
+    static let tiers: Set<String> = ["none", "read", "edit", "admin", "relay", "ticket"]
     static let responseNames: Set<String> = ["Unauthorized", "Forbidden", "LibraryLocked", "ForbiddenOrLocked", "LockChangeRefused", "NotFound", "LibraryUnavailable",
-                                              "LibraryUnavailableOrBusy"]
+                                              "LibraryUnavailableOrBusy", "InvalidTicket", "ReopenRefused"]
+    /// `x-stacknest-tier: ticket` の操作だけが使う共通の応答と、`security` の行。
+    static let ticketResponseNames: Set<String> = ["InvalidTicket", "ReopenRefused"]
+    static let ticketSecurityLines = ["- reopenTicket: []"]
 
     /// 施錠を見る操作か（書庫の道で、`x-stacknest-lock: none` と書いていない）。
     /// G75: OpenAPILockProbeTests も同じ式で「施錠が要る道」を決める（式を 2 か所に写さない）。
@@ -60,7 +63,21 @@ struct OpenAPICompletenessTests {
             if let lock = op.fields["x-stacknest-lock"], lock != "none" {
                 problems.append("\(op.key): x-stacknest-lock の値は none だけ: \(lock)")
             }
-            if tier != "none", op.responses["401"] != "Unauthorized" {
+            if tier == "ticket" {
+                if op.responses["401"] != "InvalidTicket" { problems.append("\(op.key): 401 に InvalidTicket が無い") }
+                if op.responses["403"] != "ReopenRefused" { problems.append("\(op.key): 403 に ReopenRefused が無い") }
+                if op.securityLines != Self.ticketSecurityLines {
+                    problems.append("\(op.key): 券で通る操作は security に reopenTicket だけを書く")
+                }
+            } else {
+                if !Self.ticketResponseNames.isDisjoint(with: op.responses.values) {
+                    problems.append("\(op.key): InvalidTicket・ReopenRefused は券で通る操作だけが使う")
+                }
+                if op.securityLines.contains(where: { $0.contains("reopenTicket") }) || op.fields["security"]?.contains("reopenTicket") == true {
+                    problems.append("\(op.key): reopenTicket は券で通る操作だけが使う")
+                }
+            }
+            if !["none", "ticket"].contains(tier), op.responses["401"] != "Unauthorized" {
                 problems.append("\(op.key): 401 に Unauthorized が無い")
             }
             let forbidden = op.responses["403"] ?? "-"
@@ -81,7 +98,7 @@ struct OpenAPICompletenessTests {
                 problems.append("\(op.key): 施錠を見る操作は 503 に LibraryUnavailable か LibraryUnavailableOrBusy を書く")
             }
             // `security:` の下の行（block の形）だけでなく、1 行の flow の形（`security: [{bearerAuth: []}]`）も見る。
-            if !lockChecked, tier != "none", op.fields["security"] != nil {
+            if !lockChecked, !["none", "ticket"].contains(tier), op.fields["security"] != nil {
                 problems.append("\(op.key): 施錠を見ない操作は security を書かない（既定の bearerAuth）")
             }
             for name in op.responses.values where !name.isEmpty && !Self.responseNames.contains(name) {
@@ -149,6 +166,47 @@ struct OpenAPICompletenessTests {
         """ + "\n" + Self.badBase
         let problems = try Self.problems(in: yaml)
         #expect(problems.contains { $0.contains("503 に LibraryUnavailable") }, Comment(rawValue: problems.joined(separator: "\n")))
+    }
+
+    /// 券で通る操作は、専用の 401・403 と `security` を書く。ほかの操作はそれを使わない。
+    @Test func ticketOperationsAreChecked() throws {
+        func operation(_ path: String, tier: String, security: String, unauthorized: String, forbidden: String) -> String {
+            """
+              \(path):
+                post:
+                  summary: s
+                  tags: [T]
+                  operationId: \(path.dropFirst())
+                  x-stacknest-tier: \(tier)
+            \(security)
+                  responses:
+                    '401':
+                      $ref: '#/components/responses/\(unauthorized)'
+                    '403':
+                      $ref: '#/components/responses/\(forbidden)'
+            """
+        }
+        let ticketOnly = "      security:\n        - reopenTicket: []"
+        let yaml = [
+            "paths:",
+            operation("/good", tier: "ticket", security: ticketOnly, unauthorized: "InvalidTicket", forbidden: "ReopenRefused"),
+            operation("/default", tier: "ticket", security: "", unauthorized: "Unauthorized", forbidden: "Forbidden"),
+            operation("/both", tier: "ticket", security: ticketOnly + "\n        - bearerAuth: []",
+                      unauthorized: "InvalidTicket", forbidden: "ReopenRefused"),
+            operation("/read", tier: "read", security: ticketOnly, unauthorized: "InvalidTicket", forbidden: "ReopenRefused"),
+            Self.badBase,
+        ].joined(separator: "\n")
+        let problems = try Self.problems(in: yaml)
+        let all = Comment(rawValue: problems.joined(separator: "\n"))
+        #expect(!problems.contains { $0.hasPrefix("POST /good:") }, all)
+        #expect(problems.contains("POST /default: 401 に InvalidTicket が無い"), all)
+        #expect(problems.contains("POST /default: 403 に ReopenRefused が無い"), all)
+        #expect(problems.contains("POST /default: 券で通る操作は security に reopenTicket だけを書く"), all)
+        #expect(problems.contains("POST /both: 券で通る操作は security に reopenTicket だけを書く"), all)
+        #expect(problems.contains("POST /read: 401 に Unauthorized が無い"), all)
+        #expect(problems.contains("POST /read: 施錠を見ない操作は security を書かない（既定の bearerAuth）"), all)
+        #expect(problems.contains("POST /read: InvalidTicket・ReopenRefused は券で通る操作だけが使う"), all)
+        #expect(problems.contains("POST /read: reopenTicket は券で通る操作だけが使う"), all)
     }
 
     @Test func undeclaredTagAndDanglingRefsAreReported() throws {

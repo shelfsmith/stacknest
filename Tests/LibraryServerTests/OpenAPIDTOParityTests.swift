@@ -127,6 +127,13 @@ struct OpenAPIDTOParityTests {
                    in: "ViewerTokenStatusReply", spec: spec)
     }
 
+    /// 外部ビューアの開き直しの応答（成功と、断るとき）。
+    @Test func viewerReopenKeysAreInTheSpec() throws {
+        let spec = try specText()
+        expectKeys(try object(ViewerReopenReply(result: "handedOver")).keys, in: "ViewerReopenReply", spec: spec)
+        expectKeys(try object(ViewerReopenRefusal(reason: "disabled")).keys, in: "ViewerReopenRefusal", spec: spec)
+    }
+
     @Test func bookPageKeysAreInTheSpec() throws {
         let spec = try specText()
         let page = try object(BookPageDTO(items: [fullListItem()], total: 1, page: 1, perPage: 50))

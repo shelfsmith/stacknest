@@ -140,6 +140,9 @@ public struct LibraryServerConfig: Sendable {
     /// （種類は流す。数は `maintenance/status` で取る）。既定は true。127.0.0.1 の口
     /// （`LocalControlController.makeConfig`）だけが false にする。
     public var hidesLockedLibraryCounts: Bool
+    /// 外部ビューアからの開き直しの頼み（`POST /api/v1/viewer/reopen`）。nil なら道を生やさない（404）。
+    /// 127.0.0.1 の口だけに付ける。`viewerTokenIssuer` が `.localEndpoint` でない口では、渡しても道は生えない。
+    public var viewerReopen: ViewerReopenEndpoint?
 
     /// G60 v3: 中継を付けてよい形か（中継は 127.0.0.1 の口だけ＝発行先 `.localEndpoint` の口だけ）。
     /// 共有サーバ（`.sharedServer`）に誤って中継を渡すと、ネットワークの向こうからリモートのサーバへ
@@ -180,7 +183,8 @@ public struct LibraryServerConfig: Sendable {
                 allowedAuthorities: Set<String>? = nil,
                 tailscaleOnlyPeers: (@Sendable () -> [TailscaleLocalAddress]?)? = nil,
                 sharedHostNames: (@Sendable () -> Set<String>)? = nil,
-                hidesLockedLibraryCounts: Bool = true) {
+                hidesLockedLibraryCounts: Bool = true,
+                viewerReopen: ViewerReopenEndpoint? = nil) {
         self.host = host
         self.port = port
         self.token = token
@@ -215,6 +219,7 @@ public struct LibraryServerConfig: Sendable {
         self.tailscaleOnlyPeers = tailscaleOnlyPeers
         self.sharedHostNames = sharedHostNames
         self.hidesLockedLibraryCounts = hidesLockedLibraryCounts
+        self.viewerReopen = viewerReopen
     }
 }
 
@@ -681,6 +686,13 @@ public struct LibraryServerCore: Sendable {
             var caps = ServerCapabilities.inApp
             caps.transcode = transcodes
             return caps
+        }
+        // 外部ビューアの開き直し。券だけを自分で確かめるので、Bearer 認証の群の外に置く。
+        // 127.0.0.1 の口（発行先 `.localEndpoint`）だけに生やす。
+        if let endpoint = config.viewerReopen, config.viewerTokenIssuer == .localEndpoint {
+            router.post("/api/v1/viewer/reopen") { request, context in
+                try await ViewerReopenRoute.handle(request, context, endpoint: endpoint)
+            }
         }
         // G23 (m4): grant の書き込み先。未指定なら従来どおり UserDefaults.standard を使う。
         let grantRepo: any GrantRepository = config.grantRepository ?? UserDefaultsGrantRepository()

@@ -14,6 +14,7 @@ import AppCore
 /// - 中継（relay・G71）: read・edit・admin のどの鍵でも 403（中継の鍵だけが通る道。中継の鍵で通ることは
 ///   `ViewerRelayTests.forwardsTheFourRequestsWithTheRemoteToken` が 4 つの道とも 200 で見ている）。
 /// - 鍵なし（none・G71）: 鍵を付けずに呼んで 401・403 でない。捕捉（`{…}`）の無い道は 2xx まで求める。
+/// - 券（ticket）: 鍵なしと read・edit・admin の鍵で 401、開き直しの券で 401 でない。
 /// 書庫は配っていない UUID（resolve が tier より先にある handler なら 404 になり、順番の誤りも見える）・本文は空なので、何も書かれない。
 @Suite("G65: 文書の tier とコードの tier")
 struct OpenAPITierProbeTests {
@@ -29,6 +30,8 @@ struct OpenAPITierProbeTests {
         case relay
         /// none: 鍵を付けずに呼ぶ。
         case unauthenticated
+        /// ticket: 鍵なし・read・edit・admin の鍵（どれも 401）と、開き直しの券で呼ぶ。
+        case ticket
         /// 呼ばない（理由付き）。
         case skipped(String)
     }
@@ -46,6 +49,7 @@ struct OpenAPITierProbeTests {
         case "read": return .upward
         case "none": return .unauthenticated
         case "relay": return .relay
+        case "ticket": return .ticket
         default: return nil
         }
     }
@@ -62,7 +66,7 @@ struct OpenAPITierProbeTests {
         try await client.execute(uri: uri, method: HTTPRequest.Method(rawValue: method)!) { $0.status }
     }
 
-    /// どの操作も、下向き・上向き・中継・鍵なしのどれかで確かめるか、理由を付けて呼ばないかのどれかに入ること。
+    /// どの操作も、下向き・上向き・中継・鍵なし・券のどれかで確かめるか、理由を付けて呼ばないかのどれかに入ること。
     /// 操作の数は数えない（道を足しても、文書を書けばこの試験は直さなくてよい）。
     @Test func everyOperationIsProbedOrSkippedWithAReason() throws {
         let ops = try OpenAPISpecReader.operations(in: OpenAPISpecReader.specText())
@@ -70,11 +74,12 @@ struct OpenAPITierProbeTests {
         #expect(unclassified.isEmpty, "tier の確かめ方が決まらない操作（x-stacknest-tier の値を見る）: \(unclassified)")
         let stale = Set(Self.notProbed.keys).subtracting(ops.map(\.key))
         #expect(stale.isEmpty, "呼ばない操作の表にあって文書に無い（表が古い）: \(stale.sorted())")
-        // 読み方が壊れて全部が「呼ばない」に落ちれば、下の 2 つの試験は何も呼ばずに通ってしまう。
+        // 読み方が壊れて全部が「呼ばない」に落ちれば、下の試験は何も呼ばずに通ってしまう。
         #expect(ops.contains { Self.probe(for: $0) == .downward }, "下向きに確かめる操作が 1 つも無い")
         #expect(ops.contains { Self.probe(for: $0) == .upward }, "上向きに確かめる操作が 1 つも無い")
         #expect(ops.contains { Self.probe(for: $0) == .relay }, "中継として確かめる操作が 1 つも無い")
         #expect(ops.contains { Self.probe(for: $0) == .unauthenticated }, "鍵なしで確かめる操作が 1 つも無い")
+        #expect(ops.contains { Self.probe(for: $0) == .ticket }, "券で確かめる操作が 1 つも無い")
     }
 
     @Test func documentedTierMatchesTheCode() async throws {
@@ -180,5 +185,29 @@ struct OpenAPITierProbeTests {
             }
         }
         #expect(repo.all().map(\.id).sorted() == ["g65-a", "g65-e", "g65-r"], "鍵なしの確かめがグラントを書き換えた")
+    }
+
+    /// 文書が ticket の操作は、鍵なしとグラントの鍵（read・edit・admin）で 401、開き直しの券で 401 でないこと。
+    @Test func ticketOperationsAcceptOnlyTheTicket() async throws {
+        let ops = try OpenAPISpecReader.operations(in: OpenAPISpecReader.specText())
+        let probed = ops.filter { Self.probe(for: $0) == .ticket }
+        let ticket = try #require(G65ServerFixture.reopenTicket())
+        let repo = G65ServerFixture.makeRepo()
+        try await G65ServerFixture.core(repo: repo).buildApplication().test(.router) { client in
+            for op in probed {
+                let uri = G65ServerFixture.uri(for: op.path)
+                let withoutKey = try await callWithoutKey(client, op.method, uri)
+                #expect(withoutKey == .unauthorized, "\(op.key): 文書は ticket だが、鍵なしで \(withoutKey.code)")
+                for (name, token) in [("read", G65ServerFixture.readToken), ("edit", G65ServerFixture.editToken),
+                                      ("admin", G65ServerFixture.adminToken)] {
+                    let (status, _) = try await call(client, op.method, uri, token: token)
+                    #expect(status == .unauthorized, "\(op.key): 文書は ticket だが、\(name) の鍵で \(status.code)")
+                }
+                let (status, _) = try await call(client, op.method, uri, token: ticket)
+                #expect(status != .unauthorized, "\(op.key): 券で 401")
+                #expect(status != .notFound, "\(op.key): 道が無い")
+            }
+        }
+        #expect(repo.all().map(\.id).sorted() == ["g65-a", "g65-e", "g65-r"], "券の確かめがグラントを書き換えた")
     }
 }

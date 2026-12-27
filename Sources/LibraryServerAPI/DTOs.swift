@@ -388,6 +388,22 @@ extension ViewerTokenReply: CustomStringConvertible, CustomDebugStringConvertibl
     public var debugDescription: String { description }
 }
 
+/// 外部ビューアの開き直し（`POST /viewer/reopen`）の成功の応答。
+public struct ViewerReopenReply: Codable, Sendable {
+    /// `handedOver` か `preparing`。
+    public let result: String
+
+    public init(result: String) { self.result = result }
+}
+
+/// 外部ビューアの開き直し（`POST /viewer/reopen`）を断るときの応答。
+public struct ViewerReopenRefusal: Codable, Sendable {
+    /// 理由の符号（`invalidTicket`・`disabled` など）。
+    public let reason: String
+
+    public init(reason: String) { self.reason = reason }
+}
+
 /// G60 v3: 本専用トークンが使われたか（`GET /viewer-tokens/{tokenID}` の応答）。まだ使われていなければ両方 null。
 /// spec §5.7 の形のとおり、null のキーも省かずに書く（読むときはキーが無くても nil）。
 public struct ViewerTokenStatusReply: Codable, Sendable, Equatable {
