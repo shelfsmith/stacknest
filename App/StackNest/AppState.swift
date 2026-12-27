@@ -1609,7 +1609,7 @@ final class AppState {
     /// G60 v3: 参照ファイルを渡す外部ビューア。渡さない本・未対応のアプリなら nil。
     /// ビューアが未設定・実在しない・`StackNestViewerSupport` が無いなら、トークンを出さずに従来の開き方
     /// （未設定ならその失敗を報告する）へ。
-    private func referenceViewer(for book: BookRow) -> ReferenceViewer? {
+    func referenceViewer(for book: BookRow) -> ReferenceViewer? {
         guard ExternalViewerSyncRouting.localOpensByReference(
             path: book.path ?? "",
             useBuiltInImageViewer: viewerSettings.useBuiltInImageViewer,
@@ -1900,16 +1900,16 @@ final class AppState {
     // MARK: - 外部ビューアの頼みによる渡し直し（手順は `AppState+ViewerReopen.swift`）
 
     /// 渡し直す先。今の設定で、この本を参照ファイルで渡す外部ビューア。参照ファイルで渡さない本なら nil。
-    func reopenViewer(for book: BookRow) async -> ReferenceViewer? {
+    func reopenViewer(for book: BookRow, userExtensions: UserExtensionMap) async -> ReferenceViewer? {
         guard let viewer = referenceViewer(for: book),
-              await servesPagesByReference(book, userExtensions: userExtensions()) else { return nil }
+              await servesPagesByReference(book, userExtensions: userExtensions) else { return nil }
         return viewer
     }
 
     /// 渡し直す用意。使われたかの確認は始めないので、その知らせは受けない。
-    func prepareReopenHandoff(_ book: BookRow, viewer: ReferenceViewer) async
+    func prepareReopenHandoff(_ book: BookRow, viewer: ReferenceViewer, userExtensions: UserExtensionMap) async
         -> Result<ExternalViewerHandoff.PreparedHandoff, ExternalViewerHandoff.Failure> {
-        await prepareLocalHandoff(book, viewer: viewer, userExtensions: userExtensions())
+        await prepareLocalHandoff(book, viewer: viewer, userExtensions: userExtensions)
     }
 
     /// 用意した本を渡し、ビューアの起動の完了まで待つ。

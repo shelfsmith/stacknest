@@ -57,11 +57,14 @@ final class ViewerReopenCoordinator {
         return await reply(for: claim)
     }
 
-    /// `shared` が使う入口。開いている書庫を UUID で探し、その窓に本を渡し直させる。
+    /// `shared` が使う入口。書庫は、127.0.0.1 の口が使うのと同じ配信の一覧から UUID で選び、その窓に渡し直させる。
+    /// 同じ UUID の書庫がいくつも開いているとき、口と違う書庫を選ぶと、渡した鍵で本を読めない。
     static func reopen(_ claim: ViewerReopenClaim) async -> ViewerReopenResult {
-        guard let state = AppState.activeInstances.allObjects.first(where: {
-            !$0.isClosing && $0.librarySettings?.libraryUUID == claim.libraryUUID
-        }) else { return .libraryNotOpen }
+        guard let served = ServedLibraryPublisher.directory.libraries(sharedRemotelyOnly: false)
+                .first(where: { $0.uuid == claim.libraryUUID }),
+              let state = AppState.activeInstances.allObjects.first(where: {
+                  !$0.isClosing && $0.bundleURL == served.bundleURL
+              }) else { return .libraryNotOpen }
         return await state.reopenInExternalViewer(claim)
     }
 

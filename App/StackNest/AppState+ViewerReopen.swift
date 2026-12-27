@@ -9,22 +9,42 @@ extension AppState {
     ///
     /// 結果は返すだけで、画面には出さない。既読・最後に読んだ本・最近開いたライブラリ・お知らせも変えない。
     func reopenInExternalViewer(_ claim: ViewerReopenClaim) async -> ViewerReopenResult {
+        let book: BookRow
+        switch checkReopen(claim) {
+        case .refused(let refusal): return refusal
+        case .ready(let found): book = found
+        }
+        let userExtensions = self.userExtensions()
+        guard let viewer = await reopenViewer(for: book, userExtensions: userExtensions) else { return .viewerChanged }
+        let prepared: ExternalViewerHandoff.PreparedHandoff
+        switch await prepareReopenHandoff(book, viewer: viewer, userExtensions: userExtensions) {
+        case .failure(let failure): return reopenRefusal(for: failure)
+        case .success(let item): prepared = item
+        }
+        // The book, the lock and the settings may have changed while the pages were being read.
+        if case .refused(let refusal) = checkReopen(claim) { return refusal }
+        if let failure = await deliverReopened(prepared, viewer: viewer) { return reopenRefusal(for: failure) }
+        return .handedOver
+    }
+
+    private enum ReopenCheck {
+        case ready(BookRow)
+        case refused(ViewerReopenResult)
+    }
+
+    /// 頼みに応えてよいかを、今の状態で確かめる。用意の前と渡す直前の両方で使う（途中に中断は無い）。
+    private func checkReopen(_ claim: ViewerReopenClaim) -> ReopenCheck {
         // Before looking the book up: a locked library must not reveal which books it has.
-        if let refusal = reopenLockRefusal() { return refusal }
+        if let refusal = reopenLockRefusal() { return .refused(refusal) }
         let book: BookRow?
-        do { book = try database?.fetchBook(id: claim.bookID) } catch { return .libraryNotOpen }
+        do { book = try database?.fetchBook(id: claim.bookID) } catch { return .refused(.libraryNotOpen) }
         guard let book, ViewerTokenRecord.bookStamp(dateAdded: book.dateAdded) == claim.bookStamp else {
-            return .bookNotFound
+            return .refused(.bookNotFound)
         }
-        guard let viewer = await reopenViewer(for: book),
-              viewer.declaration.bundleIdentifier == claim.viewerBundleIdentifier else { return .viewerChanged }
-        switch await prepareReopenHandoff(book, viewer: viewer) {
-        case .failure(let failure):
-            return reopenRefusal(for: failure)
-        case .success(let prepared):
-            if let failure = await deliverReopened(prepared, viewer: viewer) { return reopenRefusal(for: failure) }
-            return .handedOver
+        guard referenceViewer(for: book)?.declaration.bundleIdentifier == claim.viewerBundleIdentifier else {
+            return .refused(.viewerChanged)
         }
+        return .ready(book)
     }
 
     /// 施錠していて解錠していなければ `libraryLocked`、施錠の値を読めない（閉じかけを含む）なら `libraryNotOpen`。
@@ -36,11 +56,9 @@ extension AppState {
         }
     }
 
-    /// 用意・受け渡しの失敗を結果にする。用意の側は、施錠の値を読めないときも `libraryLocked`、途中で書庫が閉じたときは
-    /// `tokenUnavailable` を返すので、ここで見分け直す。
+    /// 用意・受け渡しの失敗を結果にする。待つ間に施錠された・書庫が閉じたなら、失敗の種類によらずそちらを返す。
     private func reopenRefusal(for failure: ExternalViewerHandoff.Failure) -> ViewerReopenResult {
-        if failure == .libraryLocked || failure == .tokenUnavailable, let refusal = reopenLockRefusal() { return refusal }
-        return Self.reopenResult(for: failure)
+        reopenLockRefusal() ?? Self.reopenResult(for: failure)
     }
 
     static func reopenResult(for failure: ExternalViewerHandoff.Failure) -> ViewerReopenResult {

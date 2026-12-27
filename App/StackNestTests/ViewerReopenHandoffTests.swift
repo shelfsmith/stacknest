@@ -14,7 +14,6 @@ extension ExternalViewerSyncWiringTests {
     @MainActor
     @Suite("外部ビューアへの本の渡し直し", .serialized)
     struct ViewerReopenHandoffTests {
-        private static let secret = Data(repeating: 7, count: 32)
         private static let viewerID = "com.example.fakeviewer"
         private struct LaunchError: Error {}
 
@@ -27,6 +26,9 @@ extension ExternalViewerSyncWiringTests {
             let dir: URL
             let lastReads = LastReads()
             let useChecks = Delays()
+            let endpoint = EndpointFlag()
+            /// 使い捨ての設定に置いた券の秘密。
+            let secret: Data
             private(set) var launches = 0
             private(set) var reported: [(viewer: URL, json: [String: Any], reference: StackNestBookReference)] = []
             var launchError: (any Error)?
@@ -38,6 +40,7 @@ extension ExternalViewerSyncWiringTests {
                 let suite = ExternalViewerSyncWiringTests()
                 env = try suite.makeEnv(sync: true)
                 env.settings.allowsReopenFromExternalViewer = true
+                secret = ServerPreferences.ensureViewerReopenSecret(defaults: env.suite)
                 dir = env.base.appendingPathComponent("folder-book", isDirectory: true)
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 for i in 0..<3 { try Data("p\(i)".utf8).write(to: dir.appendingPathComponent("p\(i).jpg")) }
@@ -52,11 +55,13 @@ extension ExternalViewerSyncWiringTests {
                 state.userExtensions = { [:] }
 
                 let useChecks = self.useChecks
-                var handoff = suite.handoff(env, lastReads: lastReads,
+                var handoff = suite.handoff(env, endpoint: endpoint, lastReads: lastReads,
                                             sleep: { useChecks.append($0); throw CancellationError() })
                 let settings = env.settings
-                let signer = ViewerReopenTicketSigner(secret: ViewerReopenHandoffTests.secret)
-                handoff.reopenTicket = { settings.acceptsViewerReopen ? signer.ticket(for: $0) : nil }
+                let defaults = env.suite
+                handoff.reopenTicket = {
+                    ExternalViewerHandoff.signedReopenTicket(for: $0, settings: settings, defaults: defaults)
+                }
                 try insertBook(id: 1, path: dir.path)
                 try db.saveViewerState(bookID: 1, spreadEnabled: false, coverOffset: false, lastPage: 2)
                 handoff.localPageCount = { [unowned self] _, _ in
@@ -65,6 +70,7 @@ extension ExternalViewerSyncWiringTests {
                 }
                 state.viewerHandoff = handoff
                 AppState.activeInstances.add(state)
+                ServedLibraryPublisher.republish()
 
                 HelperLauncher.launch = { [unowned self] _, _ in self.launches += 1 }
                 HelperLauncher.launchMany = { [unowned self] _, _ in self.launches += 1 }
@@ -79,13 +85,14 @@ extension ExternalViewerSyncWiringTests {
             func tearDown() {
                 (HelperLauncher.launch, HelperLauncher.launchMany, HelperLauncher.launchReporting) = original
                 AppState.activeInstances.remove(state)
+                ServedLibraryPublisher.republish()
                 env.cleanup()
             }
 
-            func insertBook(id: Int, path: String) throws {
+            func insertBook(id: Int, path: String, addedAt: TimeInterval = 100) throws {
                 try db.insertBook(BookRecord(
                     id: id, title: "本の題名", author: nil, genre: nil,
-                    path: path, dateAdded: Date(timeIntervalSince1970: 100), playDate: nil,
+                    path: path, dateAdded: Date(timeIntervalSince1970: addedAt), playDate: nil,
                     bookType: 0, fileType: 2, pages: 3, myRate: 0, unseen: true,
                     keywordA: nil, keywordB: nil, keywordC: nil, neta: nil))
             }
@@ -104,11 +111,25 @@ extension ExternalViewerSyncWiringTests {
                 try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: url)
             }
 
+            /// 設定の外部ビューアを、bundle id の違う別のアプリに変える。
+            func switchToAnotherViewer() throws {
+                let other = env.base.appendingPathComponent("OtherViewer.app", isDirectory: true)
+                try FileManager.default.copyItem(at: env.viewerApp, to: other)
+                let url = other.appendingPathComponent("Contents/Info.plist")
+                var plist = try #require(try PropertyListSerialization.propertyList(
+                    from: Data(contentsOf: url), options: [], format: nil) as? [String: Any])
+                plist["CFBundleIdentifier"] = "com.example.other"
+                try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: url)
+                env.settings.externalViewerAppPath = other.path
+            }
+
+            func removeSecret() { env.suite.removeObject(forKey: "viewer_reopen_secret") }
+
             func lock(_ hash: String) throws { try db.setLibrarySetting(key: "lock_password_hash", value: hash) }
         }
 
-        private func claim(in ticket: Any?) -> ViewerReopenClaim? {
-            (ticket as? String).flatMap { ViewerReopenTicketSigner(secret: Self.secret).claim(from: $0) }
+        private func claim(in ticket: Any?, _ f: Fixture) -> ViewerReopenClaim? {
+            (ticket as? String).flatMap { ViewerReopenTicketSigner(secret: f.secret).claim(from: $0) }
         }
 
         // MARK: - 渡し直し
@@ -131,7 +152,7 @@ extension ExternalViewerSyncWiringTests {
                 Issue.record("渡した鍵が有効でない"); return
             }
             #expect(record.bookID == 1)
-            #expect(claim(in: first.json["reopenTicket"]) == f.claim(), "渡し直した参照ファイルにも券が載る")
+            #expect(claim(in: first.json["reopenTicket"], f) == f.claim(), "渡し直した参照ファイルにも券が載る")
             // 既読・最後に読んだ本・最近開いたライブラリ・お知らせは変えず、使われたかの確かめも始めない。
             for _ in 0..<20 { await Task.yield() }
             #expect(f.useChecks.values.isEmpty)
@@ -161,22 +182,26 @@ extension ExternalViewerSyncWiringTests {
         // MARK: - 断り
 
         enum Refusal: CaseIterable, Sendable {
-            case libraryClosed, databaseClosed, databaseClosedWhileCounting
+            case libraryClosed, otherLibrary, databaseClosed, databaseClosedWhileCounting
             case locked, passwordChanged, lockedWhileCounting
-            case missingBook, otherStamp
-            case otherViewer, viewerWithoutBundleID, viewerWithoutSupport, viewerAppMissing, builtInViewer, epub, unreadableAsPages
-            case pageCountFails, endpointStopped, referenceNotWritten, launchFails
+            case missingBook, otherStamp, bookRemovedWhileCounting, bookReplacedWhileCounting
+            case otherViewer, viewerChangedWhileCounting, viewerWithoutBundleID, viewerWithoutSupport, viewerAppMissing, builtInViewer, epub, unreadableAsPages
+            case pageCountFails, endpointStopped, endpointStoppedWhileCounting, referenceNotWritten, launchFails
             // 2 つ重なったときは、先に確かめる方の結果になる。
             case lockedAndMissing, otherStampAndOtherViewer, otherViewerAndPageCountFails
+            case lockedAndBookRemovedWhileCounting, lockedAndPageCountFailsWhileCounting
 
             var expected: ViewerReopenResult {
                 switch self {
-                case .libraryClosed, .databaseClosed, .databaseClosedWhileCounting: .libraryNotOpen
-                case .locked, .passwordChanged, .lockedWhileCounting, .lockedAndMissing: .libraryLocked
-                case .missingBook, .otherStamp, .otherStampAndOtherViewer: .bookNotFound
-                case .otherViewer, .viewerWithoutBundleID, .viewerWithoutSupport, .viewerAppMissing, .builtInViewer,
+                case .libraryClosed, .otherLibrary, .databaseClosed, .databaseClosedWhileCounting: .libraryNotOpen
+                case .locked, .passwordChanged, .lockedWhileCounting, .lockedAndMissing,
+                     .lockedAndBookRemovedWhileCounting, .lockedAndPageCountFailsWhileCounting: .libraryLocked
+                case .missingBook, .otherStamp, .otherStampAndOtherViewer,
+                     .bookRemovedWhileCounting, .bookReplacedWhileCounting: .bookNotFound
+                case .otherViewer, .viewerChangedWhileCounting, .viewerWithoutBundleID, .viewerWithoutSupport, .viewerAppMissing, .builtInViewer,
                      .epub, .unreadableAsPages, .otherViewerAndPageCountFails: .viewerChanged
-                case .pageCountFails, .endpointStopped, .referenceNotWritten, .launchFails: .handoffFailed
+                case .pageCountFails, .endpointStopped, .endpointStoppedWhileCounting, .referenceNotWritten,
+                     .launchFails: .handoffFailed
                 }
             }
         }
@@ -187,6 +212,9 @@ extension ExternalViewerSyncWiringTests {
             var claim = f.claim()
             switch refusal {
             case .libraryClosed: AppState.activeInstances.remove(f.state)
+            case .otherLibrary:
+                claim = ViewerReopenClaim(libraryUUID: UUID().uuidString, bookID: 1, bookStamp: "added:100",
+                                          viewerBundleIdentifier: Self.viewerID)
             case .databaseClosed: f.db.close()
             case .databaseClosedWhileCounting: f.whileCounting = { [db = f.db] in db.close() }
             case .locked: try f.lock("H1")
@@ -197,7 +225,14 @@ extension ExternalViewerSyncWiringTests {
             case .lockedWhileCounting: f.whileCounting = { [unowned f] in try f.lock("H1") }
             case .missingBook: claim = f.claim(bookID: 999)
             case .otherStamp: claim = f.claim(stamp: "added:101")
+            case .bookRemovedWhileCounting: f.whileCounting = { [unowned f] in try f.db.deleteBook(id: 1) }
+            case .bookReplacedWhileCounting:
+                f.whileCounting = { [unowned f] in
+                    try f.db.deleteBook(id: 1)
+                    try f.insertBook(id: 1, path: f.dir.path, addedAt: 200)
+                }
             case .otherViewer: try f.setViewerBundleID("com.example.other")
+            case .viewerChangedWhileCounting: f.whileCounting = { [unowned f] in try f.switchToAnotherViewer() }
             case .viewerWithoutBundleID: try f.setViewerBundleID(nil)
             case .viewerWithoutSupport: try ExternalViewerSyncWiringTests.writeTypeOnlyInfoPlist(f.env.viewerApp)
             case .viewerAppMissing:
@@ -212,7 +247,8 @@ extension ExternalViewerSyncWiringTests {
                 f.state.canServePages = { _, _ in false }
                 claim = f.claim(bookID: 2)
             case .pageCountFails: f.whileCounting = { throw LaunchError() }
-            case .endpointStopped: f.state.viewerHandoff.isLocalEndpointRunning = { false }
+            case .endpointStopped: f.endpoint.running = false
+            case .endpointStoppedWhileCounting: f.whileCounting = { [unowned f] in f.endpoint.running = false }
             case .referenceNotWritten:
                 // A plain file where the reference folder should be.
                 try Data().write(to: f.env.base.appendingPathComponent("AppSupport"))
@@ -226,6 +262,16 @@ extension ExternalViewerSyncWiringTests {
             case .otherViewerAndPageCountFails:
                 try f.setViewerBundleID("com.example.other")
                 f.whileCounting = { throw LaunchError() }
+            case .lockedAndBookRemovedWhileCounting:
+                f.whileCounting = { [unowned f] in
+                    try f.lock("H1")
+                    try f.db.deleteBook(id: 1)
+                }
+            case .lockedAndPageCountFailsWhileCounting:
+                f.whileCounting = { [unowned f] in
+                    try f.lock("H1")
+                    throw LaunchError()
+                }
             }
             let recent = UserDefaultsKeys.lastOpenedBundleURLs()
             let unlocked = f.state.isUnlocked
@@ -244,9 +290,7 @@ extension ExternalViewerSyncWiringTests {
             #expect(f.state.isUnlocked == unlocked)
             #expect(f.state.needsUnlock == needsUnlock)
             #expect(f.state.librarySettings?.lockPasswordHash == knownHash)
-            if refusal != .databaseClosed, refusal != .databaseClosedWhileCounting {
-                #expect(try f.db.fetchBook(id: 1)?.unseen == true)
-            }
+            if f.db.isOpen, let book = try f.db.fetchBook(id: 1) { #expect(book.unseen) }
         }
 
         /// 今のビューアを確かめる間に書庫が閉じたら、「渡せなかった」ではなく「開いていない」と答える。
@@ -266,12 +310,75 @@ extension ExternalViewerSyncWiringTests {
             #expect(f.launches == 0)
         }
 
+        /// 足した拡張子の本を読めるか確かめる間に本が消えたら渡さない。
+        @Test func bookRemovedWhileCheckingThePages() async throws {
+            let f = try Fixture(); defer { f.tearDown() }
+            try f.insertBook(id: 2, path: f.env.base.appendingPathComponent("book.xyz").path)
+            f.state.userExtensions = { ["xyz": .archive] }
+            f.state.canServePages = { [db = f.db] _, _ in
+                try? db.deleteBook(id: 2)
+                return true
+            }
+            #expect(await ViewerReopenCoordinator.reopen(f.claim(bookID: 2)) == .bookNotFound)
+            #expect(f.reported.isEmpty)
+        }
+
+        /// 足した拡張子の一覧は 1 回の頼みで 1 度だけ読む（途中で変わっても、確かめと用意が食い違わない）。
+        @Test func readsTheUserExtensionsOncePerRequest() async throws {
+            let f = try Fixture(); defer { f.tearDown() }
+            var reads = 0
+            f.state.userExtensions = { reads += 1; return [:] }
+            #expect(await ViewerReopenCoordinator.reopen(f.claim()) == .handedOver)
+            #expect(reads == 1)
+        }
+
+        // MARK: - どの窓で渡すか
+
+        /// 同じ UUID の書庫が 2 つ開いていたら、127.0.0.1 の口と同じく配信の一覧の先頭の方で渡す。
+        @Test(arguments: [true, false])
+        func usesTheLibraryTheEndpointServes(unlockedFirst: Bool) async throws {
+            let f = try Fixture(); defer { f.tearDown() }
+            let db = try Database.openInMemory()
+            try db.migrate()
+            try db.setLibrarySetting(key: "library_uuid", value: f.uuid)
+            try db.setLibrarySetting(key: "lock_password_hash", value: "H1")
+            let twin = AppState(bundleURL: f.env.base.appendingPathComponent("twin.stacknest"))
+            twin.database = db
+            twin.librarySettings = try LibrarySettings(database: db)
+            AppState.activeInstances.add(twin)
+            defer { AppState.activeInstances.remove(twin) }
+            ServedLibraryPublisher.republish()
+            let entries = ServedLibraryPublisher.directory.current()
+            let main = entries.filter { $0.library.bundleURL == f.state.bundleURL }
+            let other = entries.filter { $0.library.bundleURL == twin.bundleURL }
+            try #require(main.count == 1 && other.count == 1)
+            let rest = entries.filter { $0.library.uuid != f.uuid }
+            // No suspension between here and the lookup, so other suites cannot republish in between.
+            ServedLibraryPublisher.directory.replace((unlockedFirst ? main + other : other + main) + rest)
+            let result = await ViewerReopenCoordinator.reopen(f.claim())
+            #expect(result == (unlockedFirst ? .handedOver : .libraryLocked))
+            #expect(f.reported.count == (unlockedFirst ? 1 : 0))
+        }
+
+        /// 登録と一覧に残っていても、閉じかけの窓では渡さない。
+        @Test func closingWindowIsNotUsed() async throws {
+            let f = try Fixture(); defer { f.tearDown() }
+            let entries = ServedLibraryPublisher.directory.current()
+            f.state.librarySettings?.backupEnabled = false
+            f.state.closeBundle()
+            #expect(f.state.isClosing)
+            AppState.activeInstances.add(f.state)
+            ServedLibraryPublisher.directory.replace(entries)
+            #expect(await ViewerReopenCoordinator.reopen(f.claim()) == .libraryNotOpen)
+            #expect(f.reported.isEmpty)
+        }
+
         /// 用意の後に施錠されたら、渡す直前の確かめ直しで断る。
         @Test func rechecksTheLockRightBeforeDelivering() async throws {
             let f = try Fixture(); defer { f.tearDown() }
             let book = try #require(try f.db.fetchBook(id: 1))
-            let viewer = try #require(await f.state.reopenViewer(for: book))
-            let prepared = try await f.state.prepareReopenHandoff(book, viewer: viewer).get()
+            let viewer = try #require(await f.state.reopenViewer(for: book, userExtensions: [:]))
+            let prepared = try await f.state.prepareReopenHandoff(book, viewer: viewer, userExtensions: [:]).get()
             try f.lock("H1")
             #expect(await f.state.deliverReopened(prepared, viewer: viewer) == .libraryLocked)
             #expect(f.reported.isEmpty)
@@ -302,7 +409,7 @@ extension ExternalViewerSyncWiringTests {
         @Test func ordinaryHandoffCarriesATicket() async throws {
             let f = try Fixture(); defer { f.tearDown() }
             let json = try #require(try await ordinaryHandoff(f))
-            #expect(claim(in: json["reopenTicket"]) == f.claim())
+            #expect(claim(in: json["reopenTicket"], f) == f.claim())
             #expect(try f.db.fetchBook(id: 1)?.unseen == false, "いつもの受け渡しは今までどおり既読にする")
         }
 
@@ -311,6 +418,38 @@ extension ExternalViewerSyncWiringTests {
             f.env.settings.allowsReopenFromExternalViewer = false
             let json = try #require(try await ordinaryHandoff(f))
             #expect(json["reopenTicket"] == nil)
+        }
+
+        @Test func ordinaryHandoffWithoutASecretHasNoTicket() async throws {
+            let f = try Fixture(); defer { f.tearDown() }
+            f.removeSecret()
+            let json = try #require(try await ordinaryHandoff(f))
+            #expect(json["reopenTicket"] == nil)
+            #expect(ServerPreferences.viewerReopenSecretIfPresent(defaults: f.env.suite) == nil, "受け渡しで秘密を作らない")
+        }
+
+        /// 用意の途中で同期がオフになったら、券は載せない。
+        @Test func syncTurnedOffWhileCountingHasNoTicket() async throws {
+            let f = try Fixture(); defer { f.tearDown() }
+            let book = try #require(try f.db.fetchBook(id: 1))
+            let viewer = try #require(await f.state.reopenViewer(for: book, userExtensions: [:]))
+            let withSync = try await f.state.prepareReopenHandoff(book, viewer: viewer, userExtensions: [:]).get()
+            #expect(withSync.reference.reopenTicket != nil)
+            f.whileCounting = { [unowned f] in f.env.settings.syncsReadingPositionWithExternalViewer = false }
+            let withoutSync = try await f.state.prepareReopenHandoff(book, viewer: viewer, userExtensions: [:]).get()
+            #expect(withoutSync.reference.reopenTicket == nil)
+        }
+
+        /// 渡し直しでは動かさないものが、いつもの受け渡しでは動く。
+        @Test func ordinaryHandoffRecordsTheBookAndChecksItsUse() async throws {
+            let f = try Fixture(); defer { f.tearDown() }
+            let book = try #require(try f.db.fetchBook(id: 1))
+            f.state.openBooks([book])
+            try await waitUntil("the use check") { !f.useChecks.values.isEmpty }
+            #expect(f.launches == 1)
+            #expect(f.reported.isEmpty)
+            #expect(f.lastReads.items.count == 1)
+            #expect(try f.db.fetchBook(id: 1)?.unseen == false)
         }
 
         @Test func ordinaryHandoffWithoutSyncOpensTheFile() async throws {
@@ -354,6 +493,7 @@ extension ExternalViewerSyncWiringTests {
 
         // MARK: - 本物の券の作り方
 
+        /// 3 つの条件（開き直しの設定・同期・秘密）を 1 つずつ欠く。ほかの 2 つは満たしている。
         @Test func signsOnlyWhenAllowedAndASecretExists() throws {
             let f = try Fixture(); defer { f.tearDown() }
             let settings = f.env.settings
@@ -361,16 +501,17 @@ extension ExternalViewerSyncWiringTests {
             func ticket() -> String? {
                 ExternalViewerHandoff.signedReopenTicket(for: f.claim(), settings: settings, defaults: defaults)
             }
-            #expect(ticket() == nil, "秘密が無ければ券なし")
-            #expect(ServerPreferences.viewerReopenSecretIfPresent(defaults: defaults) == nil, "ここで秘密を作らない")
-            let secret = ServerPreferences.ensureViewerReopenSecret(defaults: defaults)
-            let signed = try #require(ticket())
-            #expect(ViewerReopenTicketSigner(secret: secret).claim(from: signed) == f.claim())
+            #expect(claim(in: ticket(), f) == f.claim())
             settings.allowsReopenFromExternalViewer = false
             #expect(ticket() == nil)
             settings.allowsReopenFromExternalViewer = true
             settings.syncsReadingPositionWithExternalViewer = false
             #expect(ticket() == nil)
+            settings.syncsReadingPositionWithExternalViewer = true
+            #expect(ticket() != nil)
+            f.removeSecret()
+            #expect(ticket() == nil)
+            #expect(ServerPreferences.viewerReopenSecretIfPresent(defaults: defaults) == nil, "ここで秘密を作らない")
         }
     }
 }
