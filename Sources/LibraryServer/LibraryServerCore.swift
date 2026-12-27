@@ -141,7 +141,8 @@ public struct LibraryServerConfig: Sendable {
     /// （`LocalControlController.makeConfig`）だけが false にする。
     public var hidesLockedLibraryCounts: Bool
     /// 外部ビューアからの開き直しの頼み（`POST /api/v1/viewer/reopen`）。nil なら道を生やさない（404）。
-    /// 127.0.0.1 の口だけに付ける。`viewerTokenIssuer` が `.localEndpoint` でない口では、渡しても道は生えない。
+    /// 127.0.0.1 の口だけに付ける。`viewerTokenIssuer` が `.localEndpoint` で、`allowedAuthorities` がある口
+    /// （口の門が `Host` と `Origin` を確かめる口）でなければ、渡しても道は生えない。
     public var viewerReopen: ViewerReopenEndpoint?
 
     /// G60 v3: 中継を付けてよい形か（中継は 127.0.0.1 の口だけ＝発行先 `.localEndpoint` の口だけ）。
@@ -688,8 +689,9 @@ public struct LibraryServerCore: Sendable {
             return caps
         }
         // 外部ビューアの開き直し。券だけを自分で確かめるので、Bearer 認証の群の外に置く。
-        // 127.0.0.1 の口（発行先 `.localEndpoint`）だけに生やす。
-        if let endpoint = config.viewerReopen, config.viewerTokenIssuer == .localEndpoint {
+        // 127.0.0.1 の口（発行先 `.localEndpoint`）で、門が `Host` と `Origin` を確かめるときだけ生やす。
+        if let endpoint = config.viewerReopen, config.viewerTokenIssuer == .localEndpoint,
+           config.allowedAuthorities != nil {
             router.post("/api/v1/viewer/reopen") { request, context in
                 try await ViewerReopenRoute.handle(request, context, endpoint: endpoint)
             }

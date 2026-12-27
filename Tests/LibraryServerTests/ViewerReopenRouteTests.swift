@@ -37,6 +37,7 @@ struct ViewerReopenRouteTests {
     /// 127.0.0.1 の口と同じ形（`.router` の試験の authority は `localhost`）。
     private func localCore(_ endpoint: ViewerReopenEndpoint?, libraries: [ServedLibrary] = [],
                            viewerTokens: ViewerTokenStore? = nil, grants: [Grant]? = nil,
+                           acceptsPrincipalTokens: Bool = true,
                            allowedAuthorities: Set<String> = ["localhost"]) -> LibraryServerCore {
         var provider: (@Sendable () -> [Grant])?
         if let grants { provider = { grants } }
@@ -44,6 +45,7 @@ struct ViewerReopenRouteTests {
             config: .init(host: "127.0.0.1", port: 0, token: "unused-read", editToken: "cli-token",
                           apiOnly: true, adminTier: true, grantsProvider: provider,
                           viewerTokens: viewerTokens, viewerTokenIssuer: .localEndpoint,
+                          acceptsPrincipalTokens: acceptsPrincipalTokens,
                           acceptsQueryCredential: false, allowedAuthorities: allowedAuthorities,
                           viewerReopen: endpoint),
             dataSource: StaticLibraryDataSource(libraries: libraries))
@@ -76,6 +78,8 @@ struct ViewerReopenRouteTests {
         (.disabled, 403, #"{"reason":"disabled"}"#, nil),
         (.starting, 503, #"{"reason":"starting"}"#, "1"),
         (.tooManyRequests(retryAfter: 17), 429, #"{"reason":"tooManyRequests"}"#, "17"),
+        (.tooManyRequests(retryAfter: 0), 429, #"{"reason":"tooManyRequests"}"#, "1"),
+        (.tooManyRequests(retryAfter: -5), 429, #"{"reason":"tooManyRequests"}"#, "1"),
         (.libraryNotOpen, 409, #"{"reason":"libraryNotOpen"}"#, nil),
         (.libraryLocked, 409, #"{"reason":"libraryLocked"}"#, nil),
         (.viewerChanged, 409, #"{"reason":"viewerChanged"}"#, nil),
@@ -123,6 +127,8 @@ struct ViewerReopenRouteTests {
             ("空の Bearer", Self.uri, [.authorization: "Bearer "]),
             ("Bearer だけ", Self.uri, [.authorization: "Bearer"]),
             ("Bearer でない", Self.uri, [.authorization: ticket]),
+            ("小文字の bearer", Self.uri, [.authorization: "bearer \(ticket)"]),
+            ("Bearer の後の空白が 2 つ", Self.uri, [.authorization: "Bearer  \(ticket)"]),
             ("本専用の鍵", Self.uri, bearer(bookKey)),
             ("CLI の鍵", Self.uri, bearer("cli-token")),
             ("別の秘密の券", Self.uri, bearer(otherSecret)),
@@ -133,6 +139,10 @@ struct ViewerReopenRouteTests {
             for (name, uri, headers) in refused {
                 expectInvalidTicket(try await post(client, uri: uri, headers: headers), name)
             }
+            let session = try await post(client, uri: "/api/v1/session", headers: bearer("cli-token"), body: "")
+            #expect(session.status == .ok)
+            let sessionKey = try JSONDecoder().decode(SessionReply.self, from: Data(session.body.utf8)).sessionToken
+            expectInvalidTicket(try await post(client, headers: bearer(sessionKey)), "セッションの鍵")
         }
         let grant = Grant(id: "adm", label: "a", token: "grant-token", tier: .admin, scope: .all,
                           createdAt: Date(timeIntervalSince1970: 0))
@@ -140,6 +150,18 @@ struct ViewerReopenRouteTests {
             expectInvalidTicket(try await post(client, headers: bearer("grant-token")), "グラントの鍵")
         }
         #expect(calls.claims.isEmpty)
+    }
+
+    /// 本専用の鍵だけを受ける口でも、券で道が通る。
+    @Test func ticketWorksWithoutPrincipalTokens() async throws {
+        let calls = Calls()
+        let ticket = try ticket()
+        try await localCore(endpoint(calls), acceptsPrincipalTokens: false).buildApplication().test(.router) { client in
+            let r = try await post(client, headers: bearer(ticket))
+            #expect(r.status == .ok)
+            expectInvalidTicket(try await post(client, headers: bearer("cli-token")), "CLI の鍵")
+        }
+        #expect(calls.claims.count == 1)
     }
 
     /// 秘密は要求のたびに読む。無ければどの券も通らない。
@@ -212,11 +234,13 @@ struct ViewerReopenRouteTests {
             headers[.origin] = "http://localhost"
             let r = try await post(client, headers: headers)
             #expect(r.status == .forbidden)
+            #expect(r.body.isEmpty)
         }
         try await localCore(endpoint(calls), allowedAuthorities: ["127.0.0.1:1"]).buildApplication()
             .test(.router) { client in
                 let r = try await post(client, headers: bearer(ticket))
                 #expect(r.status == .forbidden)
+                #expect(r.body.isEmpty)
             }
         #expect(calls.claims.isEmpty)
     }
@@ -244,6 +268,22 @@ struct ViewerReopenRouteTests {
                 let r = try await post(client, headers: bearer(ticket))
                 #expect(r.status == .notFound)
             }
+        }
+        #expect(calls.claims.isEmpty)
+    }
+
+    /// 発行先と `allowedAuthorities` の両方がそろわない口では、設定を渡しても道は無い。
+    @Test(arguments: [(.localEndpoint, nil), (.sharedServer, ["localhost"])] as [(ViewerTokenIssuer, Set<String>?)])
+    func routeNeedsTheLocalEndpointAndItsGate(_ issuer: ViewerTokenIssuer, _ authorities: Set<String>?) async throws {
+        let calls = Calls()
+        let ticket = try ticket()
+        let core = LibraryServerCore(
+            config: .init(port: 0, token: "tk", viewerTokenIssuer: issuer, allowedAuthorities: authorities,
+                          viewerReopen: endpoint(calls)),
+            dataSource: StaticLibraryDataSource(libraries: []))
+        try await core.buildApplication().test(.router) { client in
+            let r = try await post(client, headers: bearer(ticket))
+            #expect(r.status == .notFound)
         }
         #expect(calls.claims.isEmpty)
     }
@@ -313,16 +353,25 @@ struct ViewerReopenRouteTests {
         let logger = Logger(label: "viewer-reopen-test") { _ in CapturingLogHandler(lines: lines) }
         logger.trace("probe")
         #expect(lines.all.count == 1)
-        for result in [ViewerReopenResult.handedOver, .handoffFailed] {
-            let responder = localCore(endpoint(Calls(), result: result)).buildRouter().buildResponder()
-            for body in [Self.body, "not json", String(repeating: "x", count: 2000)] {
+        for (result, status) in [(ViewerReopenResult.handedOver, 200), (.handoffFailed, 500)] {
+            let calls = Calls()
+            let responder = localCore(endpoint(calls, result: result)).buildRouter().buildResponder()
+            for (body, expected) in [(Self.body, status), ("not json", 400), (String(repeating: "x", count: 2000), 413)] {
                 let request = Request(
                     head: HTTPRequest(method: .post, scheme: "http", authority: "localhost", path: Self.uri,
                                       headerFields: bearer(ticket)),
                     body: RequestBody(buffer: ByteBuffer(string: body)))
                 let context = LibraryRequestContext(source: .init(channel: NIOAsyncTestingChannel(), logger: logger))
-                _ = try? await responder.respond(to: request, context: context)
+                // Refusals without a body are thrown; the application turns them into responses.
+                let code: Int
+                do {
+                    code = try await responder.respond(to: request, context: context).status.code
+                } catch let error as HTTPError {
+                    code = error.status.code
+                }
+                #expect(code == expected)
             }
+            #expect(calls.claims.count == 1)
         }
         for line in lines.all {
             #expect(!line.contains(ticket))

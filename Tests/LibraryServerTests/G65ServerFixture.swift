@@ -63,6 +63,8 @@ enum G65ServerFixture {
                           // 省くと LibraryServerCore.init の precondition でプロセスが落ちる。
                           viewerTokenIssuer: .localEndpoint,
                           viewerRelay: ViewerRelayConfig(registry: ViewerRelayRegistry()),
+                          // 開き直しの道は、authority を確かめる口だけに生える（`.router` の試験の authority は localhost）。
+                          allowedAuthorities: ["localhost"],
                           // 券を確かめるだけで、本は渡さない。
                           viewerReopen: ViewerReopenEndpoint(signer: { reopenSigner }, reopen: { _ in .disabled })),
             dataSource: StaticLibraryDataSource(libraries: libraries))

@@ -16,7 +16,7 @@ public enum ViewerReopenResult: Sendable, Equatable {
     case disabled
     /// アプリが起動の途中。
     case starting
-    /// 回数が多すぎる。`retryAfter` は待つ秒数。
+    /// 回数が多すぎる。`retryAfter` は待つ秒数（1 未満は 1 として返す）。
     case tooManyRequests(retryAfter: Int)
     case libraryNotOpen, libraryLocked, bookNotFound, viewerChanged, handoffFailed
 }
@@ -77,7 +77,7 @@ enum ViewerReopenRoute {
         case .disabled: try refusal(.forbidden, reason: "disabled")
         case .starting: try refusal(.serviceUnavailable, reason: "starting", retryAfter: 1)
         case .tooManyRequests(let seconds):
-            try refusal(.tooManyRequests, reason: "tooManyRequests", retryAfter: seconds)
+            try refusal(.tooManyRequests, reason: "tooManyRequests", retryAfter: max(1, seconds))
         case .libraryNotOpen: try refusal(.conflict, reason: "libraryNotOpen")
         case .libraryLocked: try refusal(.conflict, reason: "libraryLocked")
         case .viewerChanged: try refusal(.conflict, reason: "viewerChanged")
