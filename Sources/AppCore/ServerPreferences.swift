@@ -164,12 +164,13 @@ public enum ServerPreferences {
     // MARK: - 外部ビューアの開き直しの券の秘密
 
     private static let viewerReopenSecretKey = "viewer_reopen_secret"
-    private static let viewerReopenSecretLength = 32
+    /// 秘密を作って保存する間を直列にする。`NSLock` は再入できないので、持ったまま `ensure…`・`regenerate…` を呼ばない。
+    private static let viewerReopenSecretLock = NSLock()
 
     /// 券の秘密を読む。無ければ nil で、作らない。長さの違う値も無いものとみなす。
     public static func viewerReopenSecretIfPresent(defaults: UserDefaults = .standard) -> Data? {
         guard let secret = defaults.data(forKey: viewerReopenSecretKey),
-              secret.count == viewerReopenSecretLength else { return nil }
+              secret.count == ViewerReopenTicketSigner.secretLength else { return nil }
         return secret
     }
 
@@ -177,13 +178,20 @@ public enum ServerPreferences {
     /// （券を作る・確かめるときは `viewerReopenSecretIfPresent` で読む）。
     @discardableResult
     public static func ensureViewerReopenSecret(defaults: UserDefaults = .standard) -> Data {
-        viewerReopenSecretIfPresent(defaults: defaults) ?? regenerateViewerReopenSecret(defaults: defaults)
+        viewerReopenSecretLock.withLock {
+            viewerReopenSecretIfPresent(defaults: defaults) ?? storeNewViewerReopenSecret(defaults: defaults)
+        }
     }
 
     /// 券の秘密を作り直して保存・返す。それまでの券はどれも通らなくなる。
     @discardableResult
     public static func regenerateViewerReopenSecret(defaults: UserDefaults = .standard) -> Data {
-        let secret = SymmetricKey(size: SymmetricKeySize(bitCount: viewerReopenSecretLength * 8))
+        viewerReopenSecretLock.withLock { storeNewViewerReopenSecret(defaults: defaults) }
+    }
+
+    /// 新しい秘密を保存して返す。`viewerReopenSecretLock` を持って呼ぶ。
+    private static func storeNewViewerReopenSecret(defaults: UserDefaults) -> Data {
+        let secret = SymmetricKey(size: SymmetricKeySize(bitCount: ViewerReopenTicketSigner.secretLength * 8))
             .withUnsafeBytes { Data($0) }
         defaults.set(secret, forKey: viewerReopenSecretKey)
         return secret

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
+import CryptoKit
 import Foundation
+import Synchronization
 import Testing
 import StackNestTestSupport
 @testable import AppCore
@@ -19,6 +21,26 @@ struct ViewerReopenTicketTests {
             version: 1, title: "Example Book", bookURL: try #require(URL(string: book)), token: "read-token",
             expiresAt: Date(timeIntervalSince1970: 1_800_000_000), pageCount: 180, direction: .rightToLeft,
             startPage: 41, handoff: nil)
+    }
+
+    /// `claim` の JSON の base64url。
+    private static let claimPayload = "eyJib29rSUQiOjQyLCJib29rU3RhbXAiOiJhZGRlZDoxODAwMDAwMDAwIiwibGlicmFyeVVVSUQiOiI2Rjk2MTlGRi04Qjg2LUQwMTEtQjQyRC0wMEMwNEZDOTY0RkYiLCJ2aWV3ZXJCdW5kbGVJZGVudGlmaWVyIjoiY29tLmV4YW1wbGUudmlld2VyIn0"
+
+    private func base64URL(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    private func authenticationCode(_ payload: String, secret: Data = Data(repeating: 1, count: 32)) -> Data {
+        Data(HMAC<SHA256>.authenticationCode(for: Data("stacknest.viewer-reopen.v1\n\(payload)".utf8),
+                                             using: SymmetricKey(data: secret)))
+    }
+
+    /// 任意の前半に正しい署名を付けた券。
+    private func signed(_ payload: String, secret: Data = Data(repeating: 1, count: 32)) -> String {
+        payload + "." + base64URL(authenticationCode(payload, secret: secret))
     }
 
     /// `print`・`String(reflecting:)`・`dump` に出る文字列。
@@ -47,7 +69,7 @@ struct ViewerReopenTicketTests {
         #expect(try makeReference(book: "http://127.0.0.1:50123/b").with(reopenTicketToken: t).reopenTicket != nil)
     }
 
-    /// 保存済みの券が後の版でも通るように、形を固定する（鍵の順・署名の対象）。
+    /// 中身の JSON の形（鍵の順）を固定する。
     @Test func sameClaimAlwaysGivesTheSameTicket() throws {
         let first = try #require(signer().ticket(for: claim))
         for _ in 0..<20 { #expect(signer().ticket(for: claim) == first) }
@@ -58,6 +80,16 @@ struct ViewerReopenTicketTests {
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
         #expect(String(payload) == expected)
+    }
+
+    /// 保存済みの券は版をまたいで通る約束なので、券の全体を固定する。期待値は別の実装（Python の hmac・base64）で計算した。
+    /// この試験が落ちる変更をすると、利用者の手元の券が通らなくなる。
+    @Test func ticketFormatIsStableAcrossVersions() {
+        let s = ViewerReopenTicketSigner(secret: Data(0..<32))
+        let fixed = "eyJib29rSUQiOjQyLCJib29rU3RhbXAiOiJhZGRlZDoxODAwMDAwMDAwIiwibGlicmFyeVVVSUQiOiI2Rjk2MTlGRi04Qjg2LUQwMTEtQjQyRC0wMEMwNEZDOTY0RkYiLCJ2aWV3ZXJCdW5kbGVJZGVudGlmaWVyIjoiY29tLmV4YW1wbGUudmlld2VyIn0"
+            + ".qo8wdugJQFBB0OeoawNiGR3fmV-i18FESQk78xydoXA"
+        #expect(s.ticket(for: claim) == fixed)
+        #expect(s.claim(from: fixed) == claim)
     }
 
     @Test func everySingleCharacterChangeIsRefused() throws {
@@ -80,6 +112,69 @@ struct ViewerReopenTicketTests {
         for extra in 1...3 {
             #expect(s.claim(from: String(t.dropLast()) + String(alphabet[last + extra])) == nil)
         }
+    }
+
+    /// 前半の末尾の余りのビットだけが違う券も通さない。
+    @Test func unusedTrailingBitsOfThePayloadAreRefused() throws {
+        let s = signer()
+        let t = try #require(s.ticket(for: claim))
+        let parts = t.split(separator: ".").map(String.init)
+        // The payload must leave two spare bits for this check to mean anything.
+        try #require(parts[0].count % 4 == 3)
+        let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+        let last = try #require(parts[0].last.flatMap { alphabet.firstIndex(of: $0) })
+        #expect(last % 4 == 0)
+        for extra in 1...3 {
+            let payload = String(parts[0].dropLast()) + String(alphabet[last + extra])
+            #expect(s.claim(from: payload + "." + parts[1]) == nil)
+            // Refused even when the signature matches the altered text.
+            #expect(s.claim(from: signed(payload)) == nil)
+        }
+    }
+
+    @Test func shortenedSignaturesAreRefused() throws {
+        let s = signer()
+        let t = try #require(s.ticket(for: claim))
+        let parts = t.split(separator: ".").map(String.init)
+        let code = authenticationCode(parts[0])
+        #expect(s.claim(from: parts[0] + "." + base64URL(code)) == claim)
+        for count in 0..<code.count {
+            #expect(s.claim(from: parts[0] + "." + base64URL(code.prefix(count))) == nil)
+        }
+    }
+
+    /// 署名が正しくても、上限を超えた券は読まない。
+    @Test func correctlySignedTicketsOverTheLimitAreRefused() throws {
+        let s = signer()
+        var accepted = 0
+        var refused = 0
+        for length in 1400...1450 {
+            let c = ViewerReopenClaim(libraryUUID: "u", bookID: 1, bookStamp: "s",
+                                      viewerBundleIdentifier: String(repeating: "a", count: length))
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let t = signed(base64URL(try encoder.encode(c)))
+            if t.utf8.count <= 2048 {
+                #expect(s.claim(from: t) == c)
+                accepted += 1
+            } else {
+                #expect(s.claim(from: t) == nil)
+                refused += 1
+            }
+        }
+        #expect(accepted > 0)
+        #expect(refused > 0)
+    }
+
+    /// 秘密の長さが違うなら、券を作らず、読みもしない。
+    @Test func secretsOfAnotherLengthAreUnusable() {
+        for count in [0, 16, 31, 33, 64] {
+            let secret = Data(repeating: 1, count: count)
+            let s = ViewerReopenTicketSigner(secret: secret)
+            #expect(s.ticket(for: claim) == nil)
+            #expect(s.claim(from: signed(Self.claimPayload, secret: secret)) == nil)
+        }
+        #expect(signer().claim(from: signed(Self.claimPayload)) == claim)
     }
 
     @Test func anotherSecretIsRefused() throws {
@@ -156,6 +251,24 @@ struct ViewerReopenTicketTests {
         #expect(second.count == 32)
         #expect(second != first)
         #expect(ServerPreferences.viewerReopenSecretIfPresent(defaults: temp.defaults) == second)
+    }
+
+    /// 同時に呼ばれても、どの呼び出しも保存した値を返す。
+    @Test func concurrentCallersGetTheStoredSecret() {
+        for _ in 0..<20 {
+            let temp = TemporaryDefaults("viewer-reopen")
+            defer { temp.remove() }
+            nonisolated(unsafe) let defaults = temp.defaults
+            let results = Mutex<[Data]>([])
+            DispatchQueue.concurrentPerform(iterations: 64) { _ in
+                let secret = ServerPreferences.ensureViewerReopenSecret(defaults: defaults)
+                results.withLock { $0.append(secret) }
+            }
+            let all = results.withLock { $0 }
+            #expect(all.count == 64)
+            #expect(Set(all).count == 1)
+            #expect(all.first == ServerPreferences.viewerReopenSecretIfPresent(defaults: temp.defaults))
+        }
     }
 
     @Test func malformedStoredSecretReadsAsMissing() {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import CryptoKit
 import Foundation
+import StackNestViewerKitCore
 
 /// 開き直しの券の中身。どの本を、どの外部ビューアに渡したか。
 ///
@@ -38,14 +39,20 @@ public struct ViewerReopenTicketSigner: Sendable {
     /// 署名の対象の頭（用途と作り方の版）。作り方を変えるときは別の頭にする。
     private static let context = "stacknest.viewer-reopen.v1\n"
 
-    private let key: SymmetricKey
+    /// 秘密の長さ（バイト）。
+    static let secretLength = 32
 
+    /// 秘密の長さが違うときは nil で、券を作らず、どの券も通さない。
+    private let key: SymmetricKey?
+
+    /// `secret` は 32 バイト（`ServerPreferences.viewerReopenSecretIfPresent` の値）。
     public init(secret: Data) {
-        key = SymmetricKey(data: secret)
+        key = secret.count == Self.secretLength ? SymmetricKey(data: secret) : nil
     }
 
-    /// 券を作る。同じ中身からはいつも同じ券になる。部品が受け取れる長さ（2048 文字）を超えるなら nil。
+    /// 券を作る。同じ中身からはいつも同じ券になる。部品が受け取れる長さ（2048 文字）を超えるときと、秘密の長さが違うときは nil。
     public func ticket(for claim: ViewerReopenClaim) -> String? {
+        guard let key else { return nil }
         let encoder = JSONEncoder()
         // Fixed key order: the same claim must always produce the same ticket.
         encoder.outputFormatting = [.sortedKeys]
@@ -59,7 +66,7 @@ public struct ViewerReopenTicketSigner: Sendable {
     /// 券を確かめて中身を返す。長さ・形・署名のどれかが合わなければ nil（理由は区別しない）。
     /// 中身の JSON は、署名が合ってから読む。
     public func claim(from ticket: String) -> ViewerReopenClaim? {
-        guard ticket.utf8.count <= StackNestReopenTicket.maxTokenLength else { return nil }
+        guard let key, ticket.utf8.count <= StackNestReopenTicket.maxTokenLength else { return nil }
         let parts = ticket.utf8.split(separator: UInt8(ascii: "."), omittingEmptySubsequences: false)
         guard parts.count == 2,
               let payload = String(parts[0]), let signature = String(parts[1]),
