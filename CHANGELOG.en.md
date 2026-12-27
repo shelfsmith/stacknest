@@ -9,6 +9,16 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 ## [Unreleased]
 
+### Changed
+
+- Settings, the list of sharing tokens and the QR code screen now hide tokens. Click Show to see one.
+- Tokens copied from Settings are now also kept out of the history of clipboard managers that support this (copying from the list of sharing tokens already did this).
+
+### Fixed
+
+- Data that can't be read as an image is no longer used as a cover. The current cover stays, and Edit Cover shows the reason. On a shared server, the recorded name of the cover image also stays the same when a cover can't be made.
+- When unlocking a locked library, or changing or removing its lock, fails, the message now tells an incorrect password from other reasons. If the server runs 0.18.5 or earlier, they can't be told apart, and the message asks you to check both.
+
 ## [0.18.5] - 2026-12-26 — Dependency updates and fixes for remote lists (Phase G89–G90)
 
 ### Changed
