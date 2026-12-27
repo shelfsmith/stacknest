@@ -150,15 +150,19 @@ final class LocalControlController {
     }
 
     /// 手元の口の `LibraryServerConfig` を組む（`startIfEnabled()` が使う。試験は受け口のつなぎを確かめる）。
+    /// - Parameter defaults: 鍵と、開き直しの券の秘密を読む先（試験は使い捨ての suite を渡す）。
     static func makeConfig(port usedPort: Int, mode: LocalEndpointMode,
-                           viewerRelay: ViewerRelayConfig) -> LibraryServerConfig {
+                           viewerRelay: ViewerRelayConfig,
+                           defaults: UserDefaults = .standard) -> LibraryServerConfig {
         let allowsPathOperations = mode.enablesLocalLibraryControl
+        // UserDefaults は読み書きがスレッド安全（Apple の文書）だが、SDK では Sendable でないため明示して渡す。
+        nonisolated(unsafe) let secretDefaults = defaults
         return LibraryServerConfig(
             host: "127.0.0.1",
             port: usedPort,
             token: UUID().uuidString,                          // 使い捨て read（誰も使わない）
             // CLI が提示する RW。本専用トークンだけの形では持たない（多層防御。受け付けもしない）。
-            editToken: mode.acceptsPrincipalTokens ? ServerPreferences.localControlToken() : nil,
+            editToken: mode.acceptsPrincipalTokens ? ServerPreferences.localControlToken(defaults: defaults) : nil,
             transcoder: ImageIOTranscoder(),
             defaultPageDirection: ViewerSettings.shared.pageDirection,
             onBookChanged: { uuid, bookID in
@@ -229,7 +233,15 @@ final class LocalControlController {
             // （`Origin` あり・`Sec-Fetch-Site` が `same-origin`・`none` 以外）も断る（`EndpointGateMiddleware`）。
             allowedAuthorities: ["127.0.0.1:\(usedPort)", "localhost:\(usedPort)", "[::1]:\(usedPort)"],
             // 手元の口は、施錠した書庫の冊数・保守の数をそのまま出す（CLI の一覧と保守の表示が使う）。
-            hidesLockedLibraryCounts: false
+            hidesLockedLibraryCounts: false,
+            // 外部ビューアからの開き直しの頼み。券の秘密は要求のたびに読み、無ければ作らない（どの券も通らない）。
+            // 設定も要求のたびに `ViewerReopenCoordinator` が読むので、切り替えに口の起動し直しは要らない。
+            viewerReopen: ViewerReopenEndpoint(
+                signer: {
+                    ServerPreferences.viewerReopenSecretIfPresent(defaults: secretDefaults)
+                        .map(ViewerReopenTicketSigner.init(secret:))
+                },
+                reopen: { await ViewerReopenCoordinator.shared.handle($0) })
         )
     }
 

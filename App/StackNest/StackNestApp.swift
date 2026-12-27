@@ -335,11 +335,14 @@ struct BridgeContent: View {
                     // 閉じる者がおらずテストが永久に停止する（AppEnvironment を参照）。
                     if AppEnvironment.isRunningUnitTests {
                         Self.logger.info("BridgeContent: running under XCTest → skip startup restore")
+                        StartupRestoreTracker.shared.expect([])
                         return
                     }
                     try? await Task.sleep(nanoseconds: 300_000_000)  // 300ms grace period
                     if StackNestAppDelegate.hasLaunchURL {
                         Self.logger.info("BridgeContent: launch URL detected → skip Title")
+                        // 前回のライブラリは復元しない。渡されたファイルは URLOpener が開き、復元の予定には数えない。
+                        StartupRestoreTracker.shared.expect([])
                         return
                     }
                     // Phase 2.6c: 初回起動ウィザード。StartupMode より優先。
@@ -349,6 +352,7 @@ struct BridgeContent: View {
                             AppPreferences.hasCompletedFirstRunWizard = true
                         } else {
                             Self.logger.info("BridgeContent: first run → openWindow(wizard)")
+                            StartupRestoreTracker.shared.expect([])
                             openWindow(id: "wizard")
                             return
                         }
@@ -359,6 +363,7 @@ struct BridgeContent: View {
                     switch mode {
                     case .titleScreen:
                         Self.logger.info("BridgeContent: startup=title → openWindow(title)")
+                        StartupRestoreTracker.shared.expect([])
                         openWindow(id: "title")
                     case .lastOpened:
                         // C-④a: 前回終了時に開いていた庫の集合があれば全復元。無ければ recency 先頭 1 件（従来互換）。
@@ -370,6 +375,7 @@ struct BridgeContent: View {
                         )
                         if restore.urls.isEmpty {
                             Self.logger.info("BridgeContent: startup=lastOpened, none to restore → Title (failed=\(restore.failedToRestore))")
+                            StartupRestoreTracker.shared.expect([])
                             openWindow(id: "title")
                             if restore.failedToRestore {
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
@@ -381,6 +387,7 @@ struct BridgeContent: View {
                             }
                         } else {
                             Self.logger.info("BridgeContent: startup=lastOpened → restoring \(restore.urls.count) libraries")
+                            StartupRestoreTracker.shared.expect(restore.urls)   // 窓を開く前に伝える
                             for url in restore.urls {
                                 openWindow(value: url)
                             }
@@ -389,9 +396,11 @@ struct BridgeContent: View {
                         let urlStr = UserDefaults.standard.string(forKey: StartupMode.fixedLibraryURLKey) ?? ""
                         if let url = URL(string: urlStr), (try? LibraryBundle(url: url).validate()) != nil {
                             Self.logger.info("BridgeContent: startup=fixed → openWindow(\(url.path))")
+                            StartupRestoreTracker.shared.expect([url])   // 窓を開く前に伝える
                             openWindow(value: url)
                         } else {
                             Self.logger.info("BridgeContent: startup=fixed, no/invalid URL → Title")
+                            StartupRestoreTracker.shared.expect([])
                             openWindow(id: "title")
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                                 let alert = NSAlert()
@@ -839,6 +848,8 @@ struct LibraryWindowContainer: View {
 
     private func openBundleIfNeeded() async {
         guard let bundleURL = bundleURL else { return }
+        // 開けた・開けなかった・取りやめた のどの出口でも、起動時の復元の待ちから外す。
+        defer { StartupRestoreTracker.shared.settled(bundleURL) }
 
         // Check if this URL is already open in another window
         if !OpenLibraryRegistry.shared.register(bundleURL) {
@@ -1393,6 +1404,8 @@ final class StackNestAppDelegate: NSObject, NSApplicationDelegate {
         //
         // 「ローカルコントロールを許可」の既定を決める移行も、口の起動（と最初の鍵の読み出し）より前に
         // ここで走らせる。試験のホストでは走らせない（作者のアプリと UserDefaults を共有するため）。
+        // 復元の途中かの見分けは、口が最初の頼みを受ける前に始める（同じく試験のホストでは始めない）。
+        if !AppEnvironment.isRunningUnitTests { StartupRestoreTracker.shared.begin() }
         Self.prepareLocalControlAtLaunch()
         // G69: 自動アップデートの係を作り、Sparkle を起動する（既定で 24 時間ごとに確認する）。
         // テストホストでは Sparkle を起動しない守りは `AppUpdater.shared` の中にある
