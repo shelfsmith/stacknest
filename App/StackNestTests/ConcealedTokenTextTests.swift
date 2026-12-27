@@ -24,6 +24,20 @@ struct ConcealedTokenTextTests {
         #expect(ConcealedTokenText.display("abc", revealed: true) == "abc")
     }
 
+    // MARK: - アクセシビリティのラベル
+
+    @Test("ボタンのラベルは、何を表示する・隠すのかを言う")
+    func buttonLabelNamesTheToken() {
+        #expect(ConcealedTokenText.buttonAccessibilityLabel(revealed: false) == "トークンを表示")
+        #expect(ConcealedTokenText.buttonAccessibilityLabel(revealed: true) == "トークンを隠す")
+    }
+
+    @Test("伏せている文字には短いラベルを付け、表示中は中身をそのまま読ませる")
+    func textLabelReplacesOnlyTheMask() {
+        #expect(ConcealedTokenText.textAccessibilityLabel(revealed: false) == "トークンは非表示")
+        #expect(ConcealedTokenText.textAccessibilityLabel(revealed: true) == nil)
+    }
+
     // MARK: - TokenPasteboard
 
     @Test("コピーは、文字列と秘匿の印を同じ項目に載せる")

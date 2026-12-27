@@ -26,6 +26,16 @@ struct ConcealedTokenText: View {
         revealed ? token : "••••••••"
     }
 
+    /// 切り替えのボタンのアクセシビリティのラベル。画面の文字は短いので、対象を補う。
+    static func buttonAccessibilityLabel(revealed: Bool) -> String {
+        revealed ? String(localized: "トークンを隠す") : String(localized: "トークンを表示")
+    }
+
+    /// 文字のアクセシビリティのラベル。伏せ字は記号の連続なので言い換え、表示中は中身を読ませる（nil）。
+    static func textAccessibilityLabel(revealed: Bool) -> String? {
+        revealed ? nil : String(localized: "トークンは非表示")
+    }
+
     var body: some View {
         // The state lives in the inner view, so a new identity discards it when the token changes.
         RevealableTokenText(token: token, font: font, onMount: onMount)
@@ -58,9 +68,11 @@ private struct RevealableTokenText: View {
                    : String(localized: "token.action.show", defaultValue: "表示")) {
                 isRevealed.toggle()
             }
+            .accessibilityLabel(ConcealedTokenText.buttonAccessibilityLabel(revealed: isRevealed))
         }
         .background(WindowAccessor { [host] in host.window = $0 })
         .onAppear { onMount?($isRevealed) }
+        // Scrolling a list row out of view also conceals its token; this is intended.
         .onDisappear { isRevealed = false }
         // The settings window can keep its views after it closes, so onDisappear alone is not enough.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
@@ -72,10 +84,10 @@ private struct RevealableTokenText: View {
     @ViewBuilder
     private var tokenText: some View {
         let text = Text(verbatim: ConcealedTokenText.display(token, revealed: isRevealed))
-        if isRevealed {
-            text.textSelection(.enabled)
+        if let label = ConcealedTokenText.textAccessibilityLabel(revealed: isRevealed) {
+            text.accessibilityLabel(label)
         } else {
-            text
+            text.textSelection(.enabled)
         }
     }
 }

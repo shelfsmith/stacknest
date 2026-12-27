@@ -1747,6 +1747,38 @@
         }
       }
     },
+    "token.action.hide" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隠す"
+          }
+        }
+      }
+    },
+    "token.action.show" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "表示"
+          }
+        }
+      }
+    },
     "← 戻る" : {
       "localizations" : {
         "en" : {
@@ -3711,6 +3743,16 @@
         }
       }
     },
+    "トークンは非表示" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token hidden"
+          }
+        }
+      }
+    },
     "トークンを再生成しますか？" : {
       "localizations" : {
         "en" : {
@@ -3727,6 +3769,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Insert Token"
+          }
+        }
+      }
+    },
+    "トークンを表示" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Token"
+          }
+        }
+      }
+    },
+    "トークンを隠す" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide Token"
           }
         }
       }
@@ -10191,38 +10253,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Checking for updates connects to GitHub. No information about your Mac is sent."
-          }
-        }
-      }
-    },
-    "token.action.show" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Show"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "表示"
-          }
-        }
-      }
-    },
-    "token.action.hide" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Hide"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "隠す"
           }
         }
       }

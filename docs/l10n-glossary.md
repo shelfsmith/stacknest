@@ -160,6 +160,7 @@ App の文字列カタログは **1 つの日本語キーに 1 つの英訳**し
 |---|---|---|
 | 管理者／編集可／閲覧のみ | Admin／Can Edit／View Only | 接続 tier の表示とグラントの Picker。macOS の「ユーザとグループ」の Admin に合わせる（§3） |
 | 共有トークン | Sharing Token | |
+| トークンを表示／トークンを隠す／トークンは非表示 | Show Token／Hide Token／Token hidden | アクセシビリティのラベルだけ。画面のボタンは「表示」「隠す」（§5） |
 | 全ライブラリ／%lld 庫 | All Libraries／%lld Library(ies) | グラントのスコープ表示 |
 | (既定) 閲覧／(既定) 編集 | (Default) View／(Default) Edit | 保存値は日本語のまま。表示だけ `GrantStore.displayLabel(for:)` で訳す |
 | 接続 | Connect（ボタン）／Connection（共有設定のセクション見出し。キー `sharing.section.connection`） | §5 |
