@@ -421,7 +421,7 @@ struct SettingsView: View {
             Toggle("外部ビューアからの開き直しを許可する", isOn: Binding(
                 get: { settings.allowsReopenFromExternalViewer },
                 set: { reopen.setAllowed($0) }))
-            Text("ビューアの履歴などから、前に渡した本を開き直せるようにします。開いていて解錠済みの、この Mac のライブラリの本だけが対象です。オフにしている間は断りますが、オンに戻すと、前に渡した本もまた開き直せます。")
+            Text("ビューアの履歴などから、前に渡した本を開き直せるようにします。開いていて解錠済みの、この Mac のライブラリの本だけが対象です。OFF のあいだは開き直しを断りますが、ON に戻すと、OFF にする前に渡した本はまた開き直せます。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 // .disabled() doesn't dim text.

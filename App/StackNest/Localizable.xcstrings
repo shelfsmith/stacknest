@@ -4005,12 +4005,12 @@
         }
       }
     },
-    "ビューアの履歴などから、前に渡した本を開き直せるようにします。開いていて解錠済みの、この Mac のライブラリの本だけが対象です。オフにしている間は断りますが、オンに戻すと、前に渡した本もまた開き直せます。" : {
+    "ビューアの履歴などから、前に渡した本を開き直せるようにします。開いていて解錠済みの、この Mac のライブラリの本だけが対象です。OFF のあいだは開き直しを断りますが、ON に戻すと、OFF にする前に渡した本はまた開き直せます。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Lets you reopen books that StackNest handed over earlier, for example from the viewer's history. Only books in libraries on this Mac that are open and unlocked can be reopened. While this is off, StackNest refuses to reopen books, but once you turn it back on, books it handed over earlier can be reopened again."
+            "value" : "Lets you reopen books that StackNest handed over earlier, for example from the viewer's history. Only books in libraries on this Mac that are open and unlocked can be reopened. While this is off, StackNest refuses to reopen books, but once you turn it back on, books it handed over before you turned it off can be reopened again."
           }
         }
       }

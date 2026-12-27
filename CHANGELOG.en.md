@@ -11,7 +11,7 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 ### Added
 
-- A new setting, Allow External Viewers to Reopen Books, lets you reopen books that StackNest handed over earlier, for example from the viewer's history (Settings ▸ View ▸ External Viewer; off by default). It works while Sync Reading Position with StackNest is on, and needs an external viewer that supports reopening. Only books in libraries on this Mac that are open and unlocked can be reopened. If StackNest isn't running, it starts first and then hands over the book (when it is set to open that library at startup).
+- A new setting, Allow External Viewers to Reopen Books, lets you reopen books that StackNest handed over earlier, for example from the viewer's history (Settings ▸ View ▸ External Viewer; off by default). It works while Sync Reading Position with StackNest is on, and needs an external viewer that supports reopening. Only books in libraries on this Mac that are open and unlocked can be reopened. If StackNest isn't running, it starts, and hands over the book if your startup setting opens that book's library.
 
 ### Changed
 
