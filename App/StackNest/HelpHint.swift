@@ -12,7 +12,8 @@ struct HelpHint: View {
         Image(systemName: "info.circle")
             .foregroundStyle(.secondary)
             .help(hint)
-            .accessibilityLabel(hint)
+            .accessibilityLabel(Text("説明"))
+            .accessibilityValue(hint)
     }
 }
 
@@ -28,13 +29,14 @@ struct HintedLabel: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            title
-            HelpHint(hint)
+            title.accessibilityHint(hint)
+            HelpHint(hint).accessibilityHidden(true)
         }
     }
 }
 
-/// 後ろに ⓘ の付いたスイッチ。読み上げでは、説明をスイッチの名前ではなくヒントにする。
+/// 後ろに ⓘ の付いた、Form の中のスイッチ。読み上げでは、説明をスイッチの名前ではなくヒントにする。
+/// チェックボックスの形では、見出しを押すと切り替わるので `HintedCheckbox` を使う。
 struct HintedToggle: View {
     let title: Text
     let hint: Text
@@ -54,5 +56,26 @@ struct HintedToggle: View {
             }
         }
         .accessibilityHint(hint)
+    }
+}
+
+/// 後ろに ⓘ の付いたチェックボックス。ⓘ を押しても切り替わらないよう、見出しの外に置く。
+struct HintedCheckbox: View {
+    let title: Text
+    let hint: Text
+    @Binding var isOn: Bool
+
+    init(_ title: Text, hint: Text, isOn: Binding<Bool>) {
+        self.title = title
+        self.hint = hint
+        self._isOn = isOn
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Toggle(isOn: $isOn) { title }
+                .accessibilityHint(hint)
+            HelpHint(hint).accessibilityHidden(true)
+        }
     }
 }

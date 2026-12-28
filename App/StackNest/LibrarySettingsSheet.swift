@@ -338,7 +338,7 @@ struct LibrarySettingsSheet: View {
     private func backupSection() -> some View {
         GroupBox("バックアップ") {
             VStack(alignment: .leading, spacing: 8) {
-                HintedToggle(Text("編集後にバックアップを保存"),
+                HintedCheckbox(Text("編集後にバックアップを保存"),
                              hint: Text("有効にすると、ウィンドウを閉じる際に変更があればバックアップを保存し、世代数を超えた古いものを削除します。"), isOn: Binding(
                     get: { settings.backupEnabled },
                     set: { settings.backupEnabled = $0 }))

@@ -11,7 +11,7 @@ extension LibrarySettingsSheet {
             VStack(alignment: .leading, spacing: 12) {
                 // 1) 機能 ON/OFF（チェックボックス・通常字）
                 VStack(alignment: .leading, spacing: 2) {
-                    HintedToggle(Text("自動追加を有効にする"),
+                    HintedCheckbox(Text("自動追加を有効にする"),
                                  hint: Text("監視フォルダ直下に入った本を自動でライブラリに追加します。"),
                                  isOn: $settings.folderWatchEnabled)
                         .toggleStyle(.checkbox)

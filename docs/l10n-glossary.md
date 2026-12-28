@@ -205,7 +205,7 @@ App の文字列カタログは **1 つの日本語キーに 1 つの英訳**し
 | 〈アプリ名〉：対応を確認（〈日時〉・〈版〉） | 〈app〉: Support confirmed (〈date〉, version 〈version〉) | G60 v3。同上。版が分からなければ日時だけ |
 | 開き直す・開き直し（外部ビューアから） | reopen | 前に渡した本を、ビューアの側からもう一度開くこと。設定「外部ビューアからの開き直しを許可する」は Allow External Viewers to Reopen Books |
 | 券（開き直しの） | ticket | 開き直しのために、本と一緒に外部ビューアへ渡すもの。部品（StackNestViewerKit）の `reopenTicket` と同じ語。トークン（token）とは別物なので訳し分ける。文中は小文字 |
-| 券を無効にする | invalidate | ボタンは Invalidate Existing Tickets…、確認のボタンは Invalidate |
+| 券を無効にする | invalidate | 画面では「前に渡した本を開き直せないようにする…」= Stop Reopening Earlier Books…、確認のボタンは Invalidate |
 | （本を）渡す | hand over | StackNest が外部ビューアに本を開かせること |
 | 名乗り（X-StackNest-Viewer） | identification header | G60 v3。形式の文書だけで使う |
 | 中継（する） | relay | G60 v3（spec §5.8・試用）。リモートの本を 127.0.0.1 の口で取り次ぐこと。文中は小文字 |

@@ -402,7 +402,7 @@ struct SettingsView: View {
         let reopen = ViewerReopenSetting(settings: settings, defaults: .standard)
         Group {
             HintedToggle(Text("外部ビューアからの開き直しを許可する"),
-                         hint: Text("ビューアの履歴などから、前に渡した本を開き直せるようにします。対象は、この Mac で開いていて解錠済みのライブラリの本だけです。OFF にしても、ON に戻せばまた開き直せます。"), isOn: Binding(
+                         hint: Text("ビューアの履歴などから、前に渡した本を開き直せるようにします。対象は、この Mac のライブラリの本だけで、開いていて解錠済みのときに開き直せます。OFF にしても、ON に戻せばまた開き直せます。"), isOn: Binding(
                 get: { settings.allowsReopenFromExternalViewer },
                 set: { reopen.setAllowed($0) }))
             Button("前に渡した本を開き直せないようにする…") { confirmsTicketInvalidation = true }

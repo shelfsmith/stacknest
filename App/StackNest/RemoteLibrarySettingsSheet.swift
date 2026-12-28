@@ -503,13 +503,13 @@ struct RemoteLibrarySettingsSheet: View {
                             HelpHint(Text("既存のシリーズ・巻数が空欄の本のみ、タイトル／ファイル名から自動推測して補完します。"))
                         }
                         Divider()
-                        HStack(spacing: 5) {
-                            Button { Task { await state.runCompressCovers() } } label: {
-                                Label(String(localized: "settings.maintenance.regenerateCovers", defaultValue: "表紙を再生成"), systemImage: "arrow.down.circle")
-                            }
-                            .disabled(!state.canDelete)
-                            HelpHint(Text("全ての表紙を元ファイルから作り直します（1200px を超えるものは縮小されます。手動で選んだ表紙・アップロードした表紙は対象外）。"))
+                        Button { Task { await state.runCompressCovers() } } label: {
+                            Label(String(localized: "settings.maintenance.regenerateCovers", defaultValue: "表紙を再生成"), systemImage: "arrow.down.circle")
                         }
+                        .disabled(!state.canDelete)
+                        // Stays visible: this runs at once, without a confirmation that would repeat it.
+                        Text("全ての表紙を元ファイルから作り直します（1200px を超えるものは縮小されます。手動で選んだ表紙・アップロードした表紙は対象外）。")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .padding(8)
@@ -517,7 +517,7 @@ struct RemoteLibrarySettingsSheet: View {
 
             GroupBox("バックアップ") {
                 VStack(alignment: .leading, spacing: 8) {
-                    HintedToggle(Text("編集後にバックアップを保存"),
+                    HintedCheckbox(Text("編集後にバックアップを保存"),
                                  hint: Text("有効にすると、サーバ側でホスト側の設定に従いバックアップ・世代管理を行います。"), isOn: Binding(
                         get: { general?.backupEnabled ?? false },
                         set: { general?.backupEnabled = $0 }
@@ -629,7 +629,7 @@ struct RemoteLibrarySettingsSheet: View {
         let watchEnabled = watchConfig?.enabled ?? false
         GroupBox("自動追加") {
             VStack(alignment: .leading, spacing: 12) {
-                HintedToggle(Text("自動追加を有効にする"),
+                HintedCheckbox(Text("自動追加を有効にする"),
                              hint: Text("監視フォルダに入った本を自動でライブラリに追加します（ホスト側で実行）。"), isOn: Binding(
                     get: { watchConfig?.enabled ?? false },
                     set: { watchConfig?.enabled = $0 }
