@@ -49,6 +49,7 @@ extension LibrarySettingsSheet {
                 HStack {
                     Button("今すぐ再照合") { appState?.startFinderTagSync(trigger: .manual) }
                         .disabled(!(appState?.canStartFinderTagSync ?? false))
+                    HelpHint(Text("Finder で付けたタグの取り込みには Spotlight 索引が必要です。索引が無効なボリュームでは、書き戻し（StackNest → Finder）だけが動きます。"))
                     if appState?.isFinderTagSyncRunning == true {
                         ProgressView().controlSize(.small)
                     }
@@ -56,8 +57,6 @@ extension LibrarySettingsSheet {
                 }
 
                 Text("選んだ項目と macOS の Finder タグを双方向に同期します（庫を開いたときと、この「今すぐ再照合」のときだけ）。どちらかで消したタグはもう一方からも消えます。タグの色はそのまま保たれますが、名前に「, 」を含むタグは（区切り文字と衝突するため）同期対象から外れます。")
-                    .font(.caption).foregroundStyle(.secondary)
-                Text("Finder で付けたタグの取り込みには Spotlight 索引が必要です。索引が無効なボリュームでは、書き戻し（StackNest → Finder）だけが動きます。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             .padding(8)

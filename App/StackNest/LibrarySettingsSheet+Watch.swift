@@ -11,10 +11,10 @@ extension LibrarySettingsSheet {
             VStack(alignment: .leading, spacing: 12) {
                 // 1) 機能 ON/OFF（チェックボックス・通常字）
                 VStack(alignment: .leading, spacing: 2) {
-                    Toggle("自動追加を有効にする", isOn: $settings.folderWatchEnabled)
+                    HintedToggle(Text("自動追加を有効にする"),
+                                 hint: Text("監視フォルダ直下に入った本を自動でライブラリに追加します。"),
+                                 isOn: $settings.folderWatchEnabled)
                         .toggleStyle(.checkbox)
-                    Text("監視フォルダ直下に入った本を自動でライブラリに追加します。")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
 
                 Divider()
@@ -23,6 +23,7 @@ extension LibrarySettingsSheet {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Button("フォルダを追加…") { addWatchFolder() }
+                        HelpHint(Text("本（アーカイブ/PDF/画像/フォルダ）を移動せずその場所を参照して追加します（追加のみ）。サブフォルダの扱いは各フォルダごとに「取り込まない/1冊として取り込む/中も個別に取り込む」から選べます。NAS など共有ボリュームでは最大 60 秒で反映されます。"))
                         Button("今すぐスキャン") { appState?.scanWatchedFoldersNow() }
                             .disabled(settings.watchedFolders.isEmpty)
                         Spacer()
@@ -36,9 +37,6 @@ extension LibrarySettingsSheet {
                         watchRow($folder)
                         Divider()
                     }
-
-                    Text("本（アーカイブ/PDF/画像/フォルダ）を移動せずその場所を参照して追加します（追加のみ）。サブフォルダの扱いは各フォルダごとに「取り込まない/1冊として取り込む/中も個別に取り込む」から選べます。NAS など共有ボリュームでは最大 60 秒で反映されます。")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
                 .disabled(!settings.folderWatchEnabled)
                 .opacity(settings.folderWatchEnabled ? 1 : 0.4)

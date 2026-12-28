@@ -191,11 +191,8 @@ struct RemoteLibrarySettingsSheet: View {
     private func importTab() -> some View {
         // smoke b: ローカル同様「取り込み」タブに 自動分類（importSection 相当）＋自動追加（watchSection 相当）を並べる。
         VStack(alignment: .leading, spacing: 16) {
-        GroupBox("自動分類") {
+        GroupBox {
             VStack(alignment: .leading, spacing: 12) {
-                Text("「既定に従う」を選ぶと、サーバのグローバル設定を使います。")
-                    .font(.caption).foregroundStyle(.secondary)
-
                 // 本の種類を自動分類（3-way: 既定に従う / 有効 / 無効）
                 VStack(alignment: .leading, spacing: 6) {
                     Text("本の種類を自動分類")
@@ -267,7 +264,7 @@ struct RemoteLibrarySettingsSheet: View {
 
                 // G54-S4 Task 8: EPUB の題名を使うか（3-way: 既定に従う / 有効 / 無効）。
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("EPUB の題名を使う")
+                    HintedLabel(Text("EPUB の題名を使う"), hint: Text("EPUB に題名があればそれを使います。既定ではファイル名から作った題名を使います。取り込むときにだけ効きます。"))
                     Picker("", selection: Binding(
                         get: {
                             switch preferEPUBTitle {
@@ -286,13 +283,11 @@ struct RemoteLibrarySettingsSheet: View {
                     }
                     .pickerStyle(.radioGroup)
                     .labelsHidden()
-
-                    Text("EPUB に題名があればそれを使います。既定ではファイル名から作った題名を使います。取り込むときにだけ効きます。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
             }
             .padding(8)
+        } label: {
+            HintedLabel(Text("自動分類"), hint: Text("「既定に従う」を選ぶと、サーバのグローバル設定を使います。"))
         }
 
         watchSection()
@@ -472,7 +467,8 @@ struct RemoteLibrarySettingsSheet: View {
             GroupBox("一般") {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Text("ライブラリ名").frame(width: 120, alignment: .leading)
+                        HintedLabel(Text("ライブラリ名"), hint: Text("ブラウザのタイトルやリモート配信名に使われます。空欄でバンドル名にフォールバックします。"))
+                            .frame(width: 120, alignment: .leading)
                         TextField("", text: Binding(
                             get: { general?.displayName ?? "" },
                             set: { general?.displayName = $0 }
@@ -480,8 +476,6 @@ struct RemoteLibrarySettingsSheet: View {
                         .textFieldStyle(.roundedBorder)
                         .disabled(general == nil)
                     }
-                    Text("ブラウザのタイトルやリモート配信名に使われます。空欄でバンドル名にフォールバックします。")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
                 .padding(8)
             }
@@ -503,17 +497,19 @@ struct RemoteLibrarySettingsSheet: View {
                         }
                         Text(label).font(.caption).foregroundStyle(.secondary)
                     } else {
-                        Button("ファイル名からシリーズ・巻数を補完") { Task { await state.runCompleteMetadata() } }
-                            .disabled(!state.canDelete)
-                        Text("既存のシリーズ・巻数が空欄の本のみ、タイトル／ファイル名から自動推測して補完します。")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Divider()
-                        Button { Task { await state.runCompressCovers() } } label: {
-                            Label(String(localized: "settings.maintenance.regenerateCovers", defaultValue: "表紙を再生成"), systemImage: "arrow.down.circle")
+                        HStack(spacing: 5) {
+                            Button("ファイル名からシリーズ・巻数を補完") { Task { await state.runCompleteMetadata() } }
+                                .disabled(!state.canDelete)
+                            HelpHint(Text("既存のシリーズ・巻数が空欄の本のみ、タイトル／ファイル名から自動推測して補完します。"))
                         }
-                        .disabled(!state.canDelete)
-                        Text("全ての表紙を元ファイルから作り直します（1200px を超えるものは縮小されます。手動で選んだ表紙・アップロードした表紙は対象外）。")
-                            .font(.caption).foregroundStyle(.secondary)
+                        Divider()
+                        HStack(spacing: 5) {
+                            Button { Task { await state.runCompressCovers() } } label: {
+                                Label(String(localized: "settings.maintenance.regenerateCovers", defaultValue: "表紙を再生成"), systemImage: "arrow.down.circle")
+                            }
+                            .disabled(!state.canDelete)
+                            HelpHint(Text("全ての表紙を元ファイルから作り直します（1200px を超えるものは縮小されます。手動で選んだ表紙・アップロードした表紙は対象外）。"))
+                        }
                     }
                 }
                 .padding(8)
@@ -521,7 +517,8 @@ struct RemoteLibrarySettingsSheet: View {
 
             GroupBox("バックアップ") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Toggle("編集後にバックアップを保存", isOn: Binding(
+                    HintedToggle(Text("編集後にバックアップを保存"),
+                                 hint: Text("有効にすると、サーバ側でホスト側の設定に従いバックアップ・世代管理を行います。"), isOn: Binding(
                         get: { general?.backupEnabled ?? false },
                         set: { general?.backupEnabled = $0 }
                     ))
@@ -553,9 +550,6 @@ struct RemoteLibrarySettingsSheet: View {
                         }
                         .disabled(general == nil)
                     }
-
-                    Text("有効にすると、サーバ側でホスト側の設定に従いバックアップ・世代管理を行います。")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
                 .padding(8)
             }
@@ -635,13 +629,12 @@ struct RemoteLibrarySettingsSheet: View {
         let watchEnabled = watchConfig?.enabled ?? false
         GroupBox("自動追加") {
             VStack(alignment: .leading, spacing: 12) {
-                Toggle("自動追加を有効にする", isOn: Binding(
+                HintedToggle(Text("自動追加を有効にする"),
+                             hint: Text("監視フォルダに入った本を自動でライブラリに追加します（ホスト側で実行）。"), isOn: Binding(
                     get: { watchConfig?.enabled ?? false },
                     set: { watchConfig?.enabled = $0 }
                 ))
                 .disabled(watchConfig == nil)   // 未ロード時はトグルも触らせない
-                Text("監視フォルダに入った本を自動でライブラリに追加します（ホスト側で実行）。")
-                    .font(.caption).foregroundStyle(.secondary)
 
                 HStack {
                     Button {
@@ -655,8 +648,7 @@ struct RemoteLibrarySettingsSheet: View {
                         Text("今すぐスキャン")
                     }
                     .disabled(scanningNow)
-                    Text("自動追加の有効/無効に関わらず、監視フォルダを即座にスキャンします。")
-                        .font(.caption2).foregroundStyle(.secondary)
+                    HelpHint(Text("自動追加の有効/無効に関わらず、監視フォルダを即座にスキャンします。"))
                 }
 
                 Divider()

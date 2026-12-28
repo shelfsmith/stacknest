@@ -21,25 +21,30 @@ struct ViewerCommonSettingsForm: View {
     var body: some View {
         Group {
             // G54-S3: ページ送りの演出（画像ビューアと電子書籍ビューアの両方に効く）。
-            Picker("ページ送りの演出", selection: $settings.pageTurnStyle) {
+            Picker(selection: $settings.pageTurnStyle) {
                 Text("なし").tag(PageTurnStyleValue.off)
                 Text("フェード").tag(PageTurnStyleValue.fade)
                 Text("スライド").tag(PageTurnStyleValue.slide)
+            } label: {
+                HintedLabel(Text("ページ送りの演出"),
+                            hint: Text("画像ビューアと電子書籍ビューアの両方に効きます。キーを押し続けたときと「視差効果を減らす」が有効なときは省きます。"))
             }
-            .help("画像ビューアと電子書籍ビューアの両方に効きます。キーを押し続けたときと「視差効果を減らす」が有効なときは省きます。")
 
             // G15 V1: 複数ビューア窓の許可（OFF=単一ビューア維持／ON=別の本は別窓）。
-            Toggle("複数ビューアの起動を許可", isOn: $settings.allowMultipleViewerWindows)
-                .help("OFF: 別の本を開くと既存のビューアを閉じて1つに保ちます。ON: 別の本は別ウィンドウで開きます。どちらでも同じ本は1つにまとまります。")
+            HintedToggle(Text("複数ビューアの起動を許可"),
+                         hint: Text("OFF: 別の本を開くと既存のビューアを閉じて1つに保ちます。ON: 別の本は別ウィンドウで開きます。どちらでも同じ本は1つにまとまります。"),
+                         isOn: $settings.allowMultipleViewerWindows)
 
             // 見開きを既定で表示。画像は本ごとの設定が無い本に、電子書籍は開くたびに適用（G57 で共通へ移した）。
             Toggle("見開きを既定で表示", isOn: $settings.spreadByDefault)
 
             // G59: ホイール／トラックパッドのスクロールでのページ送り（画像ビューアと電子書籍の両方）。
-            Toggle("スクロールでページを送る", isOn: $settings.wheelTurnsPages)
-                .help("ホイールやトラックパッドのスクロールでページを送ります。画像ビューアと電子書籍の両方に効きます。")
-            Toggle("横方向のスクロールでページを送る", isOn: $settings.horizontalWheelTurnsPages)
-                .help("トラックパッドの左右のスワイプやマウスの横スクロールでもページを送ります。")
+            HintedToggle(Text("スクロールでページを送る"),
+                         hint: Text("ホイールやトラックパッドのスクロールでページを送ります。画像ビューアと電子書籍の両方に効きます。"),
+                         isOn: $settings.wheelTurnsPages)
+            HintedToggle(Text("横方向のスクロールでページを送る"),
+                         hint: Text("トラックパッドの左右のスワイプやマウスの横スクロールでもページを送ります。"),
+                         isOn: $settings.horizontalWheelTurnsPages)
                 .disabled(!settings.wheelTurnsPages)
             Toggle("横スクロールでの送りの向きを反対にする", isOn: $settings.reversesHorizontalWheelTurn)
                 .disabled(!settings.wheelTurnsPages || !settings.horizontalWheelTurnsPages)

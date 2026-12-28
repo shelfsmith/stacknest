@@ -5,7 +5,7 @@ import Observation
 import AppCore
 @testable import StackNest
 
-/// 設定「外部ビューアからの開き直しを許可する」と「これまでの券を無効にする」の処理。
+/// 設定「外部ビューアからの開き直しを許可する」と「前に渡した本を開き直せないようにする」の処理。
 /// 秘密と券は、失敗の文に出ないよう、比べた結果（Bool）だけを `#expect` に渡す。
 @Suite("外部ビューアからの開き直しの設定")
 @MainActor

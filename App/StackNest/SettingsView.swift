@@ -40,7 +40,7 @@ struct SettingsView: View {
     @State private var localControlRefresh = UUID()
     /// G60 v3: 「外部ビューア」の節の状態の行（`refreshViewerSupportLine` が入れる。nil なら出さない）。
     @State private var viewerSupportLine: String?
-    /// 「これまでの券を無効にする…」の確認を出しているか。
+    /// 「前に渡した本を開き直せないようにする…」の確認を出しているか。
     @State private var confirmsTicketInvalidation = false
     /// G64: 足した拡張子（「拡張子」の行とシート・種類ごとの行の説明）。
     @State private var extensionsModel = UserExtensionSettingsModel()
@@ -101,7 +101,8 @@ struct SettingsView: View {
                 }
 
                 Section("ローカルコントロール（CLI / MCP）") {
-                    Toggle("ローカルコントロールを許可（127.0.0.1）", isOn: Binding(
+                    HintedToggle(Text("ローカルコントロールを許可（127.0.0.1）"),
+                                 hint: Text("同じ Mac の CLI `stacknest-cli` は自動接続します。ネットワークには公開されません。"), isOn: Binding(
                         get: { ServerPreferences.localAutomationEnabled() },
                         set: { on in
                             ServerPreferences.setLocalAutomationEnabled(on)
@@ -134,8 +135,6 @@ struct SettingsView: View {
                                 localControlRefresh = UUID()
                             }
                         }
-                        Text("同じ Mac の CLI `stacknest-cli` は自動接続します。ネットワークには公開されません。")
-                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -148,7 +147,9 @@ struct SettingsView: View {
             // MARK: - Tab 2: 取り込み
             Form {
                 Section("書籍追加時の挙動") {
-                    Toggle("本の種類を自動分類する", isOn: $settings.autoClassifyEnabled)
+                    HintedToggle(Text("本の種類を自動分類する"),
+                                 hint: Text("OFF にすると、フォルダは画像セット、それ以外は厚い本として登録されます。"),
+                                 isOn: $settings.autoClassifyEnabled)
                     HStack {
                         Text("厚い本判定閾値 (ページ数)")
                         Spacer()
@@ -185,16 +186,11 @@ struct SettingsView: View {
                             thresholdInput = synced
                         }
                     }
-                    Text("OFF にすると、フォルダは画像セット、それ以外は厚い本として登録されます。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
 
                     // G54-S4 Task 8: EPUB の題名を使うか。自動分類とは独立の取り込み設定。
-                    Toggle("EPUB の題名を使う", isOn: $settings.preferEPUBTitle)
-
-                    Text("EPUB に題名があればそれを使います。既定ではファイル名から作った題名を使います。取り込むときにだけ効きます。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    HintedToggle(Text("EPUB の題名を使う"),
+                                 hint: Text("EPUB に題名があればそれを使います。既定ではファイル名から作った題名を使います。取り込むときにだけ効きます。"),
+                                 isOn: $settings.preferEPUBTitle)
                 }
             }
             .formStyle(.grouped)
@@ -205,11 +201,12 @@ struct SettingsView: View {
 
             // MARK: - Tab 3: 表示
             Form {
-                Section("ビューア") {
-                    Picker("画像（アーカイブ・フォルダ・PDF・画像ファイル）",
-                           selection: $settings.useBuiltInImageViewer) {
+                Section {
+                    Picker(selection: $settings.useBuiltInImageViewer) {
                         Text("内蔵").tag(true)
                         Text("外部").tag(false)
+                    } label: {
+                        HintedLabel(Text("画像（アーカイブ・フォルダ・PDF・画像ファイル）"), hint: Text("リモート閲覧は内蔵ビューアで表示されます。ただし「StackNest と読書位置を同期する」が ON で、画像を外部ビューアで開く設定なら、ページで読む本は外部ビューアで開きます。"))
                     }
                     .pickerStyle(.radioGroup)
 
@@ -218,14 +215,8 @@ struct SettingsView: View {
                         Text("外部").tag(false)
                     }
                     .pickerStyle(.radioGroup)
-
-                    Text("動画とテキスト（txt・md・rtf）は内蔵ビューアで開けないため、常に外部ビューアで開きます。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    Text("リモート閲覧は内蔵ビューアで表示されます。ただし「StackNest と読書位置を同期する」が ON で、画像を外部ビューアで開く設定なら、ページで読む本は外部ビューアで開きます。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                } header: {
+                    HintedLabel(Text("ビューア"), hint: Text("動画とテキスト（txt・md・rtf）は内蔵ビューアで開けないため、常に外部ビューアで開きます。"))
                 }
 
                 Section("詳細ペイン") {
@@ -234,8 +225,8 @@ struct SettingsView: View {
 
                 Section("外部ビューア") {
                     viewerSettingsRow(
-                        label: Text("デフォルト"),
-                        caption: Text("各種類別ビューアが未設定の book はこの設定で開かれます。"),
+                        label: HintedLabel(Text("デフォルト"), hint: Text("各種類別ビューアが未設定の book はこの設定で開かれます。")),
+                        caption: nil,
                         path: settings.externalViewerAppPath,
                         onChoose: { chooseDefaultViewer() },
                         onReset: settings.externalViewerAppPath != nil
@@ -272,15 +263,13 @@ struct SettingsView: View {
                     extensionsRow
                     // G60: 対応した外部ビューアと読書位置を同期する。切り替えたら 127.0.0.1 の口を組み直す
                     // （ローカルコントロールが OFF でも、ON のあいだは本専用トークンだけの形で動かす）。
-                    Toggle("StackNest と読書位置を同期する（対応アプリのみ）", isOn: Binding(
+                    HintedToggle(Text("StackNest と読書位置を同期する（対応アプリのみ）"),
+                                 hint: Text("対応した外部ビューアが、本のページを StackNest から受け取って表示し、読み進めたページを StackNest に書き戻します。画像を外部ビューアで開く設定のときに効き、リモートの本も外部ビューアで開きます。ON のあいだは、ローカルコントロールが OFF でも、この Mac の中だけの受け口（127.0.0.1）が本専用のトークンだけを受け付けます。"), isOn: Binding(
                         get: { settings.syncsReadingPositionWithExternalViewer },
                         set: { on in
                             settings.syncsReadingPositionWithExternalViewer = on
                             localControl.reload()
                         }))
-                    Text("対応した外部ビューアが、本のページを StackNest から受け取って表示し、読み進めたページを StackNest に書き戻します。画像を外部ビューアで開く設定のときに効き、リモートの本も外部ビューアで開きます。ON のあいだは、ローカルコントロールが OFF でも、この Mac の中だけの受け口（127.0.0.1）が本専用のトークンだけを受け付けます。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                         // G60 v3: 状態の行は @State に持ち、表示時・ビューアの変更・確認の成立で計算し直す
                         // （body の中で plist を読まない。確認は設定を開いたまま成立しうる）。
                         .onAppear { refreshViewerSupportLine() }
@@ -297,9 +286,7 @@ struct SettingsView: View {
                     viewerReopenRows
                 }
 
-                Section("リモートキャッシュ") {
-                    Text("リモート閲覧の高速化用に、ページ・表紙をディスクへ自動キャッシュします。")
-                        .font(.caption).foregroundStyle(.secondary)
+                Section {
                     Picker("上限", selection: Binding(
                         get: { RemoteCacheSettings.limitBytes() },
                         set: { v in RemoteCacheSettings.setLimitBytes(v); Task { await RemotePageCache.shared.setLimit(v); await refreshCacheUsage() } }
@@ -332,6 +319,8 @@ struct SettingsView: View {
                     Button("今すぐ空にする") {
                         Task { await RemotePageCache.shared.clearAll(); await refreshCacheUsage() }
                     }
+                } header: {
+                    HintedLabel(Text("リモートキャッシュ"), hint: Text("リモート閲覧の高速化用に、ページ・表紙をディスクへ自動キャッシュします。"))
                 }
                 .onAppear { Task { await refreshCacheUsage() } }
             }
@@ -393,19 +382,13 @@ struct SettingsView: View {
 
     /// G64: 「拡張子」の行（押すとシート「拡張子と種類」を開く）。
     private var extensionsRow: some View {
-        // G64 スモーク B1: 説明を行の上に置き、通常の大きさ・通常の色にする（小さい灰色の説明が読みにくかった）。
-        // 見出しの列には揃えず、節のほかの行と同じ左端から始めて折り返す。
-        VStack(alignment: .leading, spacing: 6) {
-            Text("標準にない拡張子を足し、どの種類として扱うかを選べます。")
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                Text(String(localized: "settings.extensions.row", defaultValue: "拡張子"))
-                    .frame(width: labelColumnWidth, alignment: .leading)
-                Spacer(minLength: 8)
-                Button("編集…") { showExtensionsSheet = true }
-                    .controlSize(.small)
-            }
+        HStack(spacing: 8) {
+            HintedLabel(Text(String(localized: "settings.extensions.row", defaultValue: "拡張子")),
+                        hint: Text("標準にない拡張子を足し、どの種類として扱うかを選べます。"))
+                .frame(minWidth: labelColumnWidth, alignment: .leading)
+            Spacer(minLength: 8)
+            Button("編集…") { showExtensionsSheet = true }
+                .controlSize(.small)
         }
         .sheet(isPresented: $showExtensionsSheet) {
             UserExtensionsSheet(model: extensionsModel)
@@ -418,22 +401,18 @@ struct SettingsView: View {
     private var viewerReopenRows: some View {
         let reopen = ViewerReopenSetting(settings: settings, defaults: .standard)
         Group {
-            Toggle("外部ビューアからの開き直しを許可する", isOn: Binding(
+            HintedToggle(Text("外部ビューアからの開き直しを許可する"),
+                         hint: Text("ビューアの履歴などから、前に渡した本を開き直せるようにします。対象は、この Mac で開いていて解錠済みのライブラリの本だけです。OFF にしても、ON に戻せばまた開き直せます。"), isOn: Binding(
                 get: { settings.allowsReopenFromExternalViewer },
                 set: { reopen.setAllowed($0) }))
-            Text("ビューアの履歴などから、前に渡した本を開き直せるようにします。開いていて解錠済みの、この Mac のライブラリの本だけが対象です。OFF のあいだは開き直しを断りますが、ON に戻すと、OFF にする前に渡した本はまた開き直せます。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                // .disabled() doesn't dim text.
-                .opacity(reopen.canChangeAllowed ? 1.0 : 0.5)
-            Button("これまでの券を無効にする…") { confirmsTicketInvalidation = true }
+            Button("前に渡した本を開き直せないようにする…") { confirmsTicketInvalidation = true }
                 .controlSize(.small)
                 .disabled(!reopen.canInvalidateTickets)
                 .confirmationDialog("前に渡した本を開き直せないようにしますか？", isPresented: $confirmsTicketInvalidation,
                                     titleVisibility: .visible) {
                     Button("無効にする", role: .destructive) { reopen.invalidateTickets() }
+                    // Giving Cancel .defaultAction would replace its Esc key equivalent.
                     Button("キャンセル", role: .cancel) {}
-                        .keyboardShortcut(.defaultAction)
                 } message: {
                     Text("これまでに渡した本は、StackNest から一度開き直すまで、ビューアから開き直せなくなります。")
                 }
@@ -450,8 +429,8 @@ struct SettingsView: View {
 
     @ViewBuilder
     private func viewerSettingsRow(
-        label: Text,
-        caption: Text,
+        label: some View,
+        caption: Text?,
         path: String?,
         onChoose: @escaping () -> Void,
         onReset: (() -> Void)?
@@ -480,10 +459,12 @@ struct SettingsView: View {
                 Button("変更…") { onChoose() }
                     .controlSize(.small)
             }
-            caption
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.leading, labelColumnWidth + 8)
+            if let caption {
+                caption
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, labelColumnWidth + 8)
+            }
         }
     }
 

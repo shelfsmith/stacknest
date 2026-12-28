@@ -272,12 +272,11 @@ struct LibrarySettingsSheet: View {
         GroupBox("一般") {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("ライブラリ名").frame(width: 120, alignment: .leading)
+                    HintedLabel(Text("ライブラリ名"), hint: Text("ブラウザのタイトルやリモート配信名に使われます。空欄でファイル名「\(bundleName)」。"))
+                        .frame(width: 120, alignment: .leading)
                     TextField("未指定の場合「\(bundleName)」", text: $settings.displayName)
                         .textFieldStyle(.roundedBorder)
                 }
-                Text("ブラウザのタイトルやリモート配信名に使われます。空欄でファイル名「\(bundleName)」。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             .padding(8)
         }
@@ -291,38 +290,38 @@ struct LibrarySettingsSheet: View {
     private func metadataSection() -> some View {
         GroupBox("メタデータ") {
             VStack(alignment: .leading, spacing: 8) {
-                Button("ファイル名からシリーズ・巻数を補完") {
-                    guard let state = appState else {
-                        recomputeResultMessage = String(localized: "ライブラリが開いていません")
-                        showRecomputeResult = true
-                        return
+                HStack(spacing: 5) {
+                    Button("ファイル名からシリーズ・巻数を補完") {
+                        guard let state = appState else {
+                            recomputeResultMessage = String(localized: "ライブラリが開いていません")
+                            showRecomputeResult = true
+                            return
+                        }
+                        do {
+                            let count = try state.recomputeMetadataFromFilenames(undoManager: undoManager)
+                            recomputeResultMessage = count == 0
+                                ? String(localized: "更新対象がありませんでした")
+                                : String(localized: "\(count) 件を更新しました")
+                            showRecomputeResult = true
+                        } catch {
+                            recomputeResultMessage = String(localized: "エラー: \(error.localizedDescription)")
+                            showRecomputeResult = true
+                        }
                     }
-                    do {
-                        let count = try state.recomputeMetadataFromFilenames(undoManager: undoManager)
-                        recomputeResultMessage = count == 0
-                            ? String(localized: "更新対象がありませんでした")
-                            : String(localized: "\(count) 件を更新しました")
-                        showRecomputeResult = true
-                    } catch {
-                        recomputeResultMessage = String(localized: "エラー: \(error.localizedDescription)")
-                        showRecomputeResult = true
-                    }
+                    HelpHint(Text("既存のシリーズ・巻数が空欄の本のみ、タイトル／ファイル名から自動推測して補完します。"))
                 }
-                Text("既存のシリーズ・巻数が空欄の本のみ、タイトル／ファイル名から自動推測して補完します。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
 
                 Divider()
 
-                Button {
-                    showRegenerationConfirm = true
-                } label: {
-                    Label(String(localized: "settings.maintenance.regenerateCovers", defaultValue: "表紙を再生成"), systemImage: "arrow.down.circle")
+                HStack(spacing: 5) {
+                    Button {
+                        showRegenerationConfirm = true
+                    } label: {
+                        Label(String(localized: "settings.maintenance.regenerateCovers", defaultValue: "表紙を再生成"), systemImage: "arrow.down.circle")
+                    }
+                    .disabled(appState?.database == nil || bundleURL == nil)
+                    HelpHint(Text("全ての表紙を元ファイルから作り直します（手動・アップロードした表紙は対象外）。"))
                 }
-                .disabled(appState?.database == nil || bundleURL == nil)
-                Text("全ての表紙を元ファイルから作り直します（手動・アップロードした表紙は対象外）。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
             .padding(8)
         }
@@ -339,7 +338,8 @@ struct LibrarySettingsSheet: View {
     private func backupSection() -> some View {
         GroupBox("バックアップ") {
             VStack(alignment: .leading, spacing: 8) {
-                Toggle("編集後にバックアップを保存", isOn: Binding(
+                HintedToggle(Text("編集後にバックアップを保存"),
+                             hint: Text("有効にすると、ウィンドウを閉じる際に変更があればバックアップを保存し、世代数を超えた古いものを削除します。"), isOn: Binding(
                     get: { settings.backupEnabled },
                     set: { settings.backupEnabled = $0 }))
 
@@ -360,10 +360,6 @@ struct LibrarySettingsSheet: View {
                     Button("バックアップフォルダを表示") { openBackupsFolder() }
                         .disabled(bundleURL == nil)
                 }
-
-                Text("有効にすると、ウィンドウを閉じる際に変更があればバックアップを保存し、世代数を超えた古いものを削除します。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
             .padding(8)
         }
@@ -402,11 +398,8 @@ struct LibrarySettingsSheet: View {
 
     @ViewBuilder
     private func importSection() -> some View {
-        GroupBox("自動分類") {
+        GroupBox {
         VStack(alignment: .leading, spacing: 12) {
-            Text("「既定に従う」を選ぶと、StackNest 設定の値を使います。")
-                .font(.caption).foregroundStyle(.secondary)
-
             // 本の種類を自動分類（3-way: 既定に従う / 有効 / 無効）
             VStack(alignment: .leading, spacing: 6) {
                 Text("本の種類を自動分類")
@@ -487,7 +480,7 @@ struct LibrarySettingsSheet: View {
 
             // G54-S4 Task 8: EPUB の題名を使うか（3-way: 既定に従う / 有効 / 無効）。
             VStack(alignment: .leading, spacing: 6) {
-                Text("EPUB の題名を使う")
+                HintedLabel(Text("EPUB の題名を使う"), hint: Text("EPUB に題名があればそれを使います。既定ではファイル名から作った題名を使います。取り込むときにだけ効きます。"))
                 Picker("", selection: Binding(
                     get: {
                         switch settings.importPreferEPUBTitle {
@@ -506,13 +499,11 @@ struct LibrarySettingsSheet: View {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
-
-                Text("EPUB に題名があればそれを使います。既定ではファイル名から作った題名を使います。取り込むときにだけ効きます。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
         }
         .padding(8)
+        } label: {
+            HintedLabel(Text("自動分類"), hint: Text("「既定に従う」を選ぶと、StackNest 設定の値を使います。"))
         }
     }
 

@@ -36,15 +36,13 @@ struct EbookViewerSettingsForm: View {
             }
 
             // G57: 和文と欧文の書体。候補は機械にあるものだけ。保存値が機械に無いときは「本の指定」に見せる（保存値は残す）。
-            fontPicker("和文の書体", slot: .japanese, candidates: japaneseCandidates, value: $settings.epubJapaneseFontFamily)
-                .help("機械に入っている書体だけを表示します。")
+            fontPicker(Text("和文の書体"), slot: .japanese, candidates: japaneseCandidates, value: $settings.epubJapaneseFontFamily)
             if let family = effective(settings.epubJapaneseFontFamily),
                !EPUBFontCandidates.hasJapaneseGlyphs(family: family) {
                 note("日本語の文字が無いため、かな・漢字は既定の書体になります。")
             }
 
-            fontPicker("欧文の書体", slot: .latin, candidates: latinCandidates, value: $settings.epubLatinFontFamily)
-                .help("機械に入っている書体だけを表示します。")
+            fontPicker(Text("欧文の書体"), slot: .latin, candidates: latinCandidates, value: $settings.epubLatinFontFamily)
             // 片方だけ指定したときの見え方（spec §1.2）。和文だけなら英数字も和文の書体、欧文だけなら
             // かな・漢字は既定の書体（本の書体を CSS から参照し直せないため）。
             if let oneSided = Self.oneSidedTypefaceNote(japanese: effective(settings.epubJapaneseFontFamily),
@@ -72,13 +70,15 @@ struct EbookViewerSettingsForm: View {
                 customColorRows(dark: true)
             }
 
-            Toggle("本の配色より読みやすさを優先", isOn: $settings.epubForcesReadableColors)
-                .help("本が指定した文字色や背景色を無視して、選んだ配色で表示します。囲み記事などの配色が失われることがあります。")
+            HintedToggle(Text("本の配色より読みやすさを優先"),
+                         hint: Text("本が指定した文字色や背景色を無視して、選んだ配色で表示します。囲み記事などの配色が失われることがあります。"),
+                         isOn: $settings.epubForcesReadableColors)
 
             // G54-S3: Washi が各ページの下余白に出す章内のノンブル。本全体の位置は下端の進捗表示に出る。
             // G57: 画面の名前は「ノンブル」ではなく「章ごとのページ番号」（smoke v1 の指摘）。
-            Toggle("章ごとのページ番号を表示", isOn: $settings.showsEPUBFolio)
-                .help("各ページの下余白に章ごとのページ番号を出します。本全体の位置は下端の進捗表示で分かります。")
+            HintedToggle(Text("章ごとのページ番号を表示"),
+                         hint: Text("各ページの下余白に章ごとのページ番号を出します。本全体の位置は下端の進捗表示で分かります。"),
+                         isOn: $settings.showsEPUBFolio)
         }
         .onAppear {
             if installedFamilies.isEmpty { installedFamilies = Set(NSFontManager.shared.availableFontFamilies) }
@@ -115,7 +115,7 @@ struct EbookViewerSettingsForm: View {
         "\(slot.rawValue)-\(revision)"
     }
 
-    private func fontPicker(_ title: LocalizedStringKey, slot: FontSlot, candidates: [EPUBFontCandidate],
+    private func fontPicker(_ title: Text, slot: FontSlot, candidates: [EPUBFontCandidate],
                             value: Binding<String?>) -> some View {
         let families = Set(candidates.map(\.family))
         // 候補に無い保存値（フォントパネルで選んだもの）が機械にあれば、先頭に足して見せる
@@ -133,12 +133,14 @@ struct EbookViewerSettingsForm: View {
                     value.wrappedValue = new
                 }
             })
-        return Picker(title, selection: selection) {
+        return Picker(selection: selection) {
             Text("本の指定に従う").tag(String?.none)
             if let extra { Text(EPUBFontCandidates.displayName(family: extra)).tag(Optional(extra)) }
             ForEach(candidates) { c in Text(c.displayName).tag(Optional(c.family)) }
             Divider()
             Text("その他…").tag(Optional(Self.otherTag))
+        } label: {
+            HintedLabel(title, hint: Text("機械に入っている書体だけを表示します。"))
         }
         .id(Self.fontPickerID(slot: slot, revision: fontPanelRevision))
     }
