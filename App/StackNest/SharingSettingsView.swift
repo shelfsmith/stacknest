@@ -113,7 +113,7 @@ struct SharingSettingsView: View {
             }
 
             HStack(spacing: 8) {
-                Text("ポート")
+                HintedLabel(Text("ポート"), hint: Text("ポートは停止中に変更できます。"))
                 Spacer()
                 TextField("", text: $portInput)
                     .multilineTextAlignment(.trailing)
@@ -135,15 +135,12 @@ struct SharingSettingsView: View {
                 .disabled(server.isRunning)
                 .help("使われにくいポート番号をランダムに設定")
             }
-            if server.isRunning {
-                Text("ポートは停止中に変更できます。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
 
             // ON にする瞬間に既存の共有/著作権警告を通す（同意で ON・キャンセルで OFF のまま）。
             // 抑制済みなら即 ON。自動起動の発火自体は起動時 silent（同意はここで取る）。
-            Toggle("起動時に共有を自動で開始する", isOn: Binding(
+            HintedToggle(Text("起動時に共有を自動で開始する"),
+                         hint: Text("⚠ 有効にすると、次回以降のアプリ起動時に自動でネットワーク共有を開始します。ライブラリを外部に見せる意味を理解した上で有効にしてください。"),
+                         isOn: Binding(
                 get: { autoStartSharing },
                 set: { newValue in
                     if newValue {
@@ -153,15 +150,11 @@ struct SharingSettingsView: View {
                     }
                 }
             ))
-            Text("⚠ 有効にすると、次回以降のアプリ起動時に自動でネットワーク共有を開始します。ライブラリを外部に見せる意味を理解した上で有効にしてください。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
 
             // 既定はオフ。サーバの再起動なしに効く（`ServerController.makeConfig` の allowsPathOperations）。
-            Toggle("共有サーバから、ファイルの場所を指定する操作を許可する", isOn: $allowsRemotePathOperations)
-            Text("本の追加・再リンク・監視フォルダの追加と変更を、共有トークンで行えるようにします。オンにすると、管理者の共有トークンを持つ人が、この Mac のファイルを読んだりゴミ箱に移したりでき、ライブラリを限った共有トークンでもその限定が効きません。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            HintedToggle(Text("共有サーバから、ファイルの場所を指定する操作を許可する"),
+                         hint: Text("本の追加・再リンク・監視フォルダの追加と変更を、共有トークンで行えるようにします。オンにすると、管理者の共有トークンを持つ人が、この Mac のファイルを読んだりゴミ箱に移したりでき、ライブラリを限った共有トークンでもその限定が効きません。"),
+                         isOn: $allowsRemotePathOperations)
 
             // 既定はオフ。サーバの再起動なしに効く（`ServerController.makeConfig` の tailscaleOnlyPeers）。
             HintedToggle(Text("Tailscale からの接続だけ受ける"),
