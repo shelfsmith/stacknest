@@ -120,6 +120,8 @@ struct SharingSettingsView: View {
                     .monospacedDigit()
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 80)
+                    .accessibilityLabel(Text("ポート"))
+                    .accessibilityHint(Text("ポートは停止中に変更できます。"))
                     .disabled(server.isRunning)
                     .onChange(of: portInput) { _, newValue in
                         // 数字以外を弾く + 5 桁（最大 65535）に制限

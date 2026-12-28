@@ -133,14 +133,14 @@ struct EbookViewerSettingsForm: View {
                     value.wrappedValue = new
                 }
             })
-        return Picker(selection: selection) {
+        return HintedPicker(title,
+                            hint: Text("機械に入っている書体だけを表示します。"),
+                            selection: selection) {
             Text("本の指定に従う").tag(String?.none)
             if let extra { Text(EPUBFontCandidates.displayName(family: extra)).tag(Optional(extra)) }
             ForEach(candidates) { c in Text(c.displayName).tag(Optional(c.family)) }
             Divider()
             Text("その他…").tag(Optional(Self.otherTag))
-        } label: {
-            HintedLabel(title, hint: Text("機械に入っている書体だけを表示します。"))
         }
         .id(Self.fontPickerID(slot: slot, revision: fontPanelRevision))
     }

@@ -2,7 +2,7 @@
 import SwiftUI
 
 /// 設定の説明を、画面に並べる代わりにマウスオーバーで出す印（ⓘ）。
-/// 機能の説明に使う。いまの状態・操作できない理由・確認なしで走る操作の注意は、隠さず画面に出す。
+/// 機能の説明と、設定を切り替えるときの注意に使う。いまの状態と、確認なしで走るボタンの注意は、隠さず画面に出す。
 struct HelpHint: View {
     let hint: Text
 
@@ -77,5 +77,29 @@ struct HintedCheckbox: View {
                 .accessibilityHint(hint)
             HelpHint(hint).accessibilityHidden(true)
         }
+    }
+}
+
+/// 見出しの後ろに ⓘ の付いた選択欄。読み上げは見出しのヒントを選択欄に引き継がないので、選択欄そのものにも付ける。
+struct HintedPicker<Value: Hashable, Options: View>: View {
+    let title: Text
+    let hint: Text
+    @Binding var selection: Value
+    let options: Options
+
+    init(_ title: Text, hint: Text, selection: Binding<Value>, @ViewBuilder options: () -> Options) {
+        self.title = title
+        self.hint = hint
+        self._selection = selection
+        self.options = options()
+    }
+
+    var body: some View {
+        Picker(selection: $selection) {
+            options
+        } label: {
+            HintedLabel(title, hint: hint)
+        }
+        .accessibilityHint(hint)
     }
 }

@@ -202,11 +202,11 @@ struct SettingsView: View {
             // MARK: - Tab 3: 表示
             Form {
                 Section {
-                    Picker(selection: $settings.useBuiltInImageViewer) {
+                    HintedPicker(Text("画像（アーカイブ・フォルダ・PDF・画像ファイル）"),
+                                 hint: Text("リモート閲覧は内蔵ビューアで表示されます。ただし「StackNest と読書位置を同期する」が ON で、画像を外部ビューアで開く設定なら、ページで読む本は外部ビューアで開きます。"),
+                                 selection: $settings.useBuiltInImageViewer) {
                         Text("内蔵").tag(true)
                         Text("外部").tag(false)
-                    } label: {
-                        HintedLabel(Text("画像（アーカイブ・フォルダ・PDF・画像ファイル）"), hint: Text("リモート閲覧は内蔵ビューアで表示されます。ただし「StackNest と読書位置を同期する」が ON で、画像を外部ビューアで開く設定なら、ページで読む本は外部ビューアで開きます。"))
                     }
                     .pickerStyle(.radioGroup)
 
