@@ -81,6 +81,7 @@ struct ViewerReopenRouteTests {
         (.tooManyRequests(retryAfter: 0), 429, #"{"reason":"tooManyRequests"}"#, "1"),
         (.tooManyRequests(retryAfter: -5), 429, #"{"reason":"tooManyRequests"}"#, "1"),
         (.libraryNotOpen, 409, #"{"reason":"libraryNotOpen"}"#, nil),
+        (.ticketInvalidated, 401, #"{"reason":"invalidTicket"}"#, nil),
         (.libraryLocked, 409, #"{"reason":"libraryLocked"}"#, nil),
         (.viewerChanged, 409, #"{"reason":"viewerChanged"}"#, nil),
         (.bookNotFound, 404, #"{"reason":"bookNotFound"}"#, nil),
@@ -179,6 +180,23 @@ struct ViewerReopenRouteTests {
             expectInvalidTicket(try await post(client, headers: bearer(ticket)), "作り直した秘密")
         }
         #expect(calls.claims.count == 1)
+    }
+
+    /// 本文を受け取る間に券が無効にされたら、頼みを通さない。
+    @Test func ticketInvalidatedWhileReadingTheBodyIsRefused() async throws {
+        let calls = Calls()
+        let ticket = try ticket()
+        let reads = Mutex(0)
+        let endpoint = ViewerReopenEndpoint(
+            signer: {
+                let first = reads.withLock { $0 += 1; return $0 == 1 }
+                return first ? Self.signer : ViewerReopenTicketSigner(secret: Data(repeating: 9, count: 32))
+            },
+            reopen: { calls.add($0); return .handedOver })
+        try await localCore(endpoint).buildApplication().test(.router) { client in
+            expectInvalidTicket(try await post(client, headers: bearer(ticket)), "本文の後に無効")
+        }
+        #expect(calls.claims.isEmpty)
     }
 
     /// 途中で差し替えられる秘密。

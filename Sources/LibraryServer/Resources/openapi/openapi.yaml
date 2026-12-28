@@ -89,7 +89,7 @@ components:
     Forbidden:
       description: 鍵の tier が足りない（中継の道では、中継の鍵でない）。`info` の「ネットワーク」に書いた口の確かめに当たったときも、認証より先に 403（本文の文言なし）
     InvalidTicket:
-      description: 開き直しの券が無い・壊れている・無効にされた、または `Authorization` ヘッダが 1 つでない（ほかの鍵も通らない）。`reason` は `invalidTicket`
+      description: 開き直しの券が無い・壊れている・無効にされた（本の用意の間に無効にされたときを含む）、または `Authorization` ヘッダが 1 つでない（ほかの鍵も通らない）。`reason` は `invalidTicket`
       content:
         application/json:
           schema:

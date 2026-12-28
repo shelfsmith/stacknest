@@ -182,11 +182,13 @@ extension ExternalViewerSyncWiringTests {
         // MARK: - 断り
 
         enum Refusal: CaseIterable, Sendable {
-            case turnedOff, turnedOffWhileCounting
+            case turnedOff, turnedOffWhileCounting, turnedOffAndEndpointStoppedWhileCounting
+            case ticketsInvalidatedWhileCounting, ticketsInvalidatedAndPageCountFails
             case libraryClosed, otherLibrary, databaseClosed, databaseClosedWhileCounting
             case locked, passwordChanged, lockedWhileCounting
             case missingBook, otherStamp, bookRemovedWhileCounting, bookReplacedWhileCounting
             case otherViewer, viewerChangedWhileCounting, viewerWithoutBundleID, viewerWithoutSupport, viewerAppMissing, builtInViewer, epub, unreadableAsPages
+            case addedExtensionFileMissing
             case pageCountFails, endpointStopped, endpointStoppedWhileCounting, referenceNotWritten, launchFails
             // 2 つ重なったときは、先に確かめる方の結果になる。
             case turnedOffAndLocked, lockedAndMissing, otherStampAndOtherViewer, otherViewerAndPageCountFails
@@ -194,7 +196,9 @@ extension ExternalViewerSyncWiringTests {
 
             var expected: ViewerReopenResult {
                 switch self {
-                case .turnedOff, .turnedOffWhileCounting, .turnedOffAndLocked: .disabled
+                case .turnedOff, .turnedOffWhileCounting, .turnedOffAndEndpointStoppedWhileCounting,
+                     .turnedOffAndLocked: .disabled
+                case .ticketsInvalidatedWhileCounting, .ticketsInvalidatedAndPageCountFails: .ticketInvalidated
                 case .libraryClosed, .otherLibrary, .databaseClosed, .databaseClosedWhileCounting: .libraryNotOpen
                 case .locked, .passwordChanged, .lockedWhileCounting, .lockedAndMissing,
                      .lockedAndBookRemovedWhileCounting, .lockedAndPageCountFailsWhileCounting: .libraryLocked
@@ -203,7 +207,7 @@ extension ExternalViewerSyncWiringTests {
                 case .otherViewer, .viewerChangedWhileCounting, .viewerWithoutBundleID, .viewerWithoutSupport, .viewerAppMissing, .builtInViewer,
                      .epub, .unreadableAsPages, .otherViewerAndPageCountFails: .viewerChanged
                 case .pageCountFails, .endpointStopped, .endpointStoppedWhileCounting, .referenceNotWritten,
-                     .launchFails: .handoffFailed
+                     .launchFails, .addedExtensionFileMissing: .handoffFailed
                 }
             }
         }
@@ -216,6 +220,19 @@ extension ExternalViewerSyncWiringTests {
             case .turnedOff: f.env.settings.allowsReopenFromExternalViewer = false
             case .turnedOffWhileCounting:
                 f.whileCounting = { [unowned f] in f.env.settings.allowsReopenFromExternalViewer = false }
+            case .turnedOffAndEndpointStoppedWhileCounting:
+                // Turning reading-position sync off also stops the endpoint.
+                f.whileCounting = { [unowned f] in
+                    f.env.settings.allowsReopenFromExternalViewer = false
+                    f.endpoint.running = false
+                }
+            case .ticketsInvalidatedWhileCounting:
+                f.whileCounting = { [unowned f] in ServerPreferences.regenerateViewerReopenSecret(defaults: f.env.suite) }
+            case .ticketsInvalidatedAndPageCountFails:
+                f.whileCounting = { [unowned f] in
+                    ServerPreferences.regenerateViewerReopenSecret(defaults: f.env.suite)
+                    throw LaunchError()
+                }
             case .turnedOffAndLocked:
                 f.env.settings.allowsReopenFromExternalViewer = false
                 try f.lock("H1")
@@ -249,8 +266,10 @@ extension ExternalViewerSyncWiringTests {
             case .epub:
                 try f.insertBook(id: 2, path: f.env.base.appendingPathComponent("book.epub").path)
                 claim = f.claim(bookID: 2)
-            case .unreadableAsPages:
-                try f.insertBook(id: 2, path: f.env.base.appendingPathComponent("book.xyz").path)
+            case .unreadableAsPages, .addedExtensionFileMissing:
+                let file = f.env.base.appendingPathComponent("book.xyz")
+                if refusal == .unreadableAsPages { try Data("x".utf8).write(to: file) }
+                try f.insertBook(id: 2, path: file.path)
                 f.state.userExtensions = { ["xyz": .archive] }
                 f.state.canServePages = { _, _ in false }
                 claim = f.claim(bookID: 2)
@@ -318,6 +337,27 @@ extension ExternalViewerSyncWiringTests {
             #expect(f.launches == 0)
         }
 
+        /// 足した拡張子の本を読めないと分かるまでに設定がオフになったら、読めない理由より先にそちらを答える。
+        @Test func turnedOffWhileCheckingUnreadablePages() async throws {
+            let f = try Fixture(); defer { f.tearDown() }
+            try f.insertBook(id: 2, path: f.env.base.appendingPathComponent("book.xyz").path)
+            f.state.userExtensions = { ["xyz": .archive] }
+            f.state.canServePages = { [settings = f.env.settings] _, _ in
+                await MainActor.run { settings.allowsReopenFromExternalViewer = false }
+                return false
+            }
+            #expect(await ViewerReopenCoordinator.reopen(f.claim(bookID: 2)) == .disabled)
+            #expect(f.reported.isEmpty)
+        }
+
+        /// 設定がオンでも、秘密が無ければ渡さない。
+        @Test func refusesWithoutASecret() async throws {
+            let f = try Fixture(); defer { f.tearDown() }
+            f.removeSecret()
+            #expect(await ViewerReopenCoordinator.reopen(f.claim()) == .ticketInvalidated)
+            #expect(f.reported.isEmpty)
+        }
+
         /// 足した拡張子の本を読めるか確かめる間に本が消えたら渡さない。
         @Test func bookRemovedWhileCheckingThePages() async throws {
             let f = try Fixture(); defer { f.tearDown() }
@@ -354,6 +394,7 @@ extension ExternalViewerSyncWiringTests {
             twin.database = db
             twin.librarySettings = try LibrarySettings(database: db)
             twin.viewerSettings = f.env.settings
+            twin.viewerHandoff = f.state.viewerHandoff
             AppState.activeInstances.add(twin)
             defer { AppState.activeInstances.remove(twin) }
             ServedLibraryPublisher.republish()

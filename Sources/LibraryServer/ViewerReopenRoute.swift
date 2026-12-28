@@ -14,6 +14,8 @@ public enum ViewerReopenResult: Sendable, Equatable {
     case preparing
     /// 設定で許可されていない。
     case disabled
+    /// 用意の間に、前の券がすべて無効にされた。
+    case ticketInvalidated
     /// アプリが起動の途中。
     case starting
     /// 回数が多すぎる。`retryAfter` は待つ秒数（1 未満は 1 として返す）。
@@ -48,6 +50,10 @@ enum ViewerReopenRoute {
             return try refusal(.unauthorized, reason: "invalidTicket")
         }
         try await checkBody(request)
+        // The tickets may have been invalidated while the body was arriving.
+        guard self.claim(in: request.headers, endpoint: endpoint) == claim else {
+            return try refusal(.unauthorized, reason: "invalidTicket")
+        }
         return try response(for: await endpoint.reopen(claim))
     }
 
@@ -74,6 +80,7 @@ enum ViewerReopenRoute {
         switch result {
         case .handedOver: try json(.ok, ViewerReopenReply(result: "handedOver"))
         case .preparing: try json(.accepted, ViewerReopenReply(result: "preparing"))
+        case .ticketInvalidated: try refusal(.unauthorized, reason: "invalidTicket")
         case .disabled: try refusal(.forbidden, reason: "disabled")
         case .starting: try refusal(.serviceUnavailable, reason: "starting", retryAfter: 1)
         case .tooManyRequests(let seconds):
