@@ -52,6 +52,38 @@ struct CoverRefresherResizeTests {
         #expect(CoverImageResizer.resizeJPEG(Data(), maxPixelSize: 1200) == nil)
     }
 
+    /// 大きさは読めても、画素が 1 つも取り出せない画像。
+    @Test func undecodableInputReturnsNil() throws {
+        for (width, height) in [(400, 600), (2000, 3000)] {
+            let jpeg = try makeJPEG(width: width, height: height)
+            let scan = try #require(jpeg.range(of: Data([0xFF, 0xDA])))
+            let headOnly = Data(jpeg.prefix(scan.lowerBound + 14))
+            let source = try #require(CGImageSourceCreateWithData(headOnly as CFData, nil))
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+            #expect(properties?[kCGImagePropertyPixelWidth] as? Int == width)
+            #expect(CoverImageResizer.resizeJPEG(headOnly, maxPixelSize: 1200) == nil)
+        }
+    }
+
+    /// とても小さい画像や JPEG でない画像も断らない。
+    @Test(arguments: ["public.jpeg", "public.png", "public.heic", "public.tiff", "com.compuserve.gif"])
+    func keepsTinyImagesOfAnyFormat(type: String) throws {
+        let source = try #require(CGImageSourceCreateWithData(try makeJPEG(width: 5, height: 3) as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let data = NSMutableData()
+        // Some machines (such as CI runners) can't write HEIC.
+        guard let destination = CGImageDestinationCreateWithData(data, type as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { return }
+        #expect(CoverImageResizer.resizeJPEG(data as Data, maxPixelSize: 1200) == data as Data)
+    }
+
+    /// 終わりの欠けた画像は、描ける所までを今までどおり使う。
+    @Test func keepsAPartlyReadableInput() throws {
+        let partial = Data(try makeJPEG(width: 800, height: 1200).dropLast(40))
+        #expect(CoverImageResizer.resizeJPEG(partial, maxPixelSize: 1200) == partial)
+    }
+
     @Test func unreadableInputReturnsNil() async {
         let text = Data("not an image".utf8)
         #expect(CoverImageResizer.resizeJPEG(text, maxPixelSize: 1200) == nil)

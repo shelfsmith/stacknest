@@ -51,7 +51,8 @@ struct DetailPaneView: View {
     var onSetPageDirection: ((Int, PageDirection?) -> Void)? = nil
     let onApplyPatch: (Int, BookPatch) -> Void          // was applyPatch(bookID:patch:undoManager:)
     let onApplyPatchMulti: ([Int], BookPatch) -> Void   // was applyPatch(bookIDs:patch:undoManager:)
-    let onSetCover: (String?, Int) async throws -> Void  // was setCoverImageName(_:for:undoManager:)
+    /// 表紙の画像（nil は自動）と切り抜き（JSON、nil は無し）を一緒に変える。表紙を変えられなければ切り抜きも変えない。
+    let onSetCover: (_ name: String?, _ cropJSON: String?, _ bookID: Int) async throws -> Void
     let onClearCrop: (Int) -> Void                      // was updateBookCoverCropRect(id:json:nil)+refresh
     let onSetCrop: (Int, String) -> Void                // was updateBookCoverCropRect(id:json:<json>)+refresh
     let onJump: (DetailField, String) -> Void           // was jumpToFilterOrSearch(field:value:)
@@ -75,8 +76,7 @@ struct DetailPaneView: View {
     var onRegenerateCover: ((Int) -> Void)? = nil
     /// G50: 動画の場面を表紙にする（秒, bookID）。ローカルのみ注入・リモート/オフラインは nil
     /// （シーン選択はローカルの本にだけ出す）。
-    /// G54-S4: クロップは別経路（`onSetCrop`/`onClearCrop`）で書くため、ここは秒数のまま変えない
-    /// （`CoverPickerSheet` の onPicked が cover 書き込みと crop 書き込みを分けているのと同じ形）。
+    /// G54-S4: クロップは別経路（`onSetCrop`/`onClearCrop`）で書くため、ここは秒数のまま変えない。
     /// G54-S4 fixup（レビュー指摘 1）: `throws` にする。表紙の確定に失敗したのにクロップだけ
     /// 書く/消すことが無いよう、呼び出し側が `do/catch` でゲートできる必要がある
     /// （`CoverPickerSheet` の `onSetCover`＝`setCoverImageName` と同じ形）。
@@ -564,11 +564,8 @@ struct DetailPaneView: View {
                         Button("自動に戻す") {
                             Task {
                                 // Phase 2.5g+h+i fixup v1: 表紙データを自動に戻すと同時に crop_rect も NULL に。
-                                // cover write の成否に関わらず crop_rect は必ずクリアする（元の挙動）。
-                                // CoverPickerSheet 経由とは異なり、こちらは try? で cover write を swallow し
-                                // 常に onClearCrop まで到達する。
-                                try? await onSetCover(nil, book.id)
-                                onClearCrop(book.id)
+                                // 失敗の理由は onSetCover の側が出す。表紙が変わらなければ crop_rect も残る。
+                                try? await onSetCover(nil, nil, book.id)
                             }
                         }
                         // 既に自動 (coverImageName == nil) かつ crop_rect も nil の場合は完全に no-op のため disabled
@@ -582,13 +579,12 @@ struct DetailPaneView: View {
                                   || CoverSource.isExternal(book.coverImageName))
                     }
                     .sheet(isPresented: $showCoverPicker) {
-                        // 選択確定の共通処理（cover write→crop write の atomicity はローカル/リモート共通）。
+                        // 選択確定の共通処理（ローカル/リモート共通）。画像と切り抜きは onSetCover に一緒に渡す。
                         let onPicked: (String, CGRect?) -> Void = { entry, cropRect in
                             Task {
                                 await Self.applyPickedCover(
                                     entry: entry, cropRect: cropRect, bookID: book.id,
-                                    setCover: onSetCover, setCrop: onSetCrop, clearCrop: onClearCrop,
-                                    onError: onError)
+                                    setCover: onSetCover, onError: onError)
                             }
                         }
                         // 4.2c-6b: remote プロバイダが注入されていればリモート用ピッカー、なければ従来ローカル。
@@ -615,10 +611,8 @@ struct DetailPaneView: View {
                         VideoCoverPickerSheet(
                             url: draft.url,
                             // G54-S4: 場面（秒数）は従来どおり onSetVideoSceneCover へ。クロップは
-                            // CoverPickerSheet の onPicked (:568-580) と同じ経路（onSetCrop/onClearCrop）
-                            // で書く — AppState の中で database を直に叩く形にはしない。
-                            // G54-S4 fixup（レビュー指摘 1）: CoverPickerSheet の onPicked (:573) と同じ
-                            // ゲート。表紙の確定（handler）が失敗したら catch して return し、
+                            // onSetCrop/onClearCrop で書く — AppState の中で database を直に叩く形にはしない。
+                            // G54-S4 fixup（レビュー指摘 1）: 表紙の確定（handler）が失敗したら catch して return し、
                             // クロップは書かない/消さない（既存のクロップを誤って消さないため）。
                             onPicked: { seconds, cropRect in
                                 videoSceneDraft = nil
@@ -697,28 +691,18 @@ struct DetailPaneView: View {
         return ArchiveAdapter.coverExtractor(for: URL(fileURLWithPath: "x.\(ext)")) != nil
     }
 
-    /// 「表紙を編集」で選んだ画像を表紙にし、確定できたときだけ切り抜きを書く（切り抜かなければ消す）。
+    /// 「表紙を編集」で選んだ画像と切り抜きを表紙にする（切り抜かなければ、前の切り抜きを消す）。
     /// 画像として読めなければ理由を出す。ほかの失敗は黙って戻る。
     static func applyPickedCover(
         entry: String, cropRect: CGRect?, bookID: Int,
-        setCover: (String?, Int) async throws -> Void,
-        setCrop: (Int, String) -> Void,
-        clearCrop: (Int) -> Void,
+        setCover: (String?, String?, Int) async throws -> Void,
         onError: (AppError) -> Void
     ) async {
         do {
-            try await setCover(entry, bookID)
+            try await setCover(entry, cropRect.map(BookRow.encodeCoverCropRect), bookID)
         } catch CoverRefreshError.noCoverImage {
             onError(.unreadableCoverImage)
-            return
-        } catch {
-            return
-        }
-        if let cropRect {
-            setCrop(bookID, BookRow.encodeCoverCropRect(cropRect))
-        } else {
-            clearCrop(bookID)
-        }
+        } catch {}
     }
 
     /// 表紙にできるファイル。PDF は 1 ページ目を画像にして使う。

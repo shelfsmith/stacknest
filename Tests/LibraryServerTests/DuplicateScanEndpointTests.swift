@@ -22,7 +22,7 @@ struct DuplicateScanEndpointTests {
 
     /// 1x1 ピクセルの PNG データ（base64 decode 済み）。AddBooksEndpointTests と同一バイト列。
     private func minimalPNG() -> Data {
-        let b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+        let b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNo+A8AAgIBgG5WixMAAAAASUVORK5CYII="
         return Data(base64Encoded: b64)!
     }
 

@@ -764,7 +764,11 @@ struct LibraryWindowContainer: View {
                         do { _ = try appState.applyPatch(bookIDs: ids, patch: p, undoManager: appState.undoManager) }
                         catch { appState.error = .unexpected(error) }
                     },
-                    onSetCover: { name, id in try await appState.setCoverImageName(name, for: id, undoManager: appState.undoManager) },
+                    onSetCover: { name, cropJSON, id in
+                        try await appState.setCoverImageName(name, for: id, undoManager: appState.undoManager)
+                        try? appState.database?.updateBookCoverCropRect(id: id, json: cropJSON)
+                        try? appState.refreshDisplayedBooks()
+                    },
                     onClearCrop: { id in try? appState.database?.updateBookCoverCropRect(id: id, json: nil); try? appState.refreshDisplayedBooks() },
                     onSetCrop: { id, j in try? appState.database?.updateBookCoverCropRect(id: id, json: j); try? appState.refreshDisplayedBooks() },
                     onJump: { f, v in appState.jumpToFilterOrSearch(field: f, value: v) },

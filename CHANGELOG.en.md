@@ -20,7 +20,7 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 ### Fixed
 
-- Data that can't be read as an image is no longer used as a cover. The current cover stays, and Edit Cover shows the reason. On a shared server, the recorded name of the cover image also stays the same when a cover can't be made.
+- Data that can't be read as an image is no longer used as a cover. The current cover stays, and Edit Cover shows the reason. On a shared server, the recorded name of the cover image and the crop also stay the same when a cover can't be made, including when you go back to the automatic cover.
 - When unlocking a locked library, or changing or removing its lock, fails, the message now tells an incorrect password from other reasons. If the server runs 0.18.5 or earlier, they can't be told apart, and the message asks you to check both.
 
 ## [0.18.5] - 2026-12-26 — Dependency updates and fixes for remote lists (Phase G89–G90)

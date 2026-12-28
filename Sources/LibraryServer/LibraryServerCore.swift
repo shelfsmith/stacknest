@@ -1624,17 +1624,9 @@ public struct LibraryServerCore: Sendable {
                 if row.path != nil, BookFileGuard.openableURL(for: row, servedBundles: servedBundles) == nil {
                     throw HTTPError(.notFound)
                 }
-                if let name = body.coverImageName {
-                    outcome = try await Self.chooseCoverImage(
-                        name, for: row, bundleURL: lib.bundleURL, db: lib.db,
-                        userExtensions: config.userExtensions(), servedBundles: servedBundles)
-                } else {
-                    try lib.db.updateBook(id: row.id, patch: BookPatch(clearCoverImageName: true))
-                    outcome = try await Self.regenerateThumbnail(
-                        bookID: row.id, sourceURLPath: row.path, preferredName: nil,
-                        bundleURL: lib.bundleURL, db: lib.db, userExtensions: config.userExtensions(),
-                        servedBundles: servedBundles)
-                }
+                outcome = try await Self.chooseCoverImage(
+                    body.coverImageName, for: row, bundleURL: lib.bundleURL, db: lib.db,
+                    userExtensions: config.userExtensions(), servedBundles: servedBundles)
             }
             // 別のクライアントの外部の表紙を残したときは、選んだ画像のための切り抜きを当てない。
             if body.setCoverCropRect, outcome != .skippedExternal {
@@ -3010,13 +3002,13 @@ public struct LibraryServerCore: Sendable {
         }
     }
 
-    /// 本の中の画像 `name` を表紙にする。表紙を作ってから DB の名前を書くので、作れなければ何も変わらない。
+    /// 本の中の画像 `name` を表紙にする（nil なら自動の表紙に戻す）。表紙を作ってから DB の名前を書くので、作れなければ何も変わらない。
     /// ファイルを書けなかったときも、名前を元に戻してから投げる。
     /// 名前は書き込みの前に変える（外部の表紙の本は、名前が `@external` のままだと `writeCover` が書かない）。
     /// 作っている間に別のクライアントが外部の表紙を入れたか入れ直していたら、そちらを残して何もしない。
     @discardableResult
     static func chooseCoverImage(
-        _ name: String, for row: BookRow, bundleURL: URL, db: Database,
+        _ name: String?, for row: BookRow, bundleURL: URL, db: Database,
         userExtensions: UserExtensionMap = UserExtensionStore.shared.snapshot,
         servedBundles: [URL] = [],
         simulateRaceBeforeSave: (@Sendable () async -> Void)? = nil
@@ -3026,7 +3018,8 @@ public struct LibraryServerCore: Sendable {
         let cover = try await makeCover(
             sourceURLPath: row.path, preferredName: name, bundleURL: bundleURL,
             userExtensions: userExtensions, servedBundles: servedBundles,
-            unreadableMessage: L10n.text("この画像は読み取れないため、表紙に使えません。今の表紙はそのままです。"))
+            unreadableMessage: name == nil
+                ? nil : L10n.text("この画像は読み取れないため、表紙に使えません。今の表紙はそのままです。"))
         await simulateRaceBeforeSave?()   // テスト専用（本番は常に nil）
         // No await from here to the write (or to the rollback).
         let previousName = (try db.fetchBook(id: row.id) ?? row).coverImageName
@@ -3034,13 +3027,15 @@ public struct LibraryServerCore: Sendable {
            !CoverSource.isExternal(row.coverImageName) || now != before {
             return .skippedExternal
         }
-        try db.updateBook(id: row.id, patch: BookPatch(coverImageName: name))
+        func namePatch(_ name: String?) -> BookPatch {
+            name.map { BookPatch(coverImageName: $0) } ?? BookPatch(clearCoverImageName: true)
+        }
+        try db.updateBook(id: row.id, patch: namePatch(name))
         do {
             return try writeCover(cover, bookID: row.id, bundleURL: bundleURL, db: db)
         } catch {
-            let restore = previousName.map { BookPatch(coverImageName: $0) } ?? BookPatch(clearCoverImageName: true)
             do {
-                try db.updateBook(id: row.id, patch: restore)
+                try db.updateBook(id: row.id, patch: namePatch(previousName))
             } catch let restoreError {
                 logger.error("cover: could not restore the name, bookID=\(row.id, privacy: .public) error=\(diagnosticSummary(of: restoreError), privacy: .public)")
             }

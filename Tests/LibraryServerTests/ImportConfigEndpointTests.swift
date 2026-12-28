@@ -432,7 +432,7 @@ struct ImportConfigEndpointTests {
         let lib = fixture.servedLibrary()
         let app = makeApp(fixture: fixture, adminTier: true)
         // 最小 PNG を一時ファイルに書く。
-        let b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+        let b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNo+A8AAgIBgG5WixMAAAAASUVORK5CYII="
         let pngURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("ic-add-\(UUID().uuidString).png")
         try Data(base64Encoded: b64)!.write(to: pngURL)

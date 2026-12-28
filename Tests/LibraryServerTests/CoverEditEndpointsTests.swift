@@ -205,7 +205,7 @@ struct CoverEditEndpointsTests {
         _ fixture: TestLibraryFixture, coverImageName: String?
     ) throws -> (id: Int, thumb: URL, cover: Data, crop: CGRect?) {
         let (id, dir) = try fixture.addFolderBook(imageCount: 2)
-        let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC"))
+        let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNo+A8AAgIBgG5WixMAAAAASUVORK5CYII="))
         try png.write(to: dir.appendingPathComponent("page0.jpg"))
         try fixture.addCover(bookID: id)
         if let coverImageName {
@@ -325,6 +325,23 @@ struct CoverEditEndpointsTests {
         let (status, _) = try await putCover(fixture.servedLibrary(), book.id,
             #"{"setCoverImageName":true,"coverImageName":"page0.jpg","setCoverCropRect":true,"coverCropRect":null}"#)
         #expect(status == .internalServerError)
+        let row = try #require(try fixture.db.fetchBook(id: book.id))
+        #expect(row.coverImageName == before)
+        #expect(row.coverCropRect != nil && row.coverCropRect == book.crop)
+        #expect(try Data(contentsOf: book.thumb) == book.cover)
+    }
+
+    /// 自動の表紙を作れなければ、名前・切り抜き・表紙のどれも変えない。
+    @Test(arguments: ["page0.jpg", CoverSource.externalSentinel])
+    func returningToAutomaticChangesNothingWhenTheImageIsUnreadable(before: String) async throws {
+        let fixture = try TestLibraryFixture(name: "CoverAutoUnreadable", bookCount: 0)
+        defer { fixture.cleanup() }
+        let book = try addBookWithUnreadablePage(fixture, coverImageName: before)
+        let path = try #require(try fixture.db.fetchBook(id: book.id)?.path)
+        try Data("not an image".utf8).write(to: URL(fileURLWithPath: path).appendingPathComponent("page0.jpg"))
+        let (status, _) = try await putCover(fixture.servedLibrary(), book.id,
+            #"{"setCoverImageName":true,"coverImageName":null,"setCoverCropRect":true,"coverCropRect":null}"#)
+        #expect(status == .badRequest)
         let row = try #require(try fixture.db.fetchBook(id: book.id))
         #expect(row.coverImageName == before)
         #expect(row.coverCropRect != nil && row.coverCropRect == book.crop)

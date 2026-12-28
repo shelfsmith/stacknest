@@ -28,7 +28,7 @@ struct UserExtensionServerTests {
         let src = url.deletingLastPathComponent().appendingPathComponent("src-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: src) }
-        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC")!
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNo+A8AAgIBgG5WixMAAAAASUVORK5CYII=")!
         for name in ["p1.png", "p2.png", "p3.png"] { try png.write(to: src.appendingPathComponent(name)) }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
@@ -86,7 +86,7 @@ struct UserExtensionServerTests {
     func addedImageFormat() async throws {
         let fixture = try TestLibraryFixture(name: "G64I", bookCount: 0); defer { fixture.cleanup() }
         let url = fixture.outsideDirectory.appendingPathComponent("a.foo")
-        try Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC")!.write(to: url)
+        try Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNo+A8AAgIBgG5WixMAAAAASUVORK5CYII=")!.write(to: url)
         let id = try addBook(fixture, url)
         try await app(fixture).test(.router) { client in
             let (status, dto) = try await manifest(client, fixture.servedLibrary().uuid, id)

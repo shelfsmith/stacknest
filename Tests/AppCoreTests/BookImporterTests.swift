@@ -66,7 +66,7 @@ struct BookImporterTests {
     }
 
     private static func onePixelPNG() -> Data {
-        Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC")!
+        Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNo+A8AAgIBgG5WixMAAAAASUVORK5CYII=")!
     }
 
     // G54-S4 修正ラウンド1: `ArchiveAdapter.importExtractor(for:)` を導入した理由そのものの回帰網。

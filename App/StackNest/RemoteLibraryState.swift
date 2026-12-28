@@ -2369,7 +2369,7 @@ final class RemoteLibraryState {
     }
 
     /// 表紙更新（coverImageName/coverCropRect）。成功後は表紙キャッシュ無効化＋再読込で反映。
-    /// 失敗は `errorText` に文を出してから投げ直す。呼び手は、表紙が変わらなかったときに切り抜きを続けて送らない。
+    /// 失敗は `errorText` に文を出してから投げ直す。
     func setRemoteCover(bookID: Int, coverImageName: String?, setName: Bool, cropJSON: String?, setCrop: Bool) async throws {
         do {
             _ = try await client.setRemoteCover(

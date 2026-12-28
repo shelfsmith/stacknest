@@ -65,7 +65,7 @@ struct RelinkEndpointTests {
 
     /// 小さい画像のファイルを書く（フォルダ本・画像の本の中身）。
     private func writeImage(_ url: URL) throws {
-        let b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+        let b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNo+A8AAgIBgG5WixMAAAAASUVORK5CYII="
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(base64Encoded: b64)!.write(to: url)
     }

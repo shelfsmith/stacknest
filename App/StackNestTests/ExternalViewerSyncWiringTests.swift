@@ -751,7 +751,7 @@ struct ExternalViewerSyncWiringTests {
         let src = FileManager.default.temporaryDirectory.appendingPathComponent("g64-wiring-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: src) }
-        try Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC")!
+        try Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNo+A8AAgIBgG5WixMAAAAASUVORK5CYII=")!
             .write(to: src.appendingPathComponent("p1.png"))
         let out = src.appendingPathComponent("out")
         let process = Process()

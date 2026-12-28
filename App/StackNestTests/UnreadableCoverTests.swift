@@ -76,12 +76,11 @@ struct UnreadableCoverTests {
         var crops: [String] = []
         await DetailPaneView.applyPickedCover(
             entry: "p2.jpg", cropRect: cropRect, bookID: 1,
-            setCover: { name, id in
+            setCover: { name, cropJSON, id in
                 #expect(name == "p2.jpg" && id == 1)
                 if let failure { throw failure }
+                crops.append(cropJSON == nil ? "clear" : "set")
             },
-            setCrop: { _, _ in crops.append("set") },
-            clearCrop: { _ in crops.append("clear") },
             onError: { errors.append($0) })
         return (errors, crops)
     }

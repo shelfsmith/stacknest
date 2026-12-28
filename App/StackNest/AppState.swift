@@ -2593,8 +2593,7 @@ final class AppState {
     /// `@external` と違って「表紙を再生成」で同じ場面を作り直せる。
     /// G54-S4: クロップは書かない（このメソッドの責務は場面＝秒数から表紙を作るところまで）。
     /// クロップの設定/解除は呼び出し側（`DetailPaneView`）が既存の `onSetCrop`/`onClearCrop` 経路
-    /// （`database.updateBookCoverCropRect` を叩く従来のハンドラ）で行う — アーカイブのページを
-    /// 選んだときと同じ経路にするため、ここで database を直に叩く形にはしない。
+    /// （`database.updateBookCoverCropRect` を叩く従来のハンドラ）で行う。ここで database を直に叩く形にはしない。
     func setVideoSceneCover(bookID: Int, seconds: Double, undoManager: UndoManager?) async throws {
         // G54-S4 fixup（レビュー指摘 1）: 黙って return せず投げる（呼び出し側のクロップ書き込みゲートのため）。
         guard let book = displayedBooks.first(where: { $0.id == bookID }), let path = book.path else {

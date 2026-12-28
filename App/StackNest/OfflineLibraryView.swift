@@ -241,7 +241,7 @@ struct OfflineLibraryView: View {
             canEdit: false,
             showCover: showDetailCover,
             onApplyPatch: { _, _ in }, onApplyPatchMulti: { _, _ in },
-            onSetCover: { _, _ in }, onClearCrop: { _ in }, onSetCrop: { _, _ in },
+            onSetCover: { _, _, _ in }, onClearCrop: { _ in }, onSetCrop: { _, _ in },
             onJump: { _, _ in }, onError: { _ in },
             coverImage: { id in await offlineCover(id) }
         )

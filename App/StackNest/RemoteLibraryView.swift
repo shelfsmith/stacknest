@@ -226,9 +226,9 @@ struct RemoteLibraryView: View {
             onSetPageDirection: { id, dir in Task { await state.setRemoteDirection(bookID: id, direction: dir) } },
             onApplyPatch: { id, patch in Task { await state.applyRemotePatch(bookID: id, patch: patch) } },
             onApplyPatchMulti: { ids, patch in state.startBatchEdit(ids: Set(ids), patch: patch) },
-            onSetCover: { name, id in
-                // The state has already shown the reason; throwing only keeps the crop from being sent.
-                try await state.setRemoteCover(bookID: id, coverImageName: name, setName: true, cropJSON: nil, setCrop: false)
+            onSetCover: { name, cropJSON, id in
+                // One request, so the server drops the crop too when it keeps another client's cover.
+                try await state.setRemoteCover(bookID: id, coverImageName: name, setName: true, cropJSON: cropJSON, setCrop: true)
             },
             onClearCrop: { id in
                 Task { try? await state.setRemoteCover(bookID: id, coverImageName: nil, setName: false, cropJSON: nil, setCrop: true) }
