@@ -3019,7 +3019,8 @@ public struct LibraryServerCore: Sendable {
             sourceURLPath: row.path, preferredName: name, bundleURL: bundleURL,
             userExtensions: userExtensions, servedBundles: servedBundles,
             unreadableMessage: name == nil
-                ? nil : L10n.text("この画像は読み取れないため、表紙に使えません。今の表紙はそのままです。"))
+                ? L10n.text("自動で選んだ画像を読み取れないため、表紙に使えません。今の表紙はそのままです。")
+                : L10n.text("この画像は読み取れないため、表紙に使えません。今の表紙はそのままです。"))
         await simulateRaceBeforeSave?()   // テスト専用（本番は常に nil）
         // No await from here to the write (or to the rollback).
         let previousName = (try db.fetchBook(id: row.id) ?? row).coverImageName

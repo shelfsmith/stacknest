@@ -339,9 +339,10 @@ struct CoverEditEndpointsTests {
         let book = try addBookWithUnreadablePage(fixture, coverImageName: before)
         let path = try #require(try fixture.db.fetchBook(id: book.id)?.path)
         try Data("not an image".utf8).write(to: URL(fileURLWithPath: path).appendingPathComponent("page0.jpg"))
-        let (status, _) = try await putCover(fixture.servedLibrary(), book.id,
+        let (status, body) = try await putCover(fixture.servedLibrary(), book.id,
             #"{"setCoverImageName":true,"coverImageName":null,"setCoverCropRect":true,"coverCropRect":null}"#)
         #expect(status == .badRequest)
+        #expect(body.contains(L10n.text("自動で選んだ画像を読み取れないため、表紙に使えません。今の表紙はそのままです。")))
         let row = try #require(try fixture.db.fetchBook(id: book.id))
         #expect(row.coverImageName == before)
         #expect(row.coverCropRect != nil && row.coverCropRect == book.crop)
