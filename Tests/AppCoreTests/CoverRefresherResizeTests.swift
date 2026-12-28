@@ -65,6 +65,13 @@ struct CoverRefresherResizeTests {
         }
     }
 
+    /// 画素を解いて確かめるのは、受け取る表紙と同じ 1 億画素まで。
+    @Test func checksPixelsOnlyUpToTheLimit() {
+        #expect(CoverImageResizer.checksPixels(width: 10_000, height: 10_000))
+        #expect(!CoverImageResizer.checksPixels(width: 10_001, height: 10_000))
+        #expect(!CoverImageResizer.checksPixels(width: .max, height: 2))
+    }
+
     /// とても小さい画像や JPEG でない画像も断らない。
     @Test(arguments: ["public.jpeg", "public.png", "public.heic", "public.tiff", "com.compuserve.gif"])
     func keepsTinyImagesOfAnyFormat(type: String) throws {

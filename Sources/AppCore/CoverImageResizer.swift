@@ -8,6 +8,11 @@ import UniformTypeIdentifiers
 /// `maxPixelSize` 以下の入力はそのまま返す (品質維持)。空・大きさを測れない・画素を取り出せないデータは nil。
 /// 途中で切れていても、描ける所があれば使う。
 public enum CoverImageResizer {
+    /// 画素を解いて確かめる大きさか。とても大きい画像は、確かめのためだけに解かない。
+    static func checksPixels(width: Int, height: Int) -> Bool {
+        CoverJPEG.pixelCount(width: width, height: height).map { $0 <= 100_000_000 } ?? false
+    }
+
     public static func resizeJPEG(_ data: Data, maxPixelSize: Int) -> Data? {
         guard !data.isEmpty,
               let source = CGImageSourceCreateWithData(data as CFData, nil) else {
@@ -28,8 +33,8 @@ public enum CoverImageResizer {
         if CGImageSourceGetType(source) as String? == UTType.jpeg.identifier {
             checkOpts[kCGImageSourceSubsampleFactor] = 8
         }
-        guard let image = CGImageSourceCreateImageAtIndex(source, 0, checkOpts as CFDictionary),
-              image.dataProvider?.data != nil else {
+        if checksPixels(width: w, height: h),
+           CGImageSourceCreateImageAtIndex(source, 0, checkOpts as CFDictionary)?.dataProvider?.data == nil {
             return nil
         }
         if max(w, h) <= maxPixelSize {
