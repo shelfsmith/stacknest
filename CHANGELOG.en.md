@@ -9,6 +9,8 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-29 — Reopening books from external viewers (Phase G91–G93)
+
 ### Added
 
 - A new setting, Allow External Viewers to Reopen Books, lets you reopen books that StackNest handed over earlier, for example from the viewer's history (Settings ▸ View ▸ External Viewer; off by default). It works while Sync Reading Position with StackNest is on, and needs an external viewer that supports reopening. Only books in libraries on this Mac that are open and unlocked can be reopened. If StackNest isn't running, it starts, and hands over the book if your startup setting opens that book's library.
@@ -17,11 +19,18 @@ Releases are self-signed Universal builds (anonymous CN `StackNest Self-Signed`,
 
 - Settings, the list of sharing tokens and the QR code screen now hide tokens. Click Show to see one.
 - Tokens copied from Settings are now also kept out of the history of clipboard managers that support this (copying from the list of sharing tokens already did this).
+- In Settings, the server settings and the library settings, text that only explains a feature has moved into ⓘ hints. Hover over ⓘ to read it. Cautions, current status and the reason something is unavailable still appear on screen.
+- Updated [StackNestViewerKit](https://github.com/shelfsmith/StackNestViewerKit), the component for external viewers, to 0.4.0.
 
 ### Fixed
 
 - Data that can't be read as an image is no longer used as a cover. The current cover stays, and Edit Cover shows the reason. On a shared server, the recorded name of the cover image and the crop also stay the same when a cover can't be made, including when you go back to the automatic cover.
 - When unlocking a locked library, or changing or removing its lock, fails, the message now tells an incorrect password from other reasons. If the server runs 0.18.5 or earlier, they can't be told apart, and the message asks you to check both.
+
+**HTTP API** (if you use your own client)
+
+- When the password is wrong, the 403 from unlocking (`POST /libraries/{lib}/unlock`) and from changing or removing a lock (`POST` and `DELETE /libraries/{lib}/lock`) now carries the header `X-StackNest-Refusal: password`, so you can tell it from other 403s.
+- Updating a cover (`PUT /libraries/{lib}/books/{id}/cover`) now returns 400 when a cover can't be made from the chosen or automatically selected image, and changes none of the name, the cover and the crop.
 
 ## [0.18.5] - 2026-12-26 — Dependency updates and fixes for remote lists (Phase G89–G90)
 
