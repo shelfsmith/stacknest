@@ -1,5 +1,5 @@
 {
-  "originHash" : "04f88e5cf6e21d55c28fdea86134eb8535f63a177fad47c5aeaca69f6ee8df1e",
+  "originHash" : "636063f63700e362bd6e3b2b3f66f1d8536ad9f3bdc4b210ab517a1f9be83c4c",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -33,8 +33,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/shelfsmith/StackNestViewerKit",
       "state" : {
-        "revision" : "eacb34b7bb9e0f572a3061c48da3a08ae08986a4",
-        "version" : "0.3.0"
+        "revision" : "1e6795f43ec1a669a2f13fe998b829110338bd1a",
+        "version" : "0.4.0"
       }
     },
     {
