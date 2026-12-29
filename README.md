@@ -401,4 +401,4 @@ MIT — `LICENSE` を参照。
 ライセンスの全文は、アプリに同梱の `ThirdPartyNotices.txt`（ヘルプの「オープンソースと謝辞」から開けます）にまとめています。
 このファイルは `Scripts/release/generate-third-party-notices.py` が SwiftPM の checkouts から作ります（依存の版を変えたら作り直す）。
 
-関連: [StackNestViewerKit](https://github.com/shelfsmith/StackNestViewerKit)（MIT）— StackNest は使っていませんが、外部ビューアの作者向けの部品です。StackNest は外部ビューアに渡す参照ファイルを、この部品が読む形式で書きます。
+関連: [StackNestViewerKit](https://github.com/shelfsmith/StackNestViewerKit)（MIT）— 外部ビューアの作者向けの部品です。参照ファイルの形式の部分（`StackNestViewerKitCore`）は StackNest も使っていて、外部ビューアに渡す参照ファイルを、この部品が読む形式で書きます。
